@@ -29,6 +29,14 @@ export interface ModelBucket {
   count: number;
 }
 
+export interface AccountStepSample {
+  ts: number;
+  acc: string;
+  modelId: string;
+  tokens: number;
+  cost: number;
+}
+
 export interface CacheEntry {
   sig: string;
   source?: AccountClientSource;
@@ -59,6 +67,7 @@ export interface CacheEntry {
   validTurnCount?: number;
   dailyAccountStats?: Record<string, Record<string, AccountDailyStat>>;
   hourlyAccountStats?: Record<string, Record<string, AccountHourlyStat>>;
+  recentAccountSteps?: AccountStepSample[];
 }
 
 export interface AnalyticsCache {

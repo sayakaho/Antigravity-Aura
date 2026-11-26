@@ -1150,14 +1150,64 @@ export function renderProjectDistribution(
   }
 }
 
+function buildMergedHistoryMap(history: CalibrationSnapshot[] = []): Map<string, CalibrationSnapshot> {
+  const historyMap = new Map<string, CalibrationSnapshot>();
+  const sorted = [...history].sort(
+    (a, b) => (a.dateKey || '').localeCompare(b.dateKey || '') || (a.timestamp || 0) - (b.timestamp || 0)
+  );
+  for (const h of sorted) {
+    if (!h?.dateKey) continue;
+    const prev = historyMap.get(h.dateKey);
+    if (!prev) {
+      historyMap.set(h.dateKey, { ...h });
+    } else {
+      historyMap.set(h.dateKey, {
+        ...prev,
+        timestamp: Math.max(prev.timestamp || 0, h.timestamp || 0),
+        deltaCost: (prev.deltaCost || 0) + (h.deltaCost || 0),
+        deltaTokens: (prev.deltaTokens || 0) + (h.deltaTokens || 0),
+        ...(typeof h.fiveHourCost === 'number' ? { fiveHourCost: h.fiveHourCost } : {}),
+        ...(typeof h.fiveHourTokens === 'number' ? { fiveHourTokens: h.fiveHourTokens } : {}),
+        ...(typeof h.sevenDayCost === 'number' ? { sevenDayCost: h.sevenDayCost } : {}),
+        ...(typeof h.sevenDayTokens === 'number' ? { sevenDayTokens: h.sevenDayTokens } : {}),
+        ...(h.userTier ? { userTier: h.userTier } : {}),
+        ...(h.planName ? { planName: h.planName } : {}),
+        ...(h.groupName ? { groupName: h.groupName } : {})
+      });
+    }
+  }
+  return historyMap;
+}
+
+function resolveSnapshotOnOrBefore(
+  historyMap: Map<string, CalibrationSnapshot>,
+  dateStr: string
+): CalibrationSnapshot | undefined {
+  const exact = historyMap.get(dateStr);
+  if (exact) return exact;
+  let bestBefore: CalibrationSnapshot | undefined;
+  let earliest: CalibrationSnapshot | undefined;
+  for (const h of historyMap.values()) {
+    if (!earliest || h.dateKey < earliest.dateKey) earliest = h;
+    if (h.dateKey <= dateStr && (!bestBefore || h.dateKey > bestBefore.dateKey)) {
+      bestBefore = h;
+    }
+  }
+  return bestBefore || earliest;
+}
+
 export function renderQuotaHistoryHeatmap(
   capacity?: AccountQuotaCapacity,
-  dailyAccountStats?: Record<string, AccountDailyStat>
+  dailyAccountStats?: Record<string, AccountDailyStat>,
+  perAccountCapacities?: Map<string, AccountQuotaCapacity>,
+  rawDailyAccountStats?: Record<string, Record<string, AccountDailyStat>>
 ): string {
-  const history = capacity?.history || [];
-  const historyMap = new Map<string, CalibrationSnapshot>();
-  for (const h of history) {
-    historyMap.set(h.dateKey, h);
+  const fallbackHistoryMap = buildMergedHistoryMap(capacity?.history || []);
+  const accountHistoryMaps = new Map<string, Map<string, CalibrationSnapshot>>();
+  if (perAccountCapacities) {
+    for (const [acc, cap] of perAccountCapacities.entries()) {
+      accountHistoryMaps.set(acc, buildMergedHistoryMap(cap.history || []));
+    }
   }
 
   // Generate 52 weeks (364 consecutive calendar days) ending today
@@ -1168,11 +1218,42 @@ export function renderQuotaHistoryHeatmap(
     dayList.push(formatLocalDateKey(d));
   }
 
+  const resolveDayContext = (
+    dateStr: string
+  ): { snap?: CalibrationSnapshot; cap?: AccountQuotaCapacity } => {
+    if (perAccountCapacities && rawDailyAccountStats?.[dateStr]) {
+      let bestAcc: string | null = null;
+      let bestScore = -1;
+      for (const [acc, st] of Object.entries(rawDailyAccountStats[dateStr])) {
+        if (!perAccountCapacities.has(acc)) continue;
+        const tok = (st.inTok || 0) + (st.outTok || 0) + (st.cacheRead || 0);
+        const score = st.cost && st.cost > 0 ? st.cost * 1_000_000 : tok;
+        if (score > bestScore) {
+          bestScore = score;
+          bestAcc = acc;
+        }
+      }
+      if (bestAcc) {
+        const accCap = perAccountCapacities.get(bestAcc);
+        const accMap = accountHistoryMaps.get(bestAcc);
+        const exactSnap = accMap?.get(dateStr);
+        if (exactSnap) {
+          return { snap: exactSnap, cap: accCap };
+        }
+        const resolved = accMap ? resolveSnapshotOnOrBefore(accMap, dateStr) : undefined;
+        if (resolved || accCap) {
+          return { snap: resolved, cap: accCap };
+        }
+      }
+    }
+    return { snap: resolveSnapshotOnOrBefore(fallbackHistoryMap, dateStr), cap: capacity };
+  };
+
   // Find max cost / activity for relative heat coloring
   let maxCost = 0;
   for (const dateStr of dayList) {
     const dayStat = dailyAccountStats?.[dateStr];
-    const snap = historyMap.get(dateStr);
+    const snap = fallbackHistoryMap.get(dateStr) || resolveDayContext(dateStr).snap;
     const dayCost = dayStat?.cost || 0;
     const snapCost = snap?.fiveHourCost || (snap?.fiveHourTokens ? snap.fiveHourTokens / 5_000_000 : 0);
     const effectiveCost = Math.max(dayCost, snapCost);
@@ -1182,14 +1263,17 @@ export function renderQuotaHistoryHeatmap(
 
   const cellsHtml = dayList
     .map((dateStr) => {
-      const snap = historyMap.get(dateStr);
+      const { snap: contextSnap, cap: contextCap } = resolveDayContext(dateStr);
+      const hasAnyExactSnap =
+        fallbackHistoryMap.has(dateStr) ||
+        Array.from(accountHistoryMaps.values()).some((m) => m.has(dateStr));
       const dayStat = dailyAccountStats?.[dateStr];
       const totTok = dayStat ? dayStat.inTok + dayStat.outTok + dayStat.cacheRead : 0;
       const dayCost = dayStat?.cost || 0;
       const reqCount = dayStat?.requests || 0;
 
       const hasActivity = totTok > 0 || dayCost > 0;
-      const hasSnap = !!snap;
+      const hasSnap = hasAnyExactSnap;
 
       if (!hasActivity && !hasSnap) {
         const noActHtml = `
@@ -1203,35 +1287,25 @@ export function renderQuotaHistoryHeatmap(
         return `<div class="quota-heatmap-cell level-0" data-tooltip-html="${escapeHtml(noActHtml)}"></div>`;
       }
 
-      // Resolve effective snapshot for the day: exact daily record or closest historical calibration
-      let effectiveSnap = snap;
-      if (!effectiveSnap && history.length > 0) {
-        const onOrBefore = history
-          .filter((h) => h.dateKey <= dateStr)
-          .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
-        if (onOrBefore.length > 0) {
-          effectiveSnap = onOrBefore[0];
-        } else {
-          effectiveSnap = history[0];
-        }
-      }
+      const effectiveSnap = contextSnap;
+      const effectiveCap = contextCap || capacity;
 
       const snapCost5h =
         effectiveSnap?.fiveHourCost ??
-        capacity?.fiveHourCost ??
+        effectiveCap?.fiveHourCost ??
         (effectiveSnap?.fiveHourTokens
           ? Math.round(((effectiveSnap.fiveHourTokens * 0.35) / 1_000_000) * 100) / 100
-          : capacity?.fiveHourTokens
-            ? Math.round(((capacity.fiveHourTokens * 0.35) / 1_000_000) * 100) / 100
+          : effectiveCap?.fiveHourTokens
+            ? Math.round(((effectiveCap.fiveHourTokens * 0.35) / 1_000_000) * 100) / 100
             : 35.0);
 
       const snapCost7d =
         effectiveSnap?.sevenDayCost ??
-        capacity?.sevenDayCost ??
+        effectiveCap?.sevenDayCost ??
         (effectiveSnap?.sevenDayTokens
           ? Math.round(((effectiveSnap.sevenDayTokens * 0.35) / 1_000_000) * 100) / 100
-          : capacity?.sevenDayTokens
-            ? Math.round(((capacity.sevenDayTokens * 0.35) / 1_000_000) * 100) / 100
+          : effectiveCap?.sevenDayTokens
+            ? Math.round(((effectiveCap.sevenDayTokens * 0.35) / 1_000_000) * 100) / 100
             : 100.0);
 
       const cost5hStr = `~$${snapCost5h.toFixed(2)}`;
@@ -1239,8 +1313,8 @@ export function renderQuotaHistoryHeatmap(
       const planStr =
         effectiveSnap?.planName ||
         effectiveSnap?.userTier ||
-        capacity?.planName ||
-        capacity?.userTier ||
+        effectiveCap?.planName ||
+        effectiveCap?.userTier ||
         'Pro';
       const groupStr = effectiveSnap?.groupName ? ` · ${effectiveSnap.groupName}` : '';
 
@@ -1718,13 +1792,21 @@ export function renderAccountDistribution(
     }
   }
 
+  const perAccountCapacities = new Map<string, AccountQuotaCapacity>();
+  for (const accItem of overview.accountDistribution || []) {
+    if (accItem.quotaCapacity) {
+      perAccountCapacities.set(accItem.account, accItem.quotaCapacity);
+    }
+  }
   const activeAccount =
     accounts.find((a) => a.isCurrent) ||
     accounts.find((a) => a.quotaCapacity) ||
     accounts[0];
   const overallHeatmapHtml = renderQuotaHistoryHeatmap(
     activeAccount?.quotaCapacity,
-    aggDailyStats
+    aggDailyStats,
+    perAccountCapacities,
+    overview.dailyAccountStats
   );
 
   const nextHtml = `

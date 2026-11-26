@@ -18,7 +18,7 @@ import {
   extractToolInfo,
   openDb
 } from '../sqlite-proto';
-import type { CacheEntry, ModelBucket, TokenBreakdown } from './types';
+import type { AccountStepSample, CacheEntry, ModelBucket, TokenBreakdown } from './types';
 
 export type { CacheEntry, ModelBucket, TokenBreakdown };
 
@@ -285,6 +285,8 @@ export function parseSessionCacheEntry(
     const hourlyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
     const dailyAccountStats: Record<string, Record<string, AccountDailyStat>> = {};
     const hourlyAccountStats: Record<string, Record<string, AccountHourlyStat>> = {};
+    const recentAccountSteps: AccountStepSample[] = [];
+    const recentCutoffSec = Math.floor(Date.now() / 1000) - 10 * 86400;
 
     for (const r of rows || []) {
       const parsed = extractGenMetadataStep(r.data);
@@ -455,6 +457,15 @@ export function parseSessionCacheEntry(
         1,
         stepCost
       );
+      if (stepTs >= recentCutoffSec) {
+        recentAccountSteps.push({
+          ts: stepTs,
+          acc: account,
+          modelId: modelKey,
+          tokens: parsed.inTok + parsed.outTok + parsed.cacheRead,
+          cost: stepCost
+        });
+      }
     }
 
     return {
@@ -477,6 +488,7 @@ export function parseSessionCacheEntry(
       hourlyModelStats,
       dailyAccountStats,
       hourlyAccountStats,
+      recentAccountSteps,
       tools,
       dailyTools,
       dailyUserTurns,

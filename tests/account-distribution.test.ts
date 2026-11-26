@@ -369,4 +369,110 @@ describe('Account Token Consumption UI & Distribution', () => {
     expect(container.innerHTML).toContain('Active · App');
     expect(container.innerHTML).toContain('Active · CLI');
   });
+
+  test('renderAccountDistribution preserves per-account historical heatmap snapshots instead of overwriting with current account', () => {
+    const overview = makeBaseOverview();
+    const today = new Date().toISOString().slice(0, 10);
+    const yesterday = new Date(Date.now() - 86400 * 1000).toISOString().slice(0, 10);
+
+    overview.dailyAccountStats = {
+      [yesterday]: {
+        'secondary@example.com': {
+          account: 'secondary@example.com',
+          cost: 12.0,
+          inTok: 100_000,
+          outTok: 50_000,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 3,
+          conversationIds: ['c2']
+        }
+      },
+      [today]: {
+        'primary@example.com': {
+          account: 'primary@example.com',
+          cost: 8.0,
+          inTok: 80_000,
+          outTok: 20_000,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 2,
+          conversationIds: ['c1']
+        }
+      }
+    };
+    overview.accountDistribution = [
+      {
+        account: 'primary@example.com',
+        cost: 8.0,
+        totalTokens: 100_000,
+        inputTok: 80_000,
+        outTok: 20_000,
+        cacheRead: 0,
+        thinkTok: 0,
+        requests: 2,
+        conversationCount: 1,
+        isCurrent: true,
+        quotaCapacity: {
+          status: 'calibrated',
+          fiveHourCost: 30.0,
+          sevenDayCost: 110.0,
+          history: [
+            {
+              timestamp: Date.now(),
+              dateKey: today,
+              fiveHourCost: 30.0,
+              sevenDayCost: 110.0,
+              deltaCost: 0.5,
+              deltaTokens: 100_000,
+              planName: 'Pro',
+              groupName: 'Gemini Models'
+            }
+          ]
+        }
+      },
+      {
+        account: 'secondary@example.com',
+        cost: 12.0,
+        totalTokens: 150_000,
+        inputTok: 100_000,
+        outTok: 50_000,
+        cacheRead: 0,
+        thinkTok: 0,
+        requests: 3,
+        conversationCount: 1,
+        isCurrent: false,
+        quotaCapacity: {
+          status: 'calibrated',
+          fiveHourCost: 22.0,
+          sevenDayCost: 88.0,
+          history: [
+            {
+              timestamp: Date.now() - 86400 * 1000,
+              dateKey: yesterday,
+              fiveHourCost: 22.0,
+              sevenDayCost: 88.0,
+              deltaCost: 0.4,
+              deltaTokens: 150_000,
+              planName: 'Pro',
+              groupName: 'Gemini Models'
+            }
+          ]
+        }
+      }
+    ];
+
+    const container = {
+      id: 'analytics-accounts-list',
+      innerHTML: '',
+      querySelectorAll: () => []
+    };
+    (globalThis as any).document = {
+      getElementById: (id: string) => (id === 'analytics-accounts-list' ? container : null)
+    };
+
+    renderAccountDistribution(overview, 'last-30-days', null, 'all-time');
+    expect(container.innerHTML).toContain(`${yesterday} · 5h: ~$22.00 · 7d: ~$88.00`);
+    expect(container.innerHTML).toContain(`${today} · 5h: ~$30.00 · 7d: ~$110.00`);
+  });
 });

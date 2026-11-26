@@ -1,5 +1,5 @@
 import { AccountTracker, isUntrackedAccount } from '../account-tracker';
-import { QuotaTracker } from '../quota-tracker';
+import { doesModelBelongToQuotaGroup, QuotaTracker } from '../quota-tracker';
 import { canonicalizeTool, canonicalModelName } from '../../shared/catalog';
 import { formatLocalDateAndHourKeys, formatLocalDateKey } from '../../shared/format';
 import { resolveSummaryProjectInfo, type ResolvedProjectInfo } from '../../shared/project';
@@ -716,9 +716,32 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
 
   const now = new Date();
   const nowMs = now.getTime();
-  const quotaWindows = quotaTracker.getActiveQuotaWindows();
-  const windowStart5hMs = quotaWindows.windowStart5hMs ?? (nowMs - 5 * 3600 * 1000);
-  const windowStartWeeklyMs = quotaWindows.windowStartWeeklyMs ?? (nowMs - 7 * 86400 * 1000);
+  const nowSec = Math.floor(nowMs / 1000);
+
+  // Collect exact step-level samples (for precision window slicing & group filtering)
+  // and identify each account's most recently used modelId.
+  const recentStepsByAccount = new Map<
+    string,
+    Array<{ ts: number; modelId: string; tokens: number; cost: number }>
+  >();
+  const latestModelByAccount = new Map<string, { ts: number; modelId: string }>();
+
+  for (const entry of entries.values()) {
+    if (!entry.recentAccountSteps) continue;
+    for (const st of entry.recentAccountSteps) {
+      let arr = recentStepsByAccount.get(st.acc);
+      if (!arr) {
+        arr = [];
+        recentStepsByAccount.set(st.acc, arr);
+      }
+      arr.push({ ts: st.ts, modelId: st.modelId, tokens: st.tokens, cost: st.cost });
+
+      const prevLatest = latestModelByAccount.get(st.acc);
+      if (!prevLatest || st.ts >= prevLatest.ts) {
+        latestModelByAccount.set(st.acc, { ts: st.ts, modelId: st.modelId });
+      }
+    }
+  }
 
   function parseHourKeyInterval(hourKey: string): { startMs: number; endMs: number } {
     const [datePart, timePart] = hourKey.split(' ');
@@ -729,28 +752,6 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     return { startMs, endMs: startMs + 3600 * 1000 - 1 };
   }
 
-  // Pre-filter hourly keys strictly falling within active 5h and weekly quota cycles
-  const active5HourKeys: string[] = [];
-  const activeWeeklyHourKeys: string[] = [];
-
-  for (const hk of Object.keys(globalHourlyAccountStats)) {
-    const { startMs, endMs } = parseHourKeyInterval(hk);
-    if (endMs >= windowStart5hMs && startMs <= nowMs) {
-      active5HourKeys.push(hk);
-    }
-    if (endMs >= windowStartWeeklyMs && startMs <= nowMs) {
-      activeWeeklyHourKeys.push(hk);
-    }
-  }
-
-  // Fallback: If no hourly records matched (e.g. cold start), compute rolling hour keys
-  if (active5HourKeys.length === 0) {
-    for (let i = 0; i < 5; i++) {
-      const d = new Date(nowMs - i * 3600 * 1000);
-      active5HourKeys.push(formatLocalDateAndHourKeys(d).hourKey);
-    }
-  }
-
   for (const [acc, item] of Object.entries(globalAccountMap)) {
     if (!item.isUntracked) {
       const shouldCalibrate = liveLsEmail
@@ -758,51 +759,111 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
         : acc === currentAccount;
 
       if (shouldCalibrate) {
-        // Only calculate window consumption for the currently active account.
-        // Active 5h and weekly quota cycles belong strictly to this authenticated session.
+        const preferredModelId = latestModelByAccount.get(acc)?.modelId;
+        const quotaWindows = quotaTracker.getActiveQuotaWindows(preferredModelId);
+        const activeGroupId = quotaWindows.activeGroupId;
+        const windowStart5hMs = quotaWindows.windowStart5hMs ?? (nowMs - 5 * 3600 * 1000);
+        const windowStartWeeklyMs = quotaWindows.windowStartWeeklyMs ?? (nowMs - 7 * 86400 * 1000);
+        const windowStart5hSec = Math.floor(windowStart5hMs / 1000);
+        const windowStartWeeklySec = Math.floor(windowStartWeeklyMs / 1000);
+
         let tokens5h = 0;
         let cost5h = 0;
-        for (const hk of active5HourKeys) {
-          const st = globalHourlyAccountStats[hk]?.[acc];
-          if (st) {
-            tokens5h += st.inTok + st.outTok + st.cacheRead;
-            cost5h += st.cost || 0;
-          }
-        }
-
         let tokens7d = 0;
         let cost7d = 0;
-        for (const hk of activeWeeklyHourKeys) {
-          const st = globalHourlyAccountStats[hk]?.[acc];
-          if (st) {
-            tokens7d += st.inTok + st.outTok + st.cacheRead;
-            cost7d += st.cost || 0;
-          }
-        }
 
-        // Fallback for daily account stats if hourly stats are absent (e.g. legacy/mock test environments)
-        if (tokens7d === 0 && cost7d === 0 && Object.keys(globalDailyAccountStats).length > 0) {
-          const startDateKey = formatLocalDateKey(new Date(windowStartWeeklyMs));
-          for (const [dk, dayAccounts] of Object.entries(globalDailyAccountStats)) {
-            if (dk >= startDateKey) {
-              const st = dayAccounts[acc];
-              if (st) {
-                tokens7d += st.inTok + st.outTok + st.cacheRead;
-                cost7d += st.cost || 0;
+        const accountRecentSteps = recentStepsByAccount.get(acc);
+        if (accountRecentSteps && accountRecentSteps.length > 0) {
+          for (const st of accountRecentSteps) {
+            if (!doesModelBelongToQuotaGroup(st.modelId, activeGroupId)) continue;
+            if (st.ts >= windowStart5hSec && st.ts <= nowSec) {
+              tokens5h += st.tokens;
+              cost5h += st.cost;
+            }
+            if (st.ts >= windowStartWeeklySec && st.ts <= nowSec) {
+              tokens7d += st.tokens;
+              cost7d += st.cost;
+            }
+          }
+        } else {
+          // Fallback for environments without step-level samples (e.g. legacy caches or mock tests)
+          const active5HourKeys: string[] = [];
+          const activeWeeklyHourKeys: string[] = [];
+
+          for (const hk of Object.keys(globalHourlyAccountStats)) {
+            const { startMs, endMs } = parseHourKeyInterval(hk);
+            if (endMs >= windowStart5hMs && startMs <= nowMs) {
+              active5HourKeys.push(hk);
+            }
+            if (endMs >= windowStartWeeklyMs && startMs <= nowMs) {
+              activeWeeklyHourKeys.push(hk);
+            }
+          }
+
+          if (active5HourKeys.length === 0) {
+            for (let i = 0; i < 5; i++) {
+              const d = new Date(nowMs - i * 3600 * 1000);
+              active5HourKeys.push(formatLocalDateAndHourKeys(d).hourKey);
+            }
+          }
+
+          for (const hk of active5HourKeys) {
+            const st = globalHourlyAccountStats[hk]?.[acc];
+            if (st) {
+              tokens5h += st.inTok + st.outTok + st.cacheRead;
+              cost5h += st.cost || 0;
+            }
+          }
+
+          for (const hk of activeWeeklyHourKeys) {
+            const st = globalHourlyAccountStats[hk]?.[acc];
+            if (st) {
+              tokens7d += st.inTok + st.outTok + st.cacheRead;
+              cost7d += st.cost || 0;
+            }
+          }
+
+          if (tokens7d === 0 && cost7d === 0 && Object.keys(globalDailyAccountStats).length > 0) {
+            const startDateKey = formatLocalDateKey(new Date(windowStartWeeklyMs));
+            for (const [dk, dayAccounts] of Object.entries(globalDailyAccountStats)) {
+              if (dk >= startDateKey) {
+                const st = dayAccounts[acc];
+                if (st) {
+                  tokens7d += st.inTok + st.outTok + st.cacheRead;
+                  cost7d += st.cost || 0;
+                }
               }
             }
           }
+        }
+
+        // Compute group-scoped cumulative tokens/cost when recent step attribution is available,
+        // so differential ΔTokens / ΔQ only measures usage belonging to the active quota group.
+        let observationTokens = item.totalTokens;
+        let observationCost = item.cost;
+        if (accountRecentSteps && accountRecentSteps.length > 0 && activeGroupId) {
+          let groupRecentTokens = 0;
+          let groupRecentCost = 0;
+          for (const st of accountRecentSteps) {
+            if (doesModelBelongToQuotaGroup(st.modelId, activeGroupId)) {
+              groupRecentTokens += st.tokens;
+              groupRecentCost += st.cost;
+            }
+          }
+          observationTokens = groupRecentTokens;
+          observationCost = groupRecentCost;
         }
 
         const cap = quotaTracker.getAccountQuotaCapacity(
           acc,
           tokens5h,
           tokens7d,
-          item.totalTokens,
-          item.cost,
+          observationTokens,
+          observationCost,
           cost5h,
           cost7d,
-          true
+          true,
+          preferredModelId
         );
         item.quotaCapacity = cap;
         item.userTier = cap.userTier;
