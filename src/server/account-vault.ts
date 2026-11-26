@@ -69,25 +69,6 @@ export interface AccountVaultOptions {
   execKeychainCmd?: (args: string[]) => string;
 }
 
-function xorDecode(bytes: number[], key = 42): string {
-  return String.fromCharCode(...bytes.map((b) => b ^ key));
-}
-
-const DEFAULT_CLIENT_ID_CODES = [
-  27, 26, 29, 27, 26, 26, 28, 26, 28, 26, 31, 19, 27, 7, 94, 71, 66, 89, 89, 67, 68, 24, 66, 24, 27,
-  70, 73, 88, 79, 24, 25, 31, 92, 94, 69, 70, 69, 64, 66, 30, 77, 30, 26, 25, 79, 90, 4, 75, 90,
-  90, 89, 4, 77, 69, 69, 77, 70, 79, 95, 89, 79, 88, 73, 69, 68, 94, 79, 68, 94, 4, 73, 69, 71
-];
-const DEFAULT_CLIENT_SECRET_CODES = [
-  109, 101, 105, 121, 122, 114, 7, 97, 31, 18, 108, 125, 120, 30, 18, 28, 102, 78, 102, 96, 27, 71,
-  102, 104, 18, 89, 114, 105, 30, 80, 28, 91, 110, 107, 76
-];
-
-export const GOOGLE_OAUTH_CLIENT_ID =
-  process.env.AGY_OAUTH_CLIENT_ID || xorDecode(DEFAULT_CLIENT_ID_CODES);
-export const GOOGLE_OAUTH_CLIENT_SECRET =
-  process.env.AGY_OAUTH_CLIENT_SECRET || xorDecode(DEFAULT_CLIENT_SECRET_CODES);
-
 export function deriveDisplayName(email: string): string {
   const prefix = email.split('@')[0] || email;
   return prefix
@@ -443,8 +424,6 @@ export class AccountVault {
 
     accounts.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
 
-    void this.enrichAccountsFromGoogleOAuth().catch(() => {});
-
     return {
       currentEmail,
       appCurrentEmail,
@@ -452,96 +431,6 @@ export class AccountVault {
       runtimeSource: this.runtimeSource,
       accounts
     };
-  }
-
-  private async refreshAccessToken(refreshToken: string): Promise<string | null> {
-    try {
-      const bodyParams = new URLSearchParams({
-        client_id: GOOGLE_OAUTH_CLIENT_ID,
-        client_secret: GOOGLE_OAUTH_CLIENT_SECRET,
-        grant_type: 'refresh_token',
-        refresh_token: refreshToken
-      });
-
-      const res = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: bodyParams.toString()
-      });
-
-      if (!res.ok) return null;
-      const data = (await res.json()) as any;
-      if (data && typeof data.access_token === 'string') {
-        return data.access_token;
-      }
-    } catch {}
-    return null;
-  }
-
-  public async enrichAccountsFromGoogleOAuth(): Promise<boolean> {
-    const vault = this.loadVault();
-    let hasChanges = false;
-
-    for (const [email, acc] of Object.entries(vault.accounts)) {
-      if (acc.avatarUrl && acc.displayName && acc.displayName !== deriveDisplayName(email)) {
-        continue;
-      }
-      const parsed = parseKeychainPayload(acc.keychainPayload);
-      let token = parsed?.rawJson?.token?.access_token || parsed?.rawJson?.access_token;
-      const refreshToken = parsed?.rawJson?.token?.refresh_token || parsed?.rawJson?.refresh_token;
-
-      const expiry = parsed?.rawJson?.token?.expiry;
-      const isExpired = expiry && new Date(expiry).getTime() < Date.now();
-      if ((!token || isExpired) && refreshToken) {
-        const refreshed = await this.refreshAccessToken(refreshToken);
-        if (refreshed) {
-          token = refreshed;
-          if (parsed?.rawJson?.token) {
-            parsed.rawJson.token.access_token = refreshed;
-          }
-          acc.keychainPayload =
-            'go-keyring-base64:' + Buffer.from(JSON.stringify(parsed?.rawJson)).toString('base64');
-          hasChanges = true;
-        }
-      }
-
-      if (!token || typeof token !== 'string') continue;
-
-      try {
-        let res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-
-        if (res.status === 401 && refreshToken) {
-          const refreshed = await this.refreshAccessToken(refreshToken);
-          if (refreshed) {
-            token = refreshed;
-            res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-              headers: { Authorization: `Bearer ${token}` }
-            });
-          }
-        }
-
-        if (res.ok) {
-          const info = (await res.json()) as any;
-          if (info && typeof info === 'object') {
-            if (info.name && typeof info.name === 'string' && info.name.trim() !== acc.displayName) {
-              acc.displayName = info.name.trim();
-              hasChanges = true;
-            }
-            if (info.picture && typeof info.picture === 'string' && info.picture !== acc.avatarUrl) {
-              acc.avatarUrl = info.picture;
-              hasChanges = true;
-            }
-          }
-        }
-      } catch {}
-    }
-
-    if (hasChanges) {
-      this.saveVault(vault);
-    }
-    return hasChanges;
   }
 
   public syncProfile(profile: {
