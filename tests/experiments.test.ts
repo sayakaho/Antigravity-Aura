@@ -327,4 +327,142 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     expect(activeObj['enable-developer-mode']).toBe(true);
     expect(activeObj['unrelated-flag']).toBe(true);
   });
+
+  test('localStorage.clear preserves managed overrides while labsDeveloperMode is enabled', async () => {
+    const { setupExperiments } = await import('../src/injection/experiments');
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+
+    setupExperiments({
+      labsDeveloperMode: true,
+      experimentalFlags: {
+        ...DEFAULT_EXPERIMENTAL_FLAGS,
+        'enable-developer-mode': true
+      }
+    });
+
+    const storage = win.localStorage as {
+      clear: () => void;
+      setItem: (k: string, v: string) => void;
+      getItem: (k: string) => string | null;
+    };
+    storage.setItem('ephemeral-key', '123');
+    storage.clear();
+
+    expect(storage.getItem('ephemeral-key')).toBeNull();
+    expect(JSON.parse(storage.getItem('jetski.developer.featureEnvironmentOverride')!)).toEqual({
+      enabled: true,
+      userCohort: 'google'
+    });
+    expect(
+      JSON.parse(storage.getItem('jetski.developer.customFlagOverrides')!)['enable-developer-mode']
+    ).toBe(true);
+  });
+
+  test('wraps nativeStorage.getItems and updateItems to defend against host/Mendel overwrites', async () => {
+    const { setupExperiments } = await import('../src/injection/experiments');
+    const win = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const backing: Record<string, string | null> = {
+      'unrelated-key': 'keep',
+      'jetski.developer.customFlagOverrides': JSON.stringify({ 'host-flag': true })
+    };
+    win.nativeStorage = {
+      getItems: async () => ({ ...backing } as Record<string, string>),
+      updateItems: (items: Record<string, string | null>) => {
+        for (const [k, v] of Object.entries(items)) {
+          if (v === null) delete backing[k];
+          else backing[k] = v;
+        }
+      }
+    };
+
+    setupExperiments({
+      labsDeveloperMode: true,
+      experimentalFlags: {
+        ...DEFAULT_EXPERIMENTAL_FLAGS,
+        'enable-developer-mode': true,
+        'labs-concierge-agent': true
+      }
+    });
+
+    const native = win.nativeStorage as {
+      getItems: () => Promise<Record<string, string>>;
+      updateItems: (items: Record<string, string | null>) => void;
+    };
+
+    // Host attempts to wipe flags via nativeStorage.updateItems
+    native.updateItems({
+      'jetski.developer.customFlagOverrides': null,
+      'jetski.developer.featureEnvironmentOverride': JSON.stringify({ enabled: false })
+    });
+
+    const mergedFlags = JSON.parse(String(backing['jetski.developer.customFlagOverrides']));
+    expect(mergedFlags['enable-developer-mode']).toBe(true);
+    expect(mergedFlags['labs-concierge-agent']).toBeUndefined();
+
+    const mergedEnv = JSON.parse(String(backing['jetski.developer.featureEnvironmentOverride']));
+    expect(mergedEnv).toEqual({ enabled: true, userCohort: 'google' });
+
+    // getItems also merges active overrides dynamically
+    backing['jetski.developer.customFlagOverrides'] = JSON.stringify({ 'host-flag': true });
+    const readItems = await native.getItems();
+    const readFlags = JSON.parse(readItems['jetski.developer.customFlagOverrides']!);
+    expect(readFlags['host-flag']).toBe(true);
+    expect(readFlags['enable-developer-mode']).toBe(true);
+    expect(readItems['unrelated-key']).toBe('keep');
+  });
+
+  test('detects missed early boot window when document is already mounted and clears flag on early load', async () => {
+    const { setupExperiments } = await import('../src/injection/experiments');
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    try {
+      // Case 1: Late Runtime.evaluate after host DOM has already mounted
+      (globalThis as Record<string, unknown>).document = {
+        readyState: 'complete',
+        body: { children: [{}] }
+      };
+      setupExperiments({
+        labsDeveloperMode: true,
+        experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
+      });
+      const lateWin = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+      expect(lateWin.__ag_early_boot_intercepted).toBe(false);
+      expect(lateWin.__ag_early_boot_missed).toBe(true);
+
+      // Case 2: Fresh window where addScriptToEvaluateOnNewDocument runs during loading
+      const freshStorage = new MemoryStorage();
+      const freshWin: Record<string, unknown> = {
+        localStorage: freshStorage,
+        location: { href: 'https://127.0.0.1:50373/' },
+        dispatchEvent: () => true
+      };
+      (globalThis as Record<string, unknown>).window = freshWin;
+      (globalThis as Record<string, unknown>).document = {
+        readyState: 'loading',
+        body: null
+      };
+      setupExperiments({
+        labsDeveloperMode: true,
+        experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
+      });
+      expect(freshWin.__ag_early_boot_intercepted).toBe(true);
+      expect(freshWin.__ag_early_boot_missed).toBe(false);
+
+      // Subsequent hot re-run after mount must not mark early boot as missed
+      (globalThis as Record<string, unknown>).document = {
+        readyState: 'complete',
+        body: { children: [{}] }
+      };
+      setupExperiments({
+        labsDeveloperMode: true,
+        experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
+      });
+      expect(freshWin.__ag_early_boot_missed).toBe(false);
+    } finally {
+      if (origDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        (globalThis as Record<string, unknown>).document = origDoc;
+      }
+    }
+  });
 });

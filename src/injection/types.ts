@@ -75,10 +75,14 @@ export interface AuraGlobals {
   __ag_release_channel?: string;
   __ag_is_byoa?: boolean;
   __ag_app_config_hooked?: boolean;
+  __ag_early_boot_intercepted?: boolean;
+  __ag_early_boot_missed?: boolean;
   __ag_adv_arch_params?: Record<string, string | null>;
   __ag_url_search_params_hooked?: boolean;
   __ag_storage_tamper_guard_installed?: boolean;
+  __ag_storage_proto_guard_installed?: boolean;
   __ag_native_storage_hooked?: boolean;
+  __ag_native_storage_wrapped?: WeakSet<object>;
   __ag_active_advanced_flags?: Record<string, boolean>;
   __ag_active_env_override?: Record<string, unknown> | null;
   __APP_CONFIG__?: {

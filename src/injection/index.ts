@@ -97,103 +97,113 @@ function bootstrap(): void {
   if (!boot || typeof boot !== 'object') return;
 
   const patchVersion = boot.version || '0.1.0';
-  if (boot.enabled === false) {
-    uninstallRuntime(patchVersion);
-    return;
+  if (boot.enabled !== false) {
+    // 1. 原生实验特性与开发者模式前置同步（确保先于宿主内联脚本与 React 树挂载拦截 __APP_CONFIG__）
+    setupExperiments(boot.advanced);
   }
 
-  const modules = boot.modules;
-  const presetsCfg = boot.presets;
-  const selectors = boot.selectors;
-  const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
-
-  // 1. 原生实验特性与开发者模式前置同步（确保先于宿主内联脚本与 React 树挂载拦截 __APP_CONFIG__）
-  setupExperiments(boot.advanced);
-
-  // 2. 注入主题 CSS 与用户自定义 CSS
-  const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
-  let style = document.getElementById('ag-custom-fonts') as HTMLStyleElement | null;
-  if (!style) {
-    style = document.createElement('style');
-    style.id = 'ag-custom-fonts';
-    headTarget?.appendChild(style);
-  }
-  if (style.textContent !== (boot.cssText || '')) {
-    style.textContent = boot.cssText || '';
-  }
-
-  const customCssText = boot.customCss || '';
-  let userStyle = document.getElementById('antigravity-user-custom-style') as HTMLStyleElement | null;
-  if (modules.customCss && customCssText.trim()) {
-    if (!userStyle) {
-      userStyle = document.createElement('style');
-      userStyle.id = 'antigravity-user-custom-style';
-      headTarget?.appendChild(userStyle);
+  const mountDomPhase = () => {
+    if (boot.enabled === false) {
+      uninstallRuntime(patchVersion);
+      return;
     }
-    if (userStyle.textContent !== customCssText) {
-      userStyle.textContent = customCssText;
+
+    const modules = boot.modules;
+    const presetsCfg = boot.presets;
+    const selectors = boot.selectors;
+    const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
+
+    // 2. 注入主题 CSS 与用户自定义 CSS
+    const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+    let style = document.getElementById('ag-custom-fonts') as HTMLStyleElement | null;
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'ag-custom-fonts';
+      headTarget?.appendChild(style);
     }
-  } else {
-    userStyle?.remove();
-  }
+    if (style.textContent !== (boot.cssText || '')) {
+      style.textContent = boot.cssText || '';
+    }
 
-  applyThemeVars(themeVars);
+    const customCssText = boot.customCss || '';
+    let userStyle = document.getElementById('antigravity-user-custom-style') as HTMLStyleElement | null;
+    if (modules.customCss && customCssText.trim()) {
+      if (!userStyle) {
+        userStyle = document.createElement('style');
+        userStyle.id = 'antigravity-user-custom-style';
+        headTarget?.appendChild(userStyle);
+      }
+      if (userStyle.textContent !== customCssText) {
+        userStyle.textContent = customCssText;
+      }
+    } else {
+      userStyle?.remove();
+    }
 
-  const root = document.documentElement;
-  root.setAttribute('data-ag-wax-seal', modules.composerWaxSeal === false ? 'off' : 'on');
-  root.setAttribute('data-ag-collinear', modules.composerCollinear === false ? 'off' : 'on');
-  root.setAttribute('data-ag-hide-arrows', modules.composerHideArrows === false ? 'off' : 'on');
+    applyThemeVars(themeVars);
 
-  const detectedOs =
-    boot.platform ||
-    (/Win/i.test(navigator.platform || '') ? 'win32' : /Mac/i.test(navigator.platform || '') ? 'darwin' : 'linux');
-  root.setAttribute('data-ag-os', detectedOs);
+    const root = document.documentElement;
+    root.setAttribute('data-ag-wax-seal', modules.composerWaxSeal === false ? 'off' : 'on');
+    root.setAttribute('data-ag-collinear', modules.composerCollinear === false ? 'off' : 'on');
+    root.setAttribute('data-ag-hide-arrows', modules.composerHideArrows === false ? 'off' : 'on');
 
-  // 2. 安装死锁与快捷键修复器
-  installHealers(modules.deadlockHealer !== false, detectedOs);
+    const detectedOs =
+      boot.platform ||
+      (/Win/i.test(navigator.platform || '') ? 'win32' : /Mac/i.test(navigator.platform || '') ? 'darwin' : 'linux');
+    root.setAttribute('data-ag-os', detectedOs);
 
-  // 3. 预设状态联动
-  const syncPreset = initThemePresetSync(presetsCfg, boot.themeMode);
-  agGlobal.__ag_patch_version = patchVersion;
+    // 3. 安装死锁与快捷键修复器
+    installHealers(modules.deadlockHealer !== false, detectedOs);
 
-  // 4. 解析当前语言包
-  const currentLocale = getLocalePackage(boot.language);
+    // 4. 预设状态联动
+    const syncPreset = initThemePresetSync(presetsCfg, boot.themeMode);
+    agGlobal.__ag_patch_version = patchVersion;
 
-  // 5. 输入栏性能指标胶囊
-  const ensureMetricsPill = initMetricsCapsule(modules.metrics !== false, selectors, boot.language || 'default');
+    // 5. 解析当前语言包
+    const currentLocale = getLocalePackage(boot.language);
 
-  // 6. 折叠操作卡片行为摘要
-  initActivitySummary(modules.activitySummary !== false, currentLocale);
+    // 6. 输入栏性能指标胶囊
+    const ensureMetricsPill = initMetricsCapsule(modules.metrics !== false, selectors, boot.language || 'default');
 
-  // 7. 界面汉化与本地化引擎
-  const dict = initI18n(modules.i18n === true, currentLocale, boot.i18nDict || {}, selectors.excludeI18n, patchVersion);
+    // 7. 折叠操作卡片行为摘要
+    initActivitySummary(modules.activitySummary !== false, currentLocale);
 
-  // 8. 侧边栏 Google 账号切换与管理
-  initHostAccountBridge();
+    // 8. 界面汉化与本地化引擎
+    const dict = initI18n(modules.i18n === true, currentLocale, boot.i18nDict || {}, selectors.excludeI18n, patchVersion);
 
-  // 9. 开放用户自定义前端脚本钩子 (user/custom.js)
-  agGlobal.__AG_PATCH_CTX__ = {
-    version: patchVersion,
-    preset: presetsCfg.light,
-    config: boot.config,
-    modules,
-    features: modules,
-    themeVars,
-    dict,
-    get metrics() {
-      return agGlobal.__ag_last_metrics || null;
-    },
-    syncPreset,
-    ensureMetricsPill
+    // 9. 侧边栏 Google 账号切换与管理
+    initHostAccountBridge();
+
+    // 10. 开放用户自定义前端脚本钩子 (user/custom.js)
+    agGlobal.__AG_PATCH_CTX__ = {
+      version: patchVersion,
+      preset: presetsCfg.light,
+      config: boot.config,
+      modules,
+      features: modules,
+      themeVars,
+      dict,
+      get metrics() {
+        return agGlobal.__ag_last_metrics || null;
+      },
+      syncPreset,
+      ensureMetricsPill
+    };
+
+    if (modules.customJs && typeof boot.customJs === 'string' && boot.customJs.trim()) {
+      try {
+        const fn = new Function('ctx', 'boot', boot.customJs);
+        fn(agGlobal.__AG_PATCH_CTX__, agGlobal.__AG_PATCH_CTX__);
+      } catch (err) {
+        console.error('[Aura] Error in user/custom.js:', err);
+      }
+    }
   };
 
-  if (modules.customJs && typeof boot.customJs === 'string' && boot.customJs.trim()) {
-    try {
-      const fn = new Function('ctx', 'boot', boot.customJs);
-      fn(agGlobal.__AG_PATCH_CTX__, agGlobal.__AG_PATCH_CTX__);
-    } catch (err) {
-      console.error('[Aura] Error in user/custom.js:', err);
-    }
+  if (typeof document !== 'undefined' && (!document.documentElement || (!document.head && !document.body))) {
+    document.addEventListener('DOMContentLoaded', mountDomPhase, { once: true });
+  } else {
+    mountDomPhase();
   }
 }
 

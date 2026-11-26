@@ -4,6 +4,7 @@ import type { AuraGlobals } from './types';
 
 const ENV_OVERRIDE_KEY = 'jetski.developer.featureEnvironmentOverride';
 const FLAG_OVERRIDES_KEY = 'jetski.developer.customFlagOverrides';
+const BLOCKED_EXPERIMENTAL_FLAGS = ['labs-concierge-agent', 'context-window-selector'] as const;
 
 function parsePlainObject(raw: string | null): Record<string, unknown> {
   if (!raw) return {};
@@ -14,6 +15,49 @@ function parsePlainObject(raw: string | null): Record<string, unknown> {
     }
   } catch {}
   return {};
+}
+
+function enforceManagedStorageValue(
+  key: string,
+  rawVal: string | null,
+  win: AuraGlobals
+): { handled: boolean; value: string | null } {
+  if (key === FLAG_OVERRIDES_KEY && win.__ag_active_advanced_flags) {
+    const parsed = parsePlainObject(rawVal);
+    const merged = { ...parsed, ...win.__ag_active_advanced_flags };
+    for (const blocked of BLOCKED_EXPERIMENTAL_FLAGS) {
+      delete merged[blocked];
+    }
+    return { handled: true, value: JSON.stringify(merged) };
+  }
+  if (key === ENV_OVERRIDE_KEY && win.__ag_active_env_override) {
+    const parsed = parsePlainObject(rawVal);
+    const merged = { ...parsed, ...win.__ag_active_env_override };
+    return { handled: true, value: JSON.stringify(merged) };
+  }
+  return { handled: false, value: rawVal };
+}
+
+function needsEarlyBootInterception(advanced: Partial<AdvancedConfig>): boolean {
+  if (advanced.labsDeveloperMode !== false) return true;
+  if (advanced.releaseChannel && advanced.releaseChannel !== 'stable') return true;
+  if (advanced.isByoa === true) return true;
+  if (advanced.cde === true) return true;
+  if (advanced.isEnterpriseDisabled === true) return true;
+  if (advanced.hostVariant && advanced.hostVariant !== 'default') return true;
+  if (advanced.enableMicrophone === true) return true;
+  return false;
+}
+
+function recordBootTiming(advanced: Partial<AdvancedConfig>, winGlobals: AuraGlobals): void {
+  if (winGlobals.__ag_app_config_hooked) {
+    return;
+  }
+  const isEarlyWindow =
+    typeof document === 'undefined' ||
+    (document.readyState === 'loading' && (!document.body || document.body.children.length === 0));
+  winGlobals.__ag_early_boot_intercepted = isEarlyWindow;
+  winGlobals.__ag_early_boot_missed = !isEarlyWindow && needsEarlyBootInterception(advanced);
 }
 
 function dispatchLocalStorageEvent(
@@ -50,96 +94,212 @@ function dispatchLocalStorageEvent(
   } catch {}
 }
 
+function wrapNativeStorageBridge(nativeBridge: unknown, win: AuraGlobals): void {
+  if (!nativeBridge || typeof nativeBridge !== 'object') return;
+  if (!win.__ag_native_storage_wrapped) {
+    win.__ag_native_storage_wrapped = new WeakSet<object>();
+  }
+  if (win.__ag_native_storage_wrapped.has(nativeBridge)) return;
+  win.__ag_native_storage_wrapped.add(nativeBridge);
+
+  const bridge = nativeBridge as NonNullable<AuraGlobals['nativeStorage']>;
+
+  if (typeof bridge.getItems === 'function') {
+    const origGetItems = bridge.getItems.bind(bridge);
+    const applyReadOverrides = (res: unknown): Record<string, string> => {
+      const copy: Record<string, string> =
+        res && typeof res === 'object' && !Array.isArray(res)
+          ? { ...(res as Record<string, string>) }
+          : {};
+      for (const key of [ENV_OVERRIDE_KEY, FLAG_OVERRIDES_KEY]) {
+        const currentRaw = typeof copy[key] === 'string' ? copy[key] : null;
+        const enforced = enforceManagedStorageValue(key, currentRaw, win);
+        if (enforced.handled && enforced.value !== null) {
+          copy[key] = enforced.value;
+        }
+      }
+      return copy;
+    };
+    bridge.getItems = function (): Promise<Record<string, string>> | Record<string, string> {
+      const out = origGetItems();
+      if (out && typeof (out as Promise<Record<string, string>>).then === 'function') {
+        return (out as Promise<Record<string, string>>).then(applyReadOverrides);
+      }
+      return applyReadOverrides(out);
+    };
+  }
+
+  if (typeof bridge.updateItems === 'function') {
+    const origUpdateItems = bridge.updateItems.bind(bridge);
+    bridge.updateItems = function (items: Record<string, string | null>): Promise<void> | void {
+      if (!items || typeof items !== 'object') {
+        return origUpdateItems(items);
+      }
+      const nextItems: Record<string, string | null> = { ...items };
+      for (const key of [ENV_OVERRIDE_KEY, FLAG_OVERRIDES_KEY]) {
+        if (!Object.prototype.hasOwnProperty.call(nextItems, key)) continue;
+        const enforced = enforceManagedStorageValue(key, nextItems[key] ?? null, win);
+        if (enforced.handled) {
+          nextItems[key] = enforced.value;
+        }
+      }
+      return origUpdateItems(nextItems);
+    };
+  }
+}
+
 function writeNativeStorage(key: string, value: string | null): void {
   if (typeof window === 'undefined') return;
   const win = window as unknown as AuraGlobals;
+
+  if (!win.__ag_native_storage_hooked) {
+    win.__ag_native_storage_hooked = true;
+    let currentNative = win.nativeStorage;
+    if (currentNative) {
+      wrapNativeStorageBridge(currentNative, win);
+    }
+    try {
+      Object.defineProperty(window, 'nativeStorage', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return currentNative;
+        },
+        set(val: unknown) {
+          currentNative = val as typeof win.nativeStorage;
+          if (currentNative) {
+            wrapNativeStorageBridge(currentNative, win);
+          }
+          if (currentNative && typeof currentNative.updateItems === 'function') {
+            try {
+              const flags = win.__ag_active_advanced_flags
+                ? JSON.stringify(win.__ag_active_advanced_flags)
+                : window.localStorage?.getItem(FLAG_OVERRIDES_KEY);
+              const env = win.__ag_active_env_override
+                ? JSON.stringify(win.__ag_active_env_override)
+                : window.localStorage?.getItem(ENV_OVERRIDE_KEY);
+              const items: Record<string, string | null> = {};
+              if (flags) items[FLAG_OVERRIDES_KEY] = flags;
+              if (env) items[ENV_OVERRIDE_KEY] = env;
+              if (Object.keys(items).length > 0) {
+                void currentNative.updateItems(items);
+              }
+            } catch {}
+          }
+        }
+      });
+    } catch {}
+  }
+
   if (win.nativeStorage && typeof win.nativeStorage.updateItems === 'function') {
+    wrapNativeStorageBridge(win.nativeStorage, win);
     try {
       void win.nativeStorage.updateItems({ [key]: value });
     } catch (err) {
       console.warn('[Aura] Failed to update nativeStorage:', err);
     }
-  } else if (!win.__ag_native_storage_hooked) {
-    win.__ag_native_storage_hooked = true;
-    let currentNative = win.nativeStorage;
-    Object.defineProperty(window, 'nativeStorage', {
-      configurable: true,
-      enumerable: true,
-      get() {
-        return currentNative;
-      },
-      set(val: unknown) {
-        currentNative = val as typeof win.nativeStorage;
-        if (currentNative && typeof currentNative.updateItems === 'function') {
-          try {
-            const flags = window.localStorage.getItem(FLAG_OVERRIDES_KEY);
-            const env = window.localStorage.getItem(ENV_OVERRIDE_KEY);
-            const items: Record<string, string | null> = {};
-            if (flags) items[FLAG_OVERRIDES_KEY] = flags;
-            if (env) items[ENV_OVERRIDE_KEY] = env;
-            if (Object.keys(items).length > 0) {
-              void currentNative.updateItems(items);
-            }
-          } catch {}
-        }
-      }
-    });
   }
 }
 
 function installStorageTamperGuard(): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
   const win = window as unknown as AuraGlobals;
+
+  const storageProto = (typeof Storage !== 'undefined' && Storage.prototype) || null;
+  const rawProtoSetItem = storageProto?.setItem;
+  const rawProtoRemoveItem = storageProto?.removeItem;
+  const rawProtoClear = storageProto?.clear;
+
+  if (storageProto && !win.__ag_storage_proto_guard_installed) {
+    win.__ag_storage_proto_guard_installed = true;
+
+    if (typeof rawProtoSetItem === 'function') {
+      storageProto.setItem = function (this: Storage, key: string, value: string): void {
+        if (this === window.localStorage) {
+          const enforced = enforceManagedStorageValue(key, String(value), win);
+          if (enforced.handled && enforced.value !== null) {
+            rawProtoSetItem.call(this, key, enforced.value);
+            return;
+          }
+        }
+        rawProtoSetItem.call(this, key, String(value));
+      };
+    }
+
+    if (typeof rawProtoRemoveItem === 'function') {
+      storageProto.removeItem = function (this: Storage, key: string): void {
+        if (this === window.localStorage && typeof rawProtoSetItem === 'function') {
+          const enforced = enforceManagedStorageValue(key, null, win);
+          if (enforced.handled && enforced.value !== null) {
+            rawProtoSetItem.call(this, key, enforced.value);
+            return;
+          }
+        }
+        rawProtoRemoveItem.call(this, key);
+      };
+    }
+
+    if (typeof rawProtoClear === 'function') {
+      storageProto.clear = function (this: Storage): void {
+        rawProtoClear.call(this);
+        if (this === window.localStorage && typeof rawProtoSetItem === 'function') {
+          if (win.__ag_active_env_override) {
+            rawProtoSetItem.call(this, ENV_OVERRIDE_KEY, JSON.stringify(win.__ag_active_env_override));
+          }
+          if (win.__ag_active_advanced_flags) {
+            rawProtoSetItem.call(this, FLAG_OVERRIDES_KEY, JSON.stringify(win.__ag_active_advanced_flags));
+          }
+        }
+      };
+    }
+  }
+
   if (win.__ag_storage_tamper_guard_installed) return;
   win.__ag_storage_tamper_guard_installed = true;
 
-  const storageProto = (typeof Storage !== 'undefined' && Storage.prototype) || null;
-  const originalSetItem = storageProto
-    ? storageProto.setItem.bind(window.localStorage)
+  const originalSetItem = rawProtoSetItem
+    ? rawProtoSetItem.bind(window.localStorage)
     : window.localStorage.setItem.bind(window.localStorage);
 
-  const originalRemoveItem = storageProto
-    ? storageProto.removeItem.bind(window.localStorage)
+  const originalRemoveItem = rawProtoRemoveItem
+    ? rawProtoRemoveItem.bind(window.localStorage)
     : window.localStorage.removeItem.bind(window.localStorage);
 
-  const safeMergeAndWrite = (key: string, rawVal: string): boolean => {
-    if (key === FLAG_OVERRIDES_KEY && win.__ag_active_advanced_flags) {
-      try {
-        const parsed = parsePlainObject(rawVal);
-        const merged = { ...parsed, ...win.__ag_active_advanced_flags };
-        delete merged['labs-concierge-agent'];
-        delete merged['context-window-selector'];
-        originalSetItem(key, JSON.stringify(merged));
-        return true;
-      } catch {}
-    } else if (key === ENV_OVERRIDE_KEY && win.__ag_active_env_override) {
-      try {
-        const parsed = parsePlainObject(rawVal);
-        const merged = { ...parsed, ...win.__ag_active_env_override };
-        originalSetItem(key, JSON.stringify(merged));
-        return true;
-      } catch {}
-    }
-    return false;
-  };
+  const originalClear = rawProtoClear
+    ? rawProtoClear.bind(window.localStorage)
+    : typeof window.localStorage.clear === 'function'
+      ? window.localStorage.clear.bind(window.localStorage)
+      : null;
 
   window.localStorage.setItem = function (key: string, value: string): void {
-    if (!safeMergeAndWrite(key, String(value))) {
-      originalSetItem(key, String(value));
+    const enforced = enforceManagedStorageValue(key, String(value), win);
+    if (enforced.handled && enforced.value !== null) {
+      originalSetItem(key, enforced.value);
+      return;
     }
+    originalSetItem(key, String(value));
   };
 
   window.localStorage.removeItem = function (key: string): void {
-    if (key === FLAG_OVERRIDES_KEY && win.__ag_active_advanced_flags) {
-      originalSetItem(key, JSON.stringify(win.__ag_active_advanced_flags));
-      return;
-    }
-    if (key === ENV_OVERRIDE_KEY && win.__ag_active_env_override) {
-      originalSetItem(key, JSON.stringify(win.__ag_active_env_override));
+    const enforced = enforceManagedStorageValue(key, null, win);
+    if (enforced.handled && enforced.value !== null) {
+      originalSetItem(key, enforced.value);
       return;
     }
     originalRemoveItem(key);
   };
+
+  if (originalClear) {
+    window.localStorage.clear = function (): void {
+      originalClear();
+      if (win.__ag_active_env_override) {
+        originalSetItem(ENV_OVERRIDE_KEY, JSON.stringify(win.__ag_active_env_override));
+      }
+      if (win.__ag_active_advanced_flags) {
+        originalSetItem(FLAG_OVERRIDES_KEY, JSON.stringify(win.__ag_active_advanced_flags));
+      }
+    };
+  }
 }
 
 function writeStorageAndNotify(
@@ -360,6 +520,9 @@ export function patchUrlArchitectureParams(advanced: Partial<AdvancedConfig>): v
 
 export function syncDeveloperSettings(advanced: Partial<AdvancedConfig>): void {
   try {
+    const winGlobals = (typeof window !== 'undefined' ? window : globalThis) as unknown as AuraGlobals;
+    recordBootTiming(advanced, winGlobals);
+
     const labsEnabled = advanced.labsDeveloperMode !== false;
     patchAppConfig(advanced);
     patchUrlArchitectureParams(advanced);
@@ -382,9 +545,10 @@ export function syncDeveloperSettings(advanced: Partial<AdvancedConfig>): void {
     const prevFlagsStr = window.localStorage.getItem(FLAG_OVERRIDES_KEY);
     const flags = parsePlainObject(prevFlagsStr);
     const configuredFlags = advanced.experimentalFlags || DEFAULT_EXPERIMENTAL_FLAGS;
+    const blockedFlags = new Set<string>(BLOCKED_EXPERIMENTAL_FLAGS);
     if (labsEnabled) {
       for (const [k, v] of Object.entries(configuredFlags)) {
-        if (k === 'labs-concierge-agent' || k === 'context-window-selector') continue;
+        if (blockedFlags.has(k)) continue;
         if (v) flags[k] = true;
         else delete flags[k];
       }
@@ -399,12 +563,12 @@ export function syncDeveloperSettings(advanced: Partial<AdvancedConfig>): void {
     }
 
     // 该 Flag 在非内部网络下会导致宿主崩溃；context-window-selector 依赖服务端下发实验配置，不伪造本地覆写
-    delete flags['labs-concierge-agent'];
-    delete flags['context-window-selector'];
+    for (const blocked of BLOCKED_EXPERIMENTAL_FLAGS) {
+      delete flags[blocked];
+    }
 
     const nextFlagsStr = Object.keys(flags).length > 0 ? JSON.stringify(flags) : null;
 
-    const winGlobals = window as unknown as AuraGlobals;
     winGlobals.__ag_active_advanced_flags = labsEnabled ? (flags as Record<string, boolean>) : undefined;
     winGlobals.__ag_active_env_override = labsEnabled ? envOverride : null;
     installStorageTamperGuard();

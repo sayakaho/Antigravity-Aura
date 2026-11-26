@@ -106,8 +106,49 @@ export interface CdpManagerOptions {
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
 }
 
+export async function checkAndTriggerEarlyBootReload(
+  targetId: string,
+  enabled: boolean,
+  autoReloadedTargets: Set<string>,
+  send: (method: string, params?: Record<string, unknown>) => Promise<any>
+): Promise<boolean> {
+  if (!enabled || autoReloadedTargets.has(targetId)) {
+    return false;
+  }
+  try {
+    const reloadCheck = await send('Runtime.evaluate', {
+      expression: `(function(){
+        if (!window.__ag_early_boot_missed) return false;
+        try {
+          var k = '__ag_early_reload_ts';
+          var prev = Number(window.sessionStorage && window.sessionStorage.getItem(k) || '0');
+          var now = Date.now();
+          if (prev && now - prev < 15000) return false;
+          if (window.sessionStorage) window.sessionStorage.setItem(k, String(now));
+        } catch {}
+        return true;
+      })()`,
+      returnByValue: true
+    });
+    const shouldAutoReload =
+      reloadCheck?.result?.result?.value === true || reloadCheck?.result?.value === true;
+    if (!shouldAutoReload) {
+      return false;
+    }
+    autoReloadedTargets.add(targetId);
+    console.log(
+      `[Sidecar Engine] Early boot window missed on target ${targetId}; reloading once to activate Lab overrides.`
+    );
+    await send('Page.reload', { ignoreCache: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class CdpManager {
   private readonly attachedTargets = new Map<string, AttachedTargetEntry>();
+  private readonly autoReloadedTargets = new Set<string>();
   private readonly accountVault?: AccountVault;
   private readonly onAccountSwitchRequest?: (
     email: string,
@@ -259,6 +300,7 @@ export class CdpManager {
             entry.ws.close();
           } catch {}
           this.attachedTargets.delete(id);
+          this.autoReloadedTargets.delete(id);
         }
       }
     } catch (err) {
@@ -322,6 +364,7 @@ export class CdpManager {
       } catch {}
     }
     this.attachedTargets.clear();
+    this.autoReloadedTargets.clear();
   }
 
   private attachTarget(target: CdpTargetDescriptor): Promise<boolean> {
@@ -486,8 +529,18 @@ export class CdpManager {
           await send('Runtime.addBinding', { name: '__ag_account_action' });
           await send('Page.addScriptToEvaluateOnNewDocument', { source: snap.injectScript });
           const ok = await inject();
-          await syncMetricsForSession(true);
-          await this.syncAccounts(target.id);
+          const didAutoReload = ok
+            ? await checkAndTriggerEarlyBootReload(
+                target.id,
+                snap.config.enabled,
+                this.autoReloadedTargets,
+                send
+              )
+            : false;
+          if (!didAutoReload) {
+            await syncMetricsForSession(true);
+            await this.syncAccounts(target.id);
+          }
 
           this.attachedTargets.set(target.id, {
             id: target.id,
@@ -510,6 +563,13 @@ export class CdpManager {
               const cb = pendingCallbacks.get(msg.id);
               pendingCallbacks.delete(msg.id);
               cb?.(msg);
+              return;
+            }
+            if (msg.method === 'Page.loadEventFired') {
+              void checkAndInject().then(async () => {
+                await syncMetricsForSession(true);
+                await this.syncAccounts(target.id);
+              });
               return;
             }
             if (
@@ -584,6 +644,7 @@ export class CdpManager {
           for (const [, cb] of pendingCallbacks) cb(null);
           pendingCallbacks.clear();
           this.attachedTargets.delete(target.id);
+          this.autoReloadedTargets.delete(target.id);
           finishAttach(false);
         };
         ws.addEventListener('close', closeHandler);
