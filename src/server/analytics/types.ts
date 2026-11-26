@@ -1,4 +1,5 @@
 import type {
+  AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
   ModelDailyStat,
@@ -30,6 +31,7 @@ export interface ModelBucket {
 
 export interface CacheEntry {
   sig: string;
+  source?: AccountClientSource;
   inTok: number;
   outTok: number;
   cacheRead: number;

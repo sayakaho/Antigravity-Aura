@@ -4,6 +4,7 @@ import { getModelPricingRates, resolveCanonicalModelId } from '../../shared/cata
 import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { computeStepTps } from '../../shared/tps';
 import type {
+  AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
   ModelDailyStat,
@@ -212,7 +213,8 @@ export function parseSessionCacheEntry(
   dbPath: string,
   sig: string,
   accountTracker: AccountTracker,
-  lastModifiedTime?: string
+  lastModifiedTime?: string,
+  source: AccountClientSource = 'app'
 ): CacheEntry | null {
   const db = openDb(dbPath);
   if (!db) return null;
@@ -422,7 +424,7 @@ export function parseSessionCacheEntry(
       );
 
       const stepTs = sec && sec > 1_000_000_000 ? sec : Math.floor(turnDate.getTime() / 1000);
-      const account = accountTracker.matchAccountForTimestamp(stepTs);
+      const account = accountTracker.matchAccountForTimestamp(stepTs, source);
       const modelRates = getModelPricingRates(modelKey, parsed.modelName);
       const stepCost =
         (parsed.inTok * modelRates.inputRate +
@@ -457,6 +459,7 @@ export function parseSessionCacheEntry(
 
     return {
       sig,
+      source,
       inTok: sIn,
       outTok: sOut,
       cacheRead: sCache,

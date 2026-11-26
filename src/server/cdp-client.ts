@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type { AuraConfig, LiveMetricsPayload } from '../types';
+import type { AccountSwitchTarget } from '../types';
 import type { AccountVault } from './account-vault';
 import { restartLanguageServer } from './language-server';
 import {
@@ -101,14 +102,17 @@ function fetchTargets(port: number): Promise<CdpTargetDescriptor[]> {
 
 export interface CdpManagerOptions {
   accountVault?: AccountVault;
-  onAccountSwitchRequest?: (email: string) => Promise<void> | void;
+  onAccountSwitchRequest?: (email: string, target?: AccountSwitchTarget) => Promise<void> | void;
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
 }
 
 export class CdpManager {
   private readonly attachedTargets = new Map<string, AttachedTargetEntry>();
   private readonly accountVault?: AccountVault;
-  private readonly onAccountSwitchRequest?: (email: string) => Promise<void> | void;
+  private readonly onAccountSwitchRequest?: (
+    email: string,
+    target?: AccountSwitchTarget
+  ) => Promise<void> | void;
   private readonly onSessionDbChange?: (cascadeId: string, sig: string) => void;
   private lastDetectedPort: number | null = null;
   private lastGlobalActiveCascadeId = '';
@@ -530,12 +534,20 @@ export class CdpManager {
               try {
                 const actionPayload = JSON.parse(String(msg.params.payload || '{}'));
                 if (actionPayload.action === 'switch' && actionPayload.email) {
+                  const targetScope: AccountSwitchTarget | undefined =
+                    actionPayload.target === 'app' ||
+                    actionPayload.target === 'cli' ||
+                    actionPayload.target === 'both'
+                      ? actionPayload.target
+                      : undefined;
                   if (this.onAccountSwitchRequest) {
-                    void Promise.resolve(this.onAccountSwitchRequest(actionPayload.email)).catch((switchErr) => {
+                    void Promise.resolve(
+                      this.onAccountSwitchRequest(actionPayload.email, targetScope)
+                    ).catch((switchErr) => {
                       console.warn('[CdpManager] Failed to handle account switch request:', switchErr);
                     });
                   } else if (this.accountVault) {
-                    this.accountVault.switchAccount(actionPayload.email);
+                    this.accountVault.switchAccount(actionPayload.email, targetScope);
                     setTimeout(async () => {
                       try {
                         await restartLanguageServer();

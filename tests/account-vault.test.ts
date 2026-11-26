@@ -191,4 +191,74 @@ describe('AccountVault Unit Tests', () => {
     expect(accounts[0].isPro).toBe(true);
     expect(accounts[0].planName).toBe('Pro');
   });
+
+  test('tracks isolated App and CLI accounts via cli.log and supports targeted/both switching', () => {
+    const payloadApp =
+      'go-keyring-base64:' +
+      Buffer.from(JSON.stringify({ id_token_email: 'app@example.com', token: 'tok_app' })).toString('base64');
+    const fakeCliLogPath = path.join(tempDir, 'cli.log');
+
+    const fakeKeychainStorage: Record<string, string> = {
+      'gemini:antigravity': payloadApp
+    };
+
+    const mockExec = (args: string[]) => {
+      if (args[0] === 'find-generic-password') {
+        const key = `${args[2]}:${args[4]}`;
+        const val = fakeKeychainStorage[key];
+        if (!val) throw new Error('Not found');
+        return val;
+      }
+      if (args[0] === 'add-generic-password') {
+        const sIdx = args.indexOf('-s');
+        const aIdx = args.indexOf('-a');
+        const wIdx = args.indexOf('-w');
+        const acct = args[aIdx + 1];
+        if (acct === 'antigravity-acp') {
+          throw new Error('Keychain ACL denied');
+        }
+        const key = `${args[sIdx + 1]}:${acct}`;
+        fakeKeychainStorage[key] = args[wIdx + 1];
+        return '';
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    };
+
+    fs.writeFileSync(
+      fakeCliLogPath,
+      [
+        'I1126 13:12:02.098226 268 server_oauth.go:221] applyAuthResult: email=cli-only@example.com, authMethod=consumer',
+        'I1126 13:12:02.098428 268 server_oauth.go:226] OAuth: authenticated successfully as cli-only@example.com'
+      ].join('\n')
+    );
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      cliLogPath: fakeCliLogPath,
+      allowCliKeychainRead: false,
+      execKeychainCmd: mockExec
+    });
+
+    const list = vault.listAccounts();
+    expect(list.appCurrentEmail).toBe('app@example.com');
+    expect(list.cliCurrentEmail).toBe('cli-only@example.com');
+    expect(list.currentEmail).toBe('app@example.com');
+
+    const appAcc = list.accounts.find((a) => a.email === 'app@example.com');
+    const cliAcc = list.accounts.find((a) => a.email === 'cli-only@example.com');
+    expect(appAcc?.activeClients).toEqual(['app']);
+    expect(appAcc?.hasCredential).toBe(true);
+    expect(cliAcc?.activeClients).toEqual(['cli']);
+    expect(cliAcc?.hasCredential).toBe(false);
+
+    // Partial success when 'both' hits ACL on CLI slot
+    const bothRes = vault.switchAccount('app@example.com', 'both');
+    expect(bothRes.success).toBe(true);
+    expect(bothRes.switchedTargets).toEqual(['app']);
+    expect(bothRes.failedTargets?.[0].target).toBe('cli');
+
+    // Read-only CLI account cannot be switched to App
+    expect(() => vault.switchAccount('cli-only@example.com', 'app')).toThrow();
+  });
 });

@@ -13,6 +13,7 @@ import {
 } from '../shared/session';
 import { buildSessionSpeedTimeline, computeStepTps, computeWeightedTps } from '../shared/tps';
 import type {
+  AccountClientSource,
   AccountTokenStat,
   ConversationSummary,
   GlobalAnalyticsOverview,
@@ -48,7 +49,7 @@ import {
 
 export type { CacheEntry, TokenBreakdown, ModelBucket };
 
-const CACHE_FILE_NAME = 'aura_analytics_cache_v17.json';
+const CACHE_FILE_NAME = 'aura_analytics_cache_v18.json';
 
 function isLegacyCacheFile(fileName: string): boolean {
   return (
@@ -62,8 +63,13 @@ const SESSION_DB_FILE_RE = /^([0-9a-f-]{36})\.db(?:-(?:wal|journal))?$/i;
 const SUMMARIES_DB_FILE_RE = /^conversation_summaries\.db(?:-(?:wal|journal))?$/i;
 const MAX_SESSION_DETAILS_CACHE_SIZE = 20;
 
+export interface GlobalAnalyticsEngineOptions {
+  cliBaseDir?: string;
+}
+
 export class GlobalAnalyticsEngine {
   private readonly baseDir: string;
+  private readonly cliBaseDir: string | null;
   private readonly cachePath: string;
   private readonly accountTracker: AccountTracker;
   private readonly quotaTracker: QuotaTracker;
@@ -82,6 +88,7 @@ export class GlobalAnalyticsEngine {
     sig: string;
     summaries: ConversationSummary[];
     tree: SessionTreeIndex;
+    sourceByConvId: Map<string, AccountClientSource>;
   } | null = null;
   private overviewCache: {
     revision: number;
@@ -90,6 +97,7 @@ export class GlobalAnalyticsEngine {
   } | null = null;
   private revision = 1;
   private isWatching = false;
+  private readonly extraWatchers: fs.FSWatcher[] = [];
   private baseWatcher: fs.FSWatcher | null = null;
   private convWatcher: fs.FSWatcher | null = null;
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -101,13 +109,23 @@ export class GlobalAnalyticsEngine {
   private isWritingCache = false;
   private writeFailureCount = 0;
 
-  constructor(baseDir: string, accountTracker?: AccountTracker, quotaTracker?: QuotaTracker) {
+  constructor(
+    baseDir: string,
+    accountTracker?: AccountTracker,
+    quotaTracker?: QuotaTracker,
+    options?: GlobalAnalyticsEngineOptions
+  ) {
     this.baseDir = baseDir;
+    this.cliBaseDir =
+      options?.cliBaseDir && options.cliBaseDir !== baseDir ? options.cliBaseDir : null;
     this.cachePath = path.join(baseDir, CACHE_FILE_NAME);
     this.accountTracker =
       accountTracker ||
       new AccountTracker({
-        storageDir: baseDir
+        storageDir: baseDir,
+        ...(options?.cliBaseDir
+          ? { cliLogPath: path.join(options.cliBaseDir, 'cli.log') }
+          : { cliLogPath: '' })
       });
     this.quotaTracker =
       quotaTracker ||
@@ -116,6 +134,43 @@ export class GlobalAnalyticsEngine {
       });
     this.pruneObsoleteCaches();
     this.cache = this.loadCache();
+  }
+
+  private getSourceBaseDirs(): Array<{ source: AccountClientSource; dir: string }> {
+    const dirs: Array<{ source: AccountClientSource; dir: string }> = [
+      { source: 'app', dir: this.baseDir }
+    ];
+    if (this.cliBaseDir) {
+      dirs.push({ source: 'cli', dir: this.cliBaseDir });
+    }
+    return dirs;
+  }
+
+  private getConvDbPath(convId: string, source: AccountClientSource): string {
+    const dir = source === 'cli' && this.cliBaseDir ? this.cliBaseDir : this.baseDir;
+    return path.join(dir, 'conversations', `${convId}.db`);
+  }
+
+  private resolveConversationSourceAndPath(convId: string): {
+    source: AccountClientSource;
+    dbPath: string;
+  } {
+    const mappedSource = this.summariesCache?.sourceByConvId.get(convId);
+    if (mappedSource) {
+      const mappedPath = this.getConvDbPath(convId, mappedSource);
+      if (fs.existsSync(mappedPath)) {
+        return { source: mappedSource, dbPath: mappedPath };
+      }
+    }
+    const appPath = this.getConvDbPath(convId, 'app');
+    if (fs.existsSync(appPath) || !this.cliBaseDir) {
+      return { source: 'app', dbPath: appPath };
+    }
+    const cliPath = this.getConvDbPath(convId, 'cli');
+    if (fs.existsSync(cliPath)) {
+      return { source: 'cli', dbPath: cliPath };
+    }
+    return { source: 'app', dbPath: appPath };
   }
 
   public getAccountTracker(): AccountTracker {
@@ -134,39 +189,45 @@ export class GlobalAnalyticsEngine {
     if (this.isWatching) return;
     this.isWatching = true;
 
-    try {
-      if (fs.existsSync(this.baseDir)) {
-        this.baseWatcher = fs.watch(this.baseDir, (_eventType, filename) => {
-          if (!filename) {
-            this.pendingSummariesCheck = true;
-            this.scheduleWatchFlush(debounceMs);
-            return;
+    for (const { source, dir } of this.getSourceBaseDirs()) {
+      try {
+        if (fs.existsSync(dir)) {
+          const w = fs.watch(dir, (_eventType, filename) => {
+            if (!filename) {
+              this.pendingSummariesCheck = true;
+              this.scheduleWatchFlush(debounceMs);
+              return;
+            }
+            if (SUMMARIES_DB_FILE_RE.test(filename)) {
+              this.pendingSummariesCheck = true;
+              this.scheduleWatchFlush(debounceMs);
+              return;
+            }
+            if (filename === 'conversations') {
+              this.ensureConvWatcherForDir(dir, debounceMs, source === 'app');
+              this.pendingSummariesCheck = true;
+              this.scheduleWatchFlush(debounceMs);
+            }
+          });
+          if (source === 'app') {
+            this.baseWatcher = w;
+          } else {
+            this.extraWatchers.push(w);
           }
-          if (SUMMARIES_DB_FILE_RE.test(filename)) {
-            this.pendingSummariesCheck = true;
-            this.scheduleWatchFlush(debounceMs);
-            return;
-          }
-          if (filename === 'conversations') {
-            this.ensureConvWatcher(debounceMs);
-            this.pendingSummariesCheck = true;
-            this.scheduleWatchFlush(debounceMs);
-          }
-        });
+        }
+      } catch {
+        // Degrade cleanly if filesystem watching fails
       }
-    } catch {
-      // Degrade cleanly if filesystem watching fails
+      this.ensureConvWatcherForDir(dir, debounceMs, source === 'app');
     }
-
-    this.ensureConvWatcher(debounceMs);
   }
 
-  private ensureConvWatcher(debounceMs = 400): void {
-    if (this.convWatcher) return;
-    const convDir = path.join(this.baseDir, 'conversations');
+  private ensureConvWatcherForDir(dir: string, debounceMs = 400, isPrimary = true): void {
+    if (isPrimary && this.convWatcher) return;
+    const convDir = path.join(dir, 'conversations');
     try {
       if (fs.existsSync(convDir)) {
-        this.convWatcher = fs.watch(convDir, (_eventType, filename) => {
+        const w = fs.watch(convDir, (_eventType, filename) => {
           if (!filename) {
             this.pendingWatchDirty = true;
             this.scheduleWatchFlush(debounceMs);
@@ -178,6 +239,11 @@ export class GlobalAnalyticsEngine {
             this.scheduleWatchFlush(debounceMs);
           }
         });
+        if (isPrimary) {
+          this.convWatcher = w;
+        } else {
+          this.extraWatchers.push(w);
+        }
       }
     } catch {
       // Degrade cleanly if conversation watching fails
@@ -193,6 +259,12 @@ export class GlobalAnalyticsEngine {
     }, debounceMs);
   }
 
+  private computeMergedSummariesSig(): string {
+    return this.getSourceBaseDirs()
+      .map(({ source, dir }) => `${source}:${getDbSignature(path.join(dir, 'conversation_summaries.db')) ?? 'missing'}`)
+      .join('|');
+  }
+
   private flushWatchChanges(): void {
     this.watchDebounceTimer = null;
     let mutated = this.pendingWatchDirty;
@@ -200,17 +272,15 @@ export class GlobalAnalyticsEngine {
 
     if (this.pendingSummariesCheck) {
       this.pendingSummariesCheck = false;
-      const sumPath = path.join(this.baseDir, 'conversation_summaries.db');
-      const sig = getDbSignature(sumPath);
+      const sig = this.computeMergedSummariesSig();
       if (sig !== this.lastKnownSummariesSig) {
         mutated = true;
         this.summariesCache = null;
       }
     }
 
-    const convDir = path.join(this.baseDir, 'conversations');
     for (const convId of this.pendingConvIds) {
-      const dbPath = path.join(convDir, `${convId}.db`);
+      const { dbPath } = this.resolveConversationSourceAndPath(convId);
       const sig = getDbSignature(dbPath);
       const prevSig = this.lastKnownSessionSigs.get(convId);
       if (sig !== prevSig) {
@@ -270,6 +340,14 @@ export class GlobalAnalyticsEngine {
         this.convWatcher.close();
       } catch {}
       this.convWatcher = null;
+    }
+    while (this.extraWatchers.length > 0) {
+      const w = this.extraWatchers.pop();
+      if (w) {
+        try {
+          w.close();
+        } catch {}
+      }
     }
     this.pendingConvIds.clear();
     this.flushCache();
@@ -374,60 +452,83 @@ export class GlobalAnalyticsEngine {
     summaries: ConversationSummary[];
     tree: SessionTreeIndex;
     sig: string | null;
+    sourceByConvId: Map<string, AccountClientSource>;
   } {
-    const dbPath = path.join(this.baseDir, 'conversation_summaries.db');
-    const sig = getDbSignature(dbPath);
-    if (!sig) {
-      this.summariesCache = null;
-      this.lastKnownSummariesSig = null;
-      return { summaries: [], tree: buildSessionTreeIndex([]), sig: null };
-    }
-
-    if (this.summariesCache && this.summariesCache.sig === sig) {
+    const mergedSig = this.computeMergedSummariesSig();
+    if (this.summariesCache && this.summariesCache.sig === mergedSig) {
       return this.summariesCache;
     }
 
-    const db = openDb(dbPath);
-    if (!db) {
-      if (this.summariesCache) return this.summariesCache;
-      return { summaries: [], tree: buildSessionTreeIndex([]), sig: null };
+    const summaryById = new Map<string, ConversationSummary>();
+    const sourceByConvId = new Map<string, AccountClientSource>();
+    let hasAnySourceDb = false;
+
+    for (const { source, dir } of this.getSourceBaseDirs()) {
+      const dbPath = path.join(dir, 'conversation_summaries.db');
+      const sig = getDbSignature(dbPath);
+      if (!sig) continue;
+      const db = openDb(dbPath);
+      if (!db) continue;
+
+      hasAnySourceDb = true;
+      try {
+        const rows = db
+          .prepare(
+            `
+            SELECT conversation_id, title, step_count, last_modified_time, project_id, agent_name, workspace_uris, status, parent_conversation_id, nesting_depth
+            FROM conversation_summaries
+            ORDER BY last_modified_time DESC
+          `
+          )
+          .all();
+        for (const r of rows || []) {
+          const conversationId = String(r.conversation_id || '');
+          if (!conversationId) continue;
+          const summary: ConversationSummary = {
+            conversationId,
+            title: String(r.title || ''),
+            stepCount: Number(r.step_count || 0),
+            lastModifiedTime: String(r.last_modified_time || ''),
+            projectId: String(r.project_id || ''),
+            agentName: String(r.agent_name || ''),
+            workspaceUris: String(r.workspace_uris || ''),
+            status: String(r.status || ''),
+            parentConversationId: String(r.parent_conversation_id || ''),
+            nestingDepth: Number(r.nesting_depth || 0)
+          };
+          const existing = summaryById.get(conversationId);
+          if (!existing || summary.stepCount > existing.stepCount) {
+            summaryById.set(conversationId, summary);
+            sourceByConvId.set(conversationId, source);
+          }
+        }
+      } catch {
+      } finally {
+        try {
+          db.close();
+        } catch {}
+      }
     }
 
-    try {
-      const rows = db
-        .prepare(
-          `
-          SELECT conversation_id, title, step_count, last_modified_time, project_id, agent_name, workspace_uris, status, parent_conversation_id, nesting_depth
-          FROM conversation_summaries
-          ORDER BY last_modified_time DESC
-        `
-        )
-        .all();
-      const summaries: ConversationSummary[] = (rows || []).map((r) => ({
-        conversationId: String(r.conversation_id || ''),
-        title: String(r.title || ''),
-        stepCount: Number(r.step_count || 0),
-        lastModifiedTime: String(r.last_modified_time || ''),
-        projectId: String(r.project_id || ''),
-        agentName: String(r.agent_name || ''),
-        workspaceUris: String(r.workspace_uris || ''),
-        status: String(r.status || ''),
-        parentConversationId: String(r.parent_conversation_id || ''),
-        nestingDepth: Number(r.nesting_depth || 0)
-      }));
-      const tree = buildSessionTreeIndex(summaries);
-      this.summariesCache = { sig, summaries, tree };
-      this.lastKnownSummariesSig = sig;
-      return { summaries, tree, sig };
-    } catch {
-      const tree = buildSessionTreeIndex([]);
-      this.lastKnownSummariesSig = sig;
-      return { summaries: [], tree, sig: null };
-    } finally {
-      try {
-        db.close();
-      } catch {}
+    if (!hasAnySourceDb) {
+      if (this.summariesCache) return this.summariesCache;
+      this.summariesCache = null;
+      this.lastKnownSummariesSig = null;
+      return {
+        summaries: [],
+        tree: buildSessionTreeIndex([]),
+        sig: null,
+        sourceByConvId
+      };
     }
+
+    const summaries = Array.from(summaryById.values()).sort((a, b) =>
+      b.lastModifiedTime.localeCompare(a.lastModifiedTime)
+    );
+    const tree = buildSessionTreeIndex(summaries);
+    this.summariesCache = { sig: mergedSig, summaries, tree, sourceByConvId };
+    this.lastKnownSummariesSig = mergedSig;
+    return this.summariesCache;
   }
 
   public getSummaries(): ConversationSummary[] {
@@ -437,40 +538,47 @@ export class GlobalAnalyticsEngine {
   public getSummaryById(
     convId: string
   ): Pick<ConversationSummary, 'projectId' | 'workspaceUris'> | null {
-    const dbPath = path.join(this.baseDir, 'conversation_summaries.db');
-    if (!fs.existsSync(dbPath)) return null;
+    for (const { dir } of this.getSourceBaseDirs()) {
+      const dbPath = path.join(dir, 'conversation_summaries.db');
+      if (!fs.existsSync(dbPath)) continue;
 
-    const db = openDb(dbPath);
-    if (!db) return null;
+      const db = openDb(dbPath);
+      if (!db) continue;
 
-    try {
-      const row = db
-        .prepare(
-          `
-          SELECT project_id, workspace_uris
-          FROM conversation_summaries
-          WHERE conversation_id = ?
-          LIMIT 1
-        `
-        )
-        .get(convId);
-      if (!row) return null;
-      return {
-        projectId: String(row.project_id || ''),
-        workspaceUris: String(row.workspace_uris || '')
-      };
-    } catch {
-      return null;
-    } finally {
       try {
-        db.close();
-      } catch {}
+        const row = db
+          .prepare(
+            `
+            SELECT project_id, workspace_uris
+            FROM conversation_summaries
+            WHERE conversation_id = ?
+            LIMIT 1
+          `
+          )
+          .get(convId);
+        if (row) {
+          return {
+            projectId: String(row.project_id || ''),
+            workspaceUris: String(row.workspace_uris || '')
+          };
+        }
+      } catch {
+      } finally {
+        try {
+          db.close();
+        } catch {}
+      }
     }
+    return null;
   }
 
   public getGlobalOverview(force = false): GlobalAnalyticsOverview {
-    const convDir = path.join(this.baseDir, 'conversations');
-    const { summaries, tree: sessionTree, sig: summariesSig } = this.getSummariesWithTree();
+    const {
+      summaries,
+      tree: sessionTree,
+      sig: summariesSig,
+      sourceByConvId
+    } = this.getSummariesWithTree();
 
     if (
       !force &&
@@ -488,14 +596,21 @@ export class GlobalAnalyticsEngine {
 
     for (const s of summaries) {
       const convId = s.conversationId;
-      const dbPath = path.join(convDir, `${convId}.db`);
+      const source = sourceByConvId.get(convId) || 'app';
+      const dbPath = this.getConvDbPath(convId, source);
       const sig = getDbSignature(dbPath);
       if (!sig) continue;
       this.recordObservedSessionSignature(convId, sig);
 
       let entry = this.cache.sessions[convId];
-      if (!entry || entry.sig !== sig) {
-        const parsedEntry = parseSessionCacheEntry(dbPath, sig, this.accountTracker, s.lastModifiedTime);
+      if (!entry || entry.sig !== sig || (entry.source || 'app') !== source) {
+        const parsedEntry = parseSessionCacheEntry(
+          dbPath,
+          sig,
+          this.accountTracker,
+          s.lastModifiedTime,
+          source
+        );
         if (!parsedEntry) continue;
         entry = parsedEntry;
         this.cache.sessions[convId] = entry;
@@ -574,8 +689,8 @@ export class GlobalAnalyticsEngine {
 
   public getSessionDetails(convId: string, force = false): SessionAnalyticsData | null {
     if (!convId || !/^[0-9a-f-]{36}$/i.test(convId)) return null;
-    const convDir = path.join(this.baseDir, 'conversations');
-    const dbPath = path.join(convDir, `${convId}.db`);
+    const { tree: sessionTree, sourceByConvId } = this.getSummariesWithTree();
+    const { source: convSource, dbPath } = this.resolveConversationSourceAndPath(convId);
     const mainSig = getDbSignature(dbPath);
     if (!mainSig) {
       this.sessionDetailsCache.delete(convId);
@@ -583,14 +698,14 @@ export class GlobalAnalyticsEngine {
       return null;
     }
 
-    const { tree: sessionTree } = this.getSummariesWithTree();
     const descendantIds = sessionTree.collectDescendantIds(convId);
     const subSigParts: string[] = [];
     for (const subId of descendantIds) {
-      const subSig = getDbSignature(path.join(convDir, `${subId}.db`));
+      const subSource = sourceByConvId.get(subId) || convSource;
+      const subSig = getDbSignature(this.getConvDbPath(subId, subSource));
       subSigParts.push(`${subId}:${subSig ?? 'missing'}`);
     }
-    const compositeSig = `${mainSig}|${subSigParts.join(',')}`;
+    const compositeSig = `${convSource}|${mainSig}|${subSigParts.join(',')}`;
 
     if (!force) {
       const cachedDetails = this.sessionDetailsCache.get(convId);
@@ -671,7 +786,13 @@ export class GlobalAnalyticsEngine {
       const sessionModelsMap: Record<string, ModelBucket> = {};
       const allSpeedSamples: TimedSpeedSample[] = [];
       const sessionAccountMap: Record<string, AccountTokenStat> = {};
-      const currentAccount = this.accountTracker.getCurrentAccount();
+      const activeAccounts = this.accountTracker.getActiveAccounts();
+      const resolveActiveClientsFor = (acc: string): AccountClientSource[] => {
+        const clients: AccountClientSource[] = [];
+        if (activeAccounts.app === acc) clients.push('app');
+        if (activeAccounts.cli === acc) clients.push('cli');
+        return clients;
+      };
 
       const steps = (rows || []).map((r) => {
         const parsed = extractGenMetadataStep(r.data);
@@ -754,8 +875,13 @@ export class GlobalAnalyticsEngine {
 
         const effectiveStepTs =
           stepTs && stepTs > 1_000_000_000 ? stepTs : mainFallbackTsSec;
-        const stepAccount = this.accountTracker.matchAccountForTimestamp(effectiveStepTs);
+        const stepAccount = this.accountTracker.matchAccountForTimestamp(
+          effectiveStepTs,
+          convSource
+        );
         if (!sessionAccountMap[stepAccount]) {
+          const isUntracked = stepAccount.toLowerCase() === 'untracked' || isUntrackedAccount(stepAccount);
+          const activeClients = isUntracked ? [] : resolveActiveClientsFor(stepAccount);
           sessionAccountMap[stepAccount] = {
             account: stepAccount,
             totalTokens: 0,
@@ -765,7 +891,8 @@ export class GlobalAnalyticsEngine {
             thinkTok: 0,
             requests: 0,
             conversationCount: 1,
-            isCurrent: stepAccount === currentAccount,
+            isCurrent: !isUntracked && activeClients.length > 0,
+            ...(activeClients.length > 0 ? { activeClients } : {}),
             isUntracked: stepAccount.toLowerCase() === 'untracked'
           };
         }
@@ -816,7 +943,8 @@ export class GlobalAnalyticsEngine {
         processedSubConvIds.add(subId);
 
         const subMeta = sessionTree.summaryById.get(subId);
-        const subDbPath = path.join(convDir, `${subId}.db`);
+        const subSource = sourceByConvId.get(subId) || convSource;
+        const subDbPath = this.getConvDbPath(subId, subSource);
         const subSig = getDbSignature(subDbPath);
         if (!subSig) continue;
         this.recordObservedSessionSignature(subId, subSig);
@@ -832,12 +960,13 @@ export class GlobalAnalyticsEngine {
         }
 
         let entry = this.cache.sessions[subId];
-        if (!entry || entry.sig !== subSig) {
+        if (!entry || entry.sig !== subSig || (entry.source || 'app') !== subSource) {
           const parsedEntry = parseSessionCacheEntry(
             subDbPath,
             subSig,
             this.accountTracker,
-            subMeta?.lastModifiedTime
+            subMeta?.lastModifiedTime,
+            subSource
           );
           if (!parsedEntry) continue;
           entry = parsedEntry;
@@ -917,6 +1046,8 @@ export class GlobalAnalyticsEngine {
           for (const dayAcc of Object.values(entry.dailyAccountStats)) {
             for (const [accKey, st] of Object.entries(dayAcc)) {
               if (!sessionAccountMap[accKey]) {
+                const isUntracked = accKey.toLowerCase() === 'untracked' || isUntrackedAccount(accKey);
+                const activeClients = isUntracked ? [] : resolveActiveClientsFor(accKey);
                 sessionAccountMap[accKey] = {
                   account: accKey,
                   totalTokens: 0,
@@ -927,7 +1058,8 @@ export class GlobalAnalyticsEngine {
                   thinkTok: 0,
                   requests: 0,
                   conversationCount: 1,
-                  isCurrent: accKey === currentAccount,
+                  isCurrent: !isUntracked && activeClients.length > 0,
+                  ...(activeClients.length > 0 ? { activeClients } : {}),
                   isUntracked: accKey.toLowerCase() === 'untracked'
                 };
               }

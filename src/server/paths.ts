@@ -41,7 +41,24 @@ export const USER_DIR =
   (fs.existsSync(STANDARD_PLUGIN_DATA_DIR) ? STANDARD_PLUGIN_DATA_DIR : TEMPLATE_USER_DIR);
 export const ASSETS_DIR = resolveDir('assets', '../../assets');
 export const ANTIGRAVITY_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity');
+export const ANTIGRAVITY_CLI_DATA_DIR =
+  process.env.ANTIGRAVITY_CLI_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity-cli');
 export const CONVERSATIONS_DIR = path.join(ANTIGRAVITY_DATA_DIR, 'conversations');
+
+export function detectRuntimeClientSource(
+  env: Record<string, string | undefined> = process.env
+): 'app' | 'cli' {
+  const explicit = env.AURA_CLIENT_SOURCE?.trim().toLowerCase();
+  if (explicit === 'cli' || explicit === 'app') return explicit;
+  const pluginData = env.PLUGIN_DATA || env.ANTIGRAVITY_EXECUTABLE_DATA_DIR || '';
+  if (pluginData.includes('antigravity-cli')) return 'cli';
+  return 'app';
+}
+
+export const RUNTIME_CLIENT_SOURCE = detectRuntimeClientSource();
+export const SHARED_ACCOUNT_STORAGE_DIR =
+  process.env.AURA_SHARED_ACCOUNT_DIR ||
+  (USER_DIR.includes('antigravity-cli') ? STANDARD_PLUGIN_DATA_DIR : USER_DIR);
 
 export function readJsonSafe<T>(filePath: string, fallback: T): T {
   try {

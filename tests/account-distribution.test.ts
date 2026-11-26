@@ -347,4 +347,26 @@ describe('Account Token Consumption UI & Distribution', () => {
     expect(container.innerHTML).toContain('quota-heatmap-grid');
     expect(container.innerHTML).toContain('2026-11-15 · 5h: ~$20.50 · 7d: ~$102.00 (Pro · Gemini Models)');
   });
+
+  test('renderAccountDistribution shows concurrent App and CLI active badges across follow ranges', () => {
+    const overview = makeBaseOverview();
+    overview.accountDistribution![0].activeClients = ['app'];
+    overview.accountDistribution![1].isCurrent = true;
+    overview.accountDistribution![1].activeClients = ['cli'];
+
+    const container = {
+      id: 'analytics-accounts-list',
+      innerHTML: '',
+      querySelectorAll: () => []
+    };
+    (globalThis as any).document = {
+      getElementById: (id: string) => (id === 'analytics-accounts-list' ? container : null)
+    };
+
+    const fixedNow = new Date('2026-11-14T12:00:00Z');
+    renderAccountDistribution(overview, 'last-7-days', null, 'follow', '', '', fixedNow);
+
+    expect(container.innerHTML).toContain('Active · App');
+    expect(container.innerHTML).toContain('Active · CLI');
+  });
 });

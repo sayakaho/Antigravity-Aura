@@ -10,6 +10,7 @@ import {
 } from '../../shared/session';
 import { computeWeightedTps } from '../../shared/tps';
 import type {
+  AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
   AccountTokenStat,
@@ -656,6 +657,19 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
   );
 
   const currentAccount = accountTracker.getCurrentAccount();
+  const activeAccounts =
+    typeof accountTracker.getActiveAccounts === 'function'
+      ? accountTracker.getActiveAccounts()
+      : currentAccount
+        ? { app: currentAccount }
+        : {};
+  const resolveActiveClientsFor = (acc: string): AccountClientSource[] => {
+    const clients: AccountClientSource[] = [];
+    if (activeAccounts.app && activeAccounts.app === acc) clients.push('app');
+    if (activeAccounts.cli && activeAccounts.cli === acc) clients.push('cli');
+    return clients;
+  };
+  const liveLsEmail = quotaTracker.getLatestUserStatus()?.userStatus?.email?.trim() || null;
   const globalAccountMap: Record<string, AccountTokenStat> = {};
   const accountSessionIds: Record<string, Set<string>> = {};
 
@@ -663,6 +677,7 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     for (const [acc, st] of Object.entries(dayAccounts)) {
       if (!globalAccountMap[acc]) {
         const isUntracked = isUntrackedAccount(acc);
+        const activeClients = isUntracked ? [] : resolveActiveClientsFor(acc);
         globalAccountMap[acc] = {
           account: acc,
           totalTokens: 0,
@@ -673,7 +688,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
           thinkTok: 0,
           requests: 0,
           conversationCount: 0,
-          isCurrent: !isUntracked && acc === currentAccount,
+          isCurrent: !isUntracked && (activeClients.length > 0 || acc === currentAccount),
+          ...(activeClients.length > 0 ? { activeClients } : {}),
           isUntracked
         };
         accountSessionIds[acc] = new Set<string>();
@@ -737,9 +753,11 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
 
   for (const [acc, item] of Object.entries(globalAccountMap)) {
     if (!item.isUntracked) {
-      const isCurrent = acc === currentAccount;
+      const shouldCalibrate = liveLsEmail
+        ? acc.toLowerCase() === liveLsEmail.toLowerCase()
+        : acc === currentAccount;
 
-      if (isCurrent) {
+      if (shouldCalibrate) {
         // Only calculate window consumption for the currently active account.
         // Active 5h and weekly quota cycles belong strictly to this authenticated session.
         let tokens5h = 0;

@@ -271,8 +271,16 @@
   margin-top: 1px;
 }
 
-.ag-gaccount-plan-badge {
+.ag-gaccount-active-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
   margin-top: 5px;
+}
+
+.ag-gaccount-plan-badge {
+  margin-top: 0;
   font-size: 11px;
   font-weight: 600;
   color: #60a5fa;
@@ -282,6 +290,101 @@
   border-radius: 12px;
   width: fit-content;
   letter-spacing: 0.2px;
+}
+
+.ag-gaccount-client-tags {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.ag-gaccount-active-badges .ag-gaccount-client-tags {
+  margin-top: 0;
+}
+
+.ag-gaccount-client-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  letter-spacing: 0.2px;
+  line-height: 1.4;
+}
+
+.ag-client-app {
+  color: #34d399;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.28);
+}
+
+.ag-client-cli {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.ag-client-readonly {
+  color: var(--muted-foreground, #94a3b8);
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.ag-gaccount-cli-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--card, var(--sidebar-secondary, #262523));
+  box-shadow: inset 0 0 0 1px var(--card-border, rgba(255, 255, 255, 0.05));
+  border-radius: 6px;
+}
+
+.ag-gaccount-cli-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ag-gaccount-cli-banner-email {
+  font-size: 11.5px;
+  color: var(--muted-foreground, #9aa0a6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-gaccount-cli-sync-btn {
+  background: rgba(59, 130, 246, 0.14);
+  color: #60a5fa;
+  border: 1px solid rgba(96, 165, 250, 0.3);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 8px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.ag-gaccount-cli-sync-btn:hover {
+  background: rgba(59, 130, 246, 0.24);
+}
+
+.ag-gaccount-item-readonly {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.ag-gaccount-item-readonly:hover {
+  filter: none;
+  background: var(--card, var(--sidebar-secondary, #262523));
 }
 
 /* Segmented List: Connected Container Morphing (MD3 Segmented Pattern) */

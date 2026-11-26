@@ -2,7 +2,18 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { readAccountFromStorageFile, resolveAntigravityAppStoragePath } from './account-tracker';
+import type { AccountClientSource, AccountSwitchTarget } from '../types';
+import {
+  readAccountFromCliLogFile,
+  readAccountFromStorageFile,
+  resolveAntigravityAppStoragePath,
+  resolveAntigravityCliLogPath
+} from './account-tracker';
+
+export const KEYCHAIN_ACCOUNT_BY_SOURCE: Record<AccountClientSource, string> = {
+  app: 'antigravity',
+  cli: 'antigravity-acp'
+};
 
 export interface SavedAccountProfile {
   email: string;
@@ -29,11 +40,32 @@ export interface AccountSummaryDTO {
   savedAt: number;
   lastUsedAt: number;
   isCurrent: boolean;
+  activeClients?: AccountClientSource[];
+  hasCredential?: boolean;
+}
+
+export interface AccountVaultListResult {
+  currentEmail: string | null;
+  appCurrentEmail: string | null;
+  cliCurrentEmail: string | null;
+  runtimeSource: AccountClientSource;
+  accounts: AccountSummaryDTO[];
+}
+
+export interface AccountSwitchResult {
+  success: boolean;
+  email: string;
+  target: AccountSwitchTarget;
+  switchedTargets: AccountClientSource[];
+  failedTargets?: Array<{ target: AccountClientSource; error: string }>;
 }
 
 export interface AccountVaultOptions {
   storageDir?: string;
   appStoragePath?: string;
+  cliLogPath?: string;
+  runtimeSource?: AccountClientSource;
+  allowCliKeychainRead?: boolean;
   execKeychainCmd?: (args: string[]) => string;
 }
 
@@ -91,12 +123,25 @@ export class AccountVault {
   private readonly storageDir: string;
   private readonly vaultPath: string;
   private readonly appStoragePath: string;
+  private readonly cliLogPath: string;
+  private readonly runtimeSource: AccountClientSource;
+  private readonly allowCliKeychainRead: boolean;
   private readonly execKeychain: (args: string[]) => string;
 
   constructor(options?: AccountVaultOptions) {
     this.storageDir = options?.storageDir || path.join(os.homedir(), '.gemini', 'antigravity');
     this.vaultPath = path.join(this.storageDir, 'accounts_vault.json');
     this.appStoragePath = options?.appStoragePath || resolveAntigravityAppStoragePath();
+    this.cliLogPath =
+      options?.cliLogPath !== undefined
+        ? options.cliLogPath
+        : options?.appStoragePath || options?.execKeychainCmd
+          ? ''
+          : resolveAntigravityCliLogPath();
+    this.runtimeSource = options?.runtimeSource || 'app';
+    this.allowCliKeychainRead =
+      options?.allowCliKeychainRead ??
+      (Boolean(options?.execKeychainCmd) || process.env.AURA_ENABLE_CLI_KEYCHAIN_READ === '1');
 
     this.execKeychain =
       options?.execKeychainCmd ||
@@ -104,7 +149,11 @@ export class AccountVault {
         if (process.platform !== 'darwin') {
           throw new Error(`Keychain integration is currently only supported on macOS (current: ${process.platform})`);
         }
-        return execFileSync('/usr/bin/security', args, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+        return execFileSync('/usr/bin/security', args, {
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'ignore'],
+          timeout: 2500
+        });
       });
   }
 
@@ -112,10 +161,10 @@ export class AccountVault {
     return this.vaultPath;
   }
 
-  /**
-   * Reads calibrated plan details from quota_calibration.json to automatically
-   * determine Pro status for known accounts.
-   */
+  public getRuntimeSource(): AccountClientSource {
+    return this.runtimeSource;
+  }
+
   public loadCalibratedPlans(): Record<string, { isPro: boolean; planName: string }> {
     const plans: Record<string, { isPro: boolean; planName: string }> = {};
     const candidatePaths = [
@@ -175,46 +224,124 @@ export class AccountVault {
     }
   }
 
-  /**
-   * Reads the current active credential stored in system Keychain (service="gemini", account="antigravity").
-   */
-  public getCurrentKeychainAccount(): { email: string; payload: string } | null {
+  private readKeychainSlot(keychainAccount: string): { email: string; payload: string } | null {
     try {
       const output = this.execKeychain([
         'find-generic-password',
         '-s',
         'gemini',
         '-a',
-        'antigravity',
+        keychainAccount,
         '-w'
       ]);
       return parseKeychainPayload(output);
-    } catch (err) {
-      // Fallback: check app_storage.json if keychain lookup failed
-      const appUsername = readAccountFromStorageFile(this.appStoragePath);
-      if (appUsername) {
-        return { email: appUsername, payload: '' };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeKeychainSlot(keychainAccount: string, payload: string): void {
+    this.execKeychain([
+      'add-generic-password',
+      '-U',
+      '-s',
+      'gemini',
+      '-a',
+      keychainAccount,
+      '-w',
+      payload
+    ]);
+  }
+
+  private findSavedAccountKey(vault: AccountVaultData, email: string): string | null {
+    if (vault.accounts[email]) return email;
+    const lower = email.toLowerCase();
+    for (const key of Object.keys(vault.accounts)) {
+      if (key.toLowerCase() === lower) return key;
+    }
+    return null;
+  }
+
+  /**
+   * Reads the active credential for the given client source ('app' or 'cli').
+   * For CLI, avoids blocking on macOS Keychain ACL by preferring cli.log unless explicitly enabled.
+   */
+  public getCurrentKeychainAccount(
+    source: AccountClientSource = this.runtimeSource
+  ): { email: string; payload: string } | null {
+    if (source === 'cli') {
+      if (this.allowCliKeychainRead) {
+        const cliKeychain = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE.cli);
+        if (cliKeychain) return cliKeychain;
+      }
+      const cliLogEmail = readAccountFromCliLogFile(this.cliLogPath);
+      if (cliLogEmail) {
+        return { email: cliLogEmail, payload: '' };
       }
       return null;
     }
+
+    const appKeychain = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE.app);
+    if (appKeychain) return appKeychain;
+
+    const appUsername = readAccountFromStorageFile(this.appStoragePath);
+    if (appUsername) {
+      return { email: appUsername, payload: '' };
+    }
+    return null;
+  }
+
+  public getActiveAccountEmail(source: AccountClientSource = this.runtimeSource): string | null {
+    return this.getCurrentKeychainAccount(source)?.email ?? null;
+  }
+
+  private captureCredentialIntoVault(
+    vault: AccountVaultData,
+    cred: { email: string; payload: string } | null,
+    now: number
+  ): boolean {
+    if (!cred || !cred.email || !cred.payload) return false;
+    const key = this.findSavedAccountKey(vault, cred.email) || cred.email;
+    const existing = vault.accounts[key];
+    if (!existing || existing.keychainPayload !== cred.payload) {
+      vault.accounts[key] = {
+        email: cred.email,
+        displayName: existing?.displayName || deriveDisplayName(cred.email),
+        avatarUrl: existing?.avatarUrl,
+        isPro: existing?.isPro,
+        planName: existing?.planName,
+        savedAt: existing ? existing.savedAt : now,
+        lastUsedAt: now,
+        keychainPayload: cred.payload
+      };
+      return true;
+    }
+    return false;
   }
 
   /**
    * Saves or captures the current Keychain account into the persistent vault.
    */
-  public saveCurrentAccount(): { success: boolean; email: string } {
-    const current = this.getCurrentKeychainAccount();
+  public saveCurrentAccount(source: AccountClientSource = this.runtimeSource): {
+    success: boolean;
+    email: string;
+  } {
+    const current = this.getCurrentKeychainAccount(source);
     if (!current || !current.email || !current.payload) {
-      throw new Error('No active Antigravity credentials found in system Keychain to save.');
+      throw new Error(`No active Antigravity credentials found in ${source} Keychain to save.`);
     }
 
     const vault = this.loadVault();
     const now = Math.floor(Date.now() / 1000);
-    const existing = vault.accounts[current.email];
+    const key = this.findSavedAccountKey(vault, current.email) || current.email;
+    const existing = vault.accounts[key];
 
-    vault.accounts[current.email] = {
+    vault.accounts[key] = {
       email: current.email,
       displayName: existing?.displayName || deriveDisplayName(current.email),
+      avatarUrl: existing?.avatarUrl,
+      isPro: existing?.isPro,
+      planName: existing?.planName,
       savedAt: existing ? existing.savedAt : now,
       lastUsedAt: now,
       keychainPayload: current.payload
@@ -225,33 +352,30 @@ export class AccountVault {
   }
 
   /**
-   * Returns a list of saved account profiles with current status.
-   * Cross-references quota calibrations to automatically populate Pro status.
+   * Returns saved account profiles enriched with dual-client active state (App & CLI).
    */
-  public listAccounts(): { currentEmail: string | null; accounts: AccountSummaryDTO[] } {
-    const current = this.getCurrentKeychainAccount();
-    const currentEmail = current?.email || readAccountFromStorageFile(this.appStoragePath) || null;
+  public listAccounts(): AccountVaultListResult {
+    const appCurrent = this.getCurrentKeychainAccount('app');
+    const cliCurrent = this.getCurrentKeychainAccount('cli');
+    const appCurrentEmail = appCurrent?.email || readAccountFromStorageFile(this.appStoragePath) || null;
+    const cliCurrentEmail = cliCurrent?.email || readAccountFromCliLogFile(this.cliLogPath) || null;
+    const currentEmail =
+      this.runtimeSource === 'cli'
+        ? cliCurrentEmail || appCurrentEmail
+        : appCurrentEmail;
+
     const vault = this.loadVault();
     const now = Math.floor(Date.now() / 1000);
     const calibratedPlans = this.loadCalibratedPlans();
     let vaultMutated = false;
 
-    // Auto-save active Keychain credentials into vault without requiring manual action
-    if (current && current.email && current.payload) {
-      const existing = vault.accounts[current.email];
-      if (!existing || existing.keychainPayload !== current.payload) {
-        vault.accounts[current.email] = {
-          email: current.email,
-          displayName: existing?.displayName || deriveDisplayName(current.email),
-          savedAt: existing ? existing.savedAt : now,
-          lastUsedAt: now,
-          keychainPayload: current.payload
-        };
-        vaultMutated = true;
-      }
+    if (this.captureCredentialIntoVault(vault, appCurrent, now)) {
+      vaultMutated = true;
+    }
+    if (this.captureCredentialIntoVault(vault, cliCurrent, now)) {
+      vaultMutated = true;
     }
 
-    // Auto-enrich any account lacking isPro status using local calibration database
     for (const [email, acc] of Object.entries(vault.accounts)) {
       const cal = calibratedPlans[email.toLowerCase()];
       if (cal) {
@@ -272,8 +396,17 @@ export class AccountVault {
       } catch {}
     }
 
-    const accounts: AccountSummaryDTO[] = Object.values(vault.accounts)
-      .map((acc) => ({
+    const resolveActiveClients = (email: string): AccountClientSource[] => {
+      const lower = email.toLowerCase();
+      const clients: AccountClientSource[] = [];
+      if (appCurrentEmail && appCurrentEmail.toLowerCase() === lower) clients.push('app');
+      if (cliCurrentEmail && cliCurrentEmail.toLowerCase() === lower) clients.push('cli');
+      return clients;
+    };
+
+    const accounts: AccountSummaryDTO[] = Object.values(vault.accounts).map((acc) => {
+      const activeClients = resolveActiveClients(acc.email);
+      return {
         email: acc.email,
         displayName: acc.displayName || deriveDisplayName(acc.email),
         avatarUrl: acc.avatarUrl,
@@ -281,19 +414,46 @@ export class AccountVault {
         planName: acc.planName,
         savedAt: acc.savedAt,
         lastUsedAt: acc.lastUsedAt,
-        isCurrent: acc.email === currentEmail
-      }))
-      .sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+        isCurrent: Boolean(currentEmail && acc.email.toLowerCase() === currentEmail.toLowerCase()),
+        activeClients,
+        hasCredential: Boolean(acc.keychainPayload)
+      };
+    });
 
-    // Asynchronously enrich profiles missing Google avatar or name
+    // Surface an active CLI-only account that does not yet have a stored payload in vault
+    if (
+      cliCurrentEmail &&
+      !accounts.some((a) => a.email.toLowerCase() === cliCurrentEmail.toLowerCase())
+    ) {
+      const cal = calibratedPlans[cliCurrentEmail.toLowerCase()];
+      accounts.push({
+        email: cliCurrentEmail,
+        displayName: deriveDisplayName(cliCurrentEmail),
+        isPro: cal?.isPro,
+        planName: cal?.planName,
+        savedAt: now,
+        lastUsedAt: now,
+        isCurrent: Boolean(
+          currentEmail && cliCurrentEmail.toLowerCase() === currentEmail.toLowerCase()
+        ),
+        activeClients: resolveActiveClients(cliCurrentEmail),
+        hasCredential: false
+      });
+    }
+
+    accounts.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+
     void this.enrichAccountsFromGoogleOAuth().catch(() => {});
 
-    return { currentEmail, accounts };
+    return {
+      currentEmail,
+      appCurrentEmail,
+      cliCurrentEmail,
+      runtimeSource: this.runtimeSource,
+      accounts
+    };
   }
 
-  /**
-   * Refreshes an expired Google OAuth access token using the refresh token.
-   */
   private async refreshAccessToken(refreshToken: string): Promise<string | null> {
     try {
       const bodyParams = new URLSearchParams({
@@ -318,10 +478,6 @@ export class AccountVault {
     return null;
   }
 
-  /**
-   * Asynchronously fetches official Google Profile (displayName & picture)
-   * using the stored OAuth credentials with automatic token refresh.
-   */
   public async enrichAccountsFromGoogleOAuth(): Promise<boolean> {
     const vault = this.loadVault();
     let hasChanges = false;
@@ -334,7 +490,6 @@ export class AccountVault {
       let token = parsed?.rawJson?.token?.access_token || parsed?.rawJson?.access_token;
       const refreshToken = parsed?.rawJson?.token?.refresh_token || parsed?.rawJson?.refresh_token;
 
-      // If token expired or missing, try refresh
       const expiry = parsed?.rawJson?.token?.expiry;
       const isExpired = expiry && new Date(expiry).getTime() < Date.now();
       if ((!token || isExpired) && refreshToken) {
@@ -344,7 +499,8 @@ export class AccountVault {
           if (parsed?.rawJson?.token) {
             parsed.rawJson.token.access_token = refreshed;
           }
-          acc.keychainPayload = 'go-keyring-base64:' + Buffer.from(JSON.stringify(parsed?.rawJson)).toString('base64');
+          acc.keychainPayload =
+            'go-keyring-base64:' + Buffer.from(JSON.stringify(parsed?.rawJson)).toString('base64');
           hasChanges = true;
         }
       }
@@ -388,9 +544,6 @@ export class AccountVault {
     return hasChanges;
   }
 
-  /**
-   * Syncs user profile metadata (displayName, avatarUrl, isPro, planName) from live client state.
-   */
   public syncProfile(profile: {
     email: string;
     displayName?: string;
@@ -401,16 +554,20 @@ export class AccountVault {
     if (!profile.email) return false;
     const trimmed = profile.email.trim();
     const vault = this.loadVault();
-    const existing = vault.accounts[trimmed];
+    let key = this.findSavedAccountKey(vault, trimmed);
 
-    if (!existing) {
-      // If active account not yet registered in vault, try to capture it
+    if (!key) {
       try {
-        this.saveCurrentAccount();
+        this.saveCurrentAccount('app');
       } catch {}
+      const reloaded = this.loadVault();
+      key = this.findSavedAccountKey(reloaded, trimmed);
+      if (key) {
+        vault.accounts[key] = reloaded.accounts[key];
+      }
     }
 
-    const target = vault.accounts[trimmed];
+    const target = key ? vault.accounts[key] : undefined;
     if (target) {
       let changed = false;
       if (profile.displayName && profile.displayName !== target.displayName) {
@@ -437,64 +594,90 @@ export class AccountVault {
     return false;
   }
 
+  private switchSingleTarget(
+    source: AccountClientSource,
+    email: string,
+    payload: string
+  ): void {
+    const keychainAccount = KEYCHAIN_ACCOUNT_BY_SOURCE[source];
+    this.writeKeychainSlot(keychainAccount, payload);
+
+    if (source === 'app') {
+      try {
+        if (fs.existsSync(this.appStoragePath)) {
+          const raw = fs.readFileSync(this.appStoragePath, 'utf8');
+          const data = JSON.parse(raw);
+          data['agy.onboarding.lastLoginUsername'] = email;
+          fs.writeFileSync(this.appStoragePath, JSON.stringify(data, null, 2), 'utf8');
+        }
+      } catch (err) {
+        console.warn('[AccountVault] Failed to update app_storage.json (non-fatal):', err);
+      }
+    }
+  }
+
   /**
-   * Atomically switches system Keychain and app_storage.json to the target account.
+   * Switches system Keychain credentials for the target client scope ('app', 'cli', or 'both').
    */
-  public switchAccount(targetEmail: string): { success: boolean; email: string } {
+  public switchAccount(
+    targetEmail: string,
+    target: AccountSwitchTarget = this.runtimeSource
+  ): AccountSwitchResult {
     const trimmed = targetEmail.trim();
     if (!trimmed) {
       throw new Error('Target email must not be empty.');
     }
 
     const vault = this.loadVault();
-    const accountProfile = vault.accounts[trimmed];
+    const key = this.findSavedAccountKey(vault, trimmed);
+    const accountProfile = key ? vault.accounts[key] : undefined;
     if (!accountProfile || !accountProfile.keychainPayload) {
-      throw new Error(`Account "${trimmed}" is not saved in the vault. Please log in first and save credentials.`);
+      throw new Error(
+        `Account "${trimmed}" does not have saved credentials in vault. Please log in via Antigravity App first.`
+      );
     }
 
-    // 1. Write back to system Keychain
-    try {
-      this.execKeychain([
-        'add-generic-password',
-        '-U',
-        '-s',
-        'gemini',
-        '-a',
-        'antigravity',
-        '-w',
-        accountProfile.keychainPayload
-      ]);
-    } catch (err) {
-      throw new Error(`Failed to write credentials to Keychain: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    const requestedTargets: AccountClientSource[] =
+      target === 'both' ? ['app', 'cli'] : [target];
+    const switchedTargets: AccountClientSource[] = [];
+    const failedTargets: Array<{ target: AccountClientSource; error: string }> = [];
 
-    // 2. Synchronize app_storage.json
-    try {
-      if (fs.existsSync(this.appStoragePath)) {
-        const raw = fs.readFileSync(this.appStoragePath, 'utf8');
-        const data = JSON.parse(raw);
-        data['agy.onboarding.lastLoginUsername'] = trimmed;
-        fs.writeFileSync(this.appStoragePath, JSON.stringify(data, null, 2), 'utf8');
+    for (const src of requestedTargets) {
+      try {
+        this.switchSingleTarget(src, accountProfile.email, accountProfile.keychainPayload);
+        switchedTargets.push(src);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (target !== 'both') {
+          throw new Error(`Failed to write ${src} credentials to Keychain: ${msg}`);
+        }
+        failedTargets.push({ target: src, error: msg });
       }
-    } catch (err) {
-      console.warn('[AccountVault] Failed to update app_storage.json (non-fatal):', err);
     }
 
-    // 3. Update lastUsedAt in vault
+    if (switchedTargets.length === 0) {
+      const summary = failedTargets.map((f) => `${f.target}: ${f.error}`).join('; ');
+      throw new Error(`Failed to switch credentials for "${trimmed}" (${summary})`);
+    }
+
     accountProfile.lastUsedAt = Math.floor(Date.now() / 1000);
     this.saveVault(vault);
 
-    return { success: true, email: trimmed };
+    return {
+      success: true,
+      email: accountProfile.email,
+      target,
+      switchedTargets,
+      ...(failedTargets.length > 0 ? { failedTargets } : {})
+    };
   }
 
-  /**
-   * Deletes an account from the vault.
-   */
   public deleteAccount(email: string): { success: boolean; email: string } {
     const trimmed = email.trim();
     const vault = this.loadVault();
-    if (vault.accounts[trimmed]) {
-      delete vault.accounts[trimmed];
+    const key = this.findSavedAccountKey(vault, trimmed);
+    if (key && vault.accounts[key]) {
+      delete vault.accounts[key];
       this.saveVault(vault);
     }
     return { success: true, email: trimmed };

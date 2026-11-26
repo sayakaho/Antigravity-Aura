@@ -166,10 +166,14 @@ export interface ToolStatItem {
   percentage: number;
 }
 
+export type AccountClientSource = 'app' | 'cli';
+export type AccountSwitchTarget = AccountClientSource | 'both';
+
 export interface AccountTimelineEntry {
   account: string;
   start: number; // Unix timestamp in seconds
   end: number | null; // null if currently active
+  source?: AccountClientSource;
 }
 
 export interface AccountPlanDetails {
@@ -238,6 +242,7 @@ export interface AccountTokenStat {
   requests: number;
   conversationCount: number;
   isCurrent?: boolean;
+  activeClients?: AccountClientSource[];
   isUntracked?: boolean;
   userTier?: string;
   planName?: string;

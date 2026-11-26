@@ -1361,6 +1361,7 @@ export function computeAccountDistributionItems(
         const baseAccount = overview.accountDistribution?.find((base) => base.account === a.account);
         return {
           ...a,
+          activeClients: a.activeClients || baseAccount?.activeClients,
           userTier: a.userTier || baseAccount?.userTier,
           planName: a.planName || baseAccount?.planName,
           planDetails: a.planDetails || baseAccount?.planDetails,
@@ -1372,7 +1373,12 @@ export function computeAccountDistributionItems(
   }
 
   const aggMap = new Map<string, { stat: AccountTokenStat; convIds: Set<string> }>();
-  const currentAccount = overview.accountDistribution?.find((a) => a.isCurrent)?.account;
+  const activeAccountsMap = new Map<string, AccountTokenStat>();
+  for (const base of overview.accountDistribution || []) {
+    if (base.isCurrent) {
+      activeAccountsMap.set(base.account, base);
+    }
+  }
 
   for (const d of dates) {
     const dayAccounts = overview.dailyAccountStats[d];
@@ -1381,6 +1387,7 @@ export function computeAccountDistributionItems(
       let bucket = aggMap.get(acc);
       if (!bucket) {
         const isUntracked = acc === 'Untracked (Historical)' || acc.startsWith('Untracked');
+        const activeBase = !isUntracked ? activeAccountsMap.get(acc) : undefined;
         bucket = {
           stat: {
             account: acc,
@@ -1392,7 +1399,8 @@ export function computeAccountDistributionItems(
             thinkTok: 0,
             requests: 0,
             conversationCount: 0,
-            isCurrent: !isUntracked && acc === currentAccount,
+            isCurrent: Boolean(activeBase),
+            ...(activeBase?.activeClients ? { activeClients: activeBase.activeClients } : {}),
             isUntracked
           },
           convIds: new Set<string>()
@@ -1493,10 +1501,14 @@ export function renderAccountDistribution(
           : 'project-bar-fill';
       const pctText = isNonzero && sharePct < 0.1 ? '<0.1%' : `${sharePct.toFixed(1)}%`;
       const sWord = a.conversationCount === 1 ? 'session' : 'sessions';
+      const activeClientSuffix =
+        a.activeClients && a.activeClients.length > 0
+          ? ` · ${a.activeClients.map((c) => (c === 'cli' ? 'CLI' : 'App')).join(' + ')}`
+          : '';
       const badgeHtml = isUntracked
         ? '<span class="account-untracked-badge">Pre-tracking</span>'
         : a.isCurrent
-          ? '<span class="account-current-badge">Active</span>'
+          ? `<span class="account-current-badge">Active${activeClientSuffix}</span>`
           : '';
       const breakdownTip = isUntracked
         ? 'Historical data prior to account tracking'

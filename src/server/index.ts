@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { toPanelConfigDTO } from '../shared/config-schema';
 import { ModelPricingRegistry } from '../shared/pricing';
 import { resolveAnalyticsSessionId } from '../shared/session';
-import type { SidecarStatusResponse } from '../types';
+import type { AccountSwitchTarget, SidecarStatusResponse } from '../types';
 import { GlobalAnalyticsEngine } from './analytics-engine';
 import { AccountTracker } from './account-tracker';
 import { AccountVault } from './account-vault';
@@ -22,12 +22,15 @@ import {
   saveConfigPatch
 } from './config-bundle';
 import {
+  ANTIGRAVITY_CLI_DATA_DIR,
   ANTIGRAVITY_DATA_DIR,
   ASSETS_DIR,
   EMBEDDED_ASSETS,
   HERE,
   initDataDirectory,
   readTextSafe,
+  RUNTIME_CLIENT_SOURCE,
+  SHARED_ACCOUNT_STORAGE_DIR,
   USER_DIR
 } from './paths';
 
@@ -84,30 +87,57 @@ let hostHealResult: HostHealResult = {
 initDataDirectory();
 rebuildBundleIfNeeded(true);
 
+const cliLogPath = path.join(ANTIGRAVITY_CLI_DATA_DIR, 'cli.log');
+
 const accountVault = new AccountVault({
-  storageDir: USER_DIR
+  storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+  cliLogPath,
+  runtimeSource: RUNTIME_CLIENT_SOURCE
 });
 let cdpManager!: CdpManager;
 const accountTracker = new AccountTracker({
-  storageDir: USER_DIR,
-  resolveAuthoritativeAccount: () => accountVault.getCurrentKeychainAccount()?.email ?? null,
+  storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+  cliLogPath,
+  defaultSource: RUNTIME_CLIENT_SOURCE,
+  resolveAuthoritativeAccount: (source = RUNTIME_CLIENT_SOURCE) =>
+    accountVault.getActiveAccountEmail(source),
   onAccountSwitch: () => {
     void cdpManager?.syncAccounts();
   }
 });
-const analyticsEngine = new GlobalAnalyticsEngine(ANTIGRAVITY_DATA_DIR, accountTracker);
+const analyticsEngine = new GlobalAnalyticsEngine(
+  ANTIGRAVITY_DATA_DIR,
+  accountTracker,
+  undefined,
+  { cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR }
+);
 analyticsEngine.startWatching();
 
 async function executeAccountSwitch(
   email: string,
-  opts?: { reloadWindow?: boolean; reloadDelayMs?: number }
-): Promise<{ success: boolean; email: string; reloaded: boolean }> {
-  const result = accountVault.switchAccount(email);
-  accountTracker.recordAccountSwitch(result.email);
-  analyticsEngine.getQuotaTracker().resetLiveCache();
+  opts?: { target?: AccountSwitchTarget; reloadWindow?: boolean; reloadDelayMs?: number }
+): Promise<{
+  success: boolean;
+  email: string;
+  target: AccountSwitchTarget;
+  switchedTargets: Array<'app' | 'cli'>;
+  failedTargets?: Array<{ target: 'app' | 'cli'; error: string }>;
+  reloaded: boolean;
+}> {
+  const target: AccountSwitchTarget = opts?.target || RUNTIME_CLIENT_SOURCE;
+  const result = accountVault.switchAccount(email, target);
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const src of result.switchedTargets) {
+    accountTracker.recordAccountSwitch(result.email, nowSec, src);
+  }
+
+  const switchedCurrentHost = result.switchedTargets.includes(RUNTIME_CLIENT_SOURCE);
+  if (switchedCurrentHost) {
+    analyticsEngine.getQuotaTracker().resetLiveCache();
+  }
   void cdpManager?.syncAccounts();
 
-  const shouldReload = opts?.reloadWindow !== false;
+  const shouldReload = switchedCurrentHost && opts?.reloadWindow !== false;
   if (shouldReload) {
     try {
       await restartLanguageServer();
@@ -130,8 +160,8 @@ async function executeAccountSwitch(
 
 cdpManager = new CdpManager({
   accountVault,
-  onAccountSwitchRequest: async (email) => {
-    await executeAccountSwitch(email, { reloadWindow: true, reloadDelayMs: 50 });
+  onAccountSwitchRequest: async (email, target) => {
+    await executeAccountSwitch(email, { target, reloadWindow: true, reloadDelayMs: 50 });
   },
   onSessionDbChange: (cascadeId, sig) => {
     analyticsEngine.notifySessionSignature(cascadeId, sig);
@@ -227,7 +257,9 @@ app.api(
       ok: true,
       data: {
         currentAccount: accountTracker.getCurrentAccount(),
-        timeline: accountTracker.getTimeline()
+        activeAccounts: accountTracker.getActiveAccounts(),
+        timeline: accountTracker.getTimeline(),
+        timelines: accountTracker.getTimelines()
       }
     };
   },
@@ -364,9 +396,10 @@ app.api(
 
 app.api(
   '/api/accounts/save-current',
-  () => {
+  (data?: any) => {
     try {
-      const result = accountVault.saveCurrentAccount();
+      const source = data?.source === 'cli' || data?.source === 'app' ? data.source : undefined;
+      const result = accountVault.saveCurrentAccount(source);
       return { ok: true, data: result };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -383,7 +416,12 @@ app.api(
       if (!email || typeof email !== 'string') {
         return { ok: false, error: 'Target email is required.' };
       }
+      const target: AccountSwitchTarget =
+        data?.target === 'app' || data?.target === 'cli' || data?.target === 'both'
+          ? data.target
+          : RUNTIME_CLIENT_SOURCE;
       const dataResult = await executeAccountSwitch(email, {
+        target,
         reloadWindow: data?.reloadWindow !== false,
         reloadDelayMs: 300
       });

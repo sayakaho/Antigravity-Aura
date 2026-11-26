@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   AccountTracker,
+  readAccountFromCliLogFile,
   readAccountFromStorageFile,
   resolveAntigravityAppStoragePath,
   UNTRACKED_HISTORICAL_ACCOUNT
@@ -158,6 +159,46 @@ describe('AccountTracker and Temporal Alignment', () => {
     expect(tracker.reconcileActiveAccount()).toBe(true);
     expect(tracker.getCurrentAccount()).toBe('kosuzu@gmail.com');
     expect(switches).toEqual(['kosuzu@gmail.com']);
+
+    tracker.close();
+  });
+
+  test('maintains isolated concurrent timelines for app and cli sources', () => {
+    const fakeCliLogPath = path.join(tempDir, 'cli.log');
+    fs.writeFileSync(
+      fakeAppStoragePath,
+      JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'app-user@example.com' })
+    );
+    fs.writeFileSync(
+      fakeCliLogPath,
+      'I1126 13:12:02.098226 268 server_oauth.go:221] applyAuthResult: email=cli-user@example.com, authMethod=consumer\n'
+    );
+
+    expect(readAccountFromCliLogFile(fakeCliLogPath)).toBe('cli-user@example.com');
+
+    const tracker = new AccountTracker({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      cliLogPath: fakeCliLogPath
+    });
+
+    expect(tracker.getCurrentAccount('app')).toBe('app-user@example.com');
+    expect(tracker.getCurrentAccount('cli')).toBe('cli-user@example.com');
+    expect(tracker.getActiveAccounts()).toEqual({
+      app: 'app-user@example.com',
+      cli: 'cli-user@example.com'
+    });
+
+    tracker.recordAccountSwitch('app-next@example.com', 1000, 'app');
+    tracker.recordAccountSwitch('cli-next@example.com', 2000, 'cli');
+
+    // Overlapping timestamps resolve independently per source
+    expect(tracker.matchAccountForTimestamp(2500, 'app')).toBe('app-next@example.com');
+    expect(tracker.matchAccountForTimestamp(2500, 'cli')).toBe('cli-next@example.com');
+
+    // Persisted into separate timeline files without corrupting legacy account_timeline.json
+    expect(fs.existsSync(path.join(tempDir, 'account_timeline.json'))).toBe(true);
+    expect(fs.existsSync(path.join(tempDir, 'account_timeline.cli.json'))).toBe(true);
 
     tracker.close();
   });

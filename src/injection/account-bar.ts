@@ -5,6 +5,8 @@
  * paired with a Material Design 3 Google One style account switching popover.
  */
 
+export type AccountClientSource = 'app' | 'cli';
+
 export interface AccountItemDTO {
   email: string;
   displayName?: string;
@@ -14,10 +16,15 @@ export interface AccountItemDTO {
   savedAt: number;
   lastUsedAt: number;
   isCurrent: boolean;
+  activeClients?: AccountClientSource[];
+  hasCredential?: boolean;
 }
 
 export interface AccountsVaultPayload {
   currentEmail: string | null;
+  appCurrentEmail?: string | null;
+  cliCurrentEmail?: string | null;
+  runtimeSource?: AccountClientSource;
   accounts: AccountItemDTO[];
 }
 
@@ -288,17 +295,35 @@ function renderSidebarAccountBar(): void {
   }
 }
 
+function renderClientTagsHtml(clients?: AccountClientSource[], hasCredential = true): string {
+  const tags: string[] = [];
+  if (clients && clients.length > 0) {
+    for (const c of clients) {
+      tags.push(`<span class="ag-gaccount-client-tag ag-client-${c}">${c === 'cli' ? 'CLI' : 'App'}</span>`);
+    }
+  }
+  if (!hasCredential) {
+    tags.push('<span class="ag-gaccount-client-tag ag-client-readonly">Read-only</span>');
+  }
+  return tags.length > 0 ? `<div class="ag-gaccount-client-tags">${tags.join('')}</div>` : '';
+}
+
 function renderPopoverContent(): void {
   const popover = document.getElementById('ag-gaccount-popover');
   if (!popover) return;
 
   const active = resolveActiveDisplayAccount();
+  const vault = getLatestVault();
+  const activeEntry = vault.accounts.find(
+    (a) => active.email && a.email.toLowerCase() === active.email.toLowerCase()
+  );
 
   // 1. Render active account card
   const activeAvatarSlot = document.getElementById('ag-gaccount-active-avatar-slot');
   const activeNameEl = document.getElementById('ag-gaccount-active-name');
   const activeEmailEl = document.getElementById('ag-gaccount-active-email');
   const activeBadgeEl = document.getElementById('ag-gaccount-active-plan-badge');
+  const activeClientsEl = document.getElementById('ag-gaccount-active-clients');
 
   if (activeAvatarSlot) {
     activeAvatarSlot.innerHTML = renderAvatarHtml(active.avatarUrl, active.email, active.isPro, 'active');
@@ -313,13 +338,52 @@ function renderPopoverContent(): void {
       activeBadgeEl.style.display = 'none';
     }
   }
+  if (activeClientsEl) {
+    const activeClients = activeEntry?.activeClients;
+    activeClientsEl.innerHTML = activeClients && activeClients.length > 0
+      ? renderClientTagsHtml(activeClients, true)
+      : '';
+  }
+
+  // Show CLI status strip if CLI is currently logged into a different account than App
+  const cliBannerEl = document.getElementById('ag-gaccount-cli-banner');
+  if (cliBannerEl) {
+    const cliEmail = vault.cliCurrentEmail?.trim() || '';
+    const appEmail = (vault.appCurrentEmail || active.email || '').trim();
+    if (cliEmail && appEmail && cliEmail.toLowerCase() !== appEmail.toLowerCase()) {
+      const cliEntry = vault.accounts.find((a) => a.email.toLowerCase() === cliEmail.toLowerCase());
+      const canSyncToApp = cliEntry ? cliEntry.hasCredential !== false : false;
+      cliBannerEl.style.display = 'flex';
+      cliBannerEl.innerHTML = `
+        <div class="ag-gaccount-cli-banner-info">
+          <span class="ag-gaccount-client-tag ag-client-cli">CLI</span>
+          <span class="ag-gaccount-cli-banner-email" title="${escapeHtml(cliEmail)}">${escapeHtml(cliEmail)}</span>
+        </div>
+        ${
+          canSyncToApp
+            ? `<button class="ag-gaccount-cli-sync-btn" data-sync-app-email="${escapeHtml(cliEmail)}" title="Switch App to match CLI account">Sync → App</button>`
+            : '<span class="ag-gaccount-client-tag ag-client-readonly">CLI session</span>'
+        }
+      `;
+      const syncBtn = cliBannerEl.querySelector('.ag-gaccount-cli-sync-btn');
+      syncBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const email = syncBtn.getAttribute('data-sync-app-email');
+        if (email && !isSwitching) {
+          triggerSwitchAccount(email, 'app');
+        }
+      });
+    } else {
+      cliBannerEl.style.display = 'none';
+      cliBannerEl.innerHTML = '';
+    }
+  }
 
   // 2. Render other saved accounts list
   const listEl = document.getElementById('ag-gaccount-list');
   const groupEl = document.getElementById('ag-gaccount-group');
   if (!listEl) return;
 
-  const vault = getLatestVault();
   const otherAccounts = vault.accounts.filter(
     (a) => !active.email || a.email.toLowerCase() !== active.email.toLowerCase()
   );
@@ -344,7 +408,7 @@ function renderPopoverContent(): void {
       listEl.innerHTML = `
         <div class="ag-gaccount-empty">
           <span>No other accounts saved.</span><br/>
-          <span class="ag-gaccount-empty-sub">Accounts logged in via CLI or App will appear here automatically.</span>
+          <span class="ag-gaccount-empty-sub">App & CLI sessions are tracked independently; App logins are saved for quick switching.</span>
         </div>
       `;
     }
@@ -357,19 +421,25 @@ function renderPopoverContent(): void {
       const safeEmail = escapeHtml(acc.email);
       const safeName = escapeHtml(name);
       const isAccountPro = Boolean(acc.isPro);
+      const hasCredential = acc.hasCredential !== false;
       const avatarHtml = renderAvatarHtml(acc.avatarUrl, acc.email, isAccountPro, 'item');
+      const tagsHtml = renderClientTagsHtml(acc.activeClients, hasCredential);
+      const itemTitle = hasCredential
+        ? `Switch to ${safeEmail}`
+        : `${safeEmail} (CLI session only — log in via App once to save switchable token)`;
 
       return `
-        <div class="ag-gaccount-item" data-email="${safeEmail}">
+        <div class="ag-gaccount-item ${hasCredential ? '' : 'ag-gaccount-item-readonly'}" data-email="${safeEmail}" data-has-cred="${hasCredential ? '1' : '0'}" title="${itemTitle}">
           <div class="ag-gaccount-item-left">
             ${avatarHtml}
             <div class="ag-gaccount-item-info">
               <div class="ag-gaccount-item-name" title="${safeName}">${safeName}</div>
               <div class="ag-gaccount-item-email" title="${safeEmail}">${safeEmail}</div>
+              ${tagsHtml}
             </div>
           </div>
           <div class="ag-gaccount-item-right">
-            <button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>
+            ${hasCredential ? `<button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>` : ''}
           </div>
         </div>
       `;
@@ -381,6 +451,7 @@ function renderPopoverContent(): void {
     item.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.ag-gaccount-item-del-btn')) return;
+      if (item.getAttribute('data-has-cred') !== '1') return;
       const email = item.getAttribute('data-email');
       if (email && !isSwitching) {
         triggerSwitchAccount(email);
@@ -400,7 +471,7 @@ function renderPopoverContent(): void {
   });
 }
 
-function triggerSwitchAccount(email: string): void {
+function triggerSwitchAccount(email: string, target?: AccountClientSource | 'both'): void {
   isSwitching = true;
   cachedLiveProfile = null;
   const popover = document.getElementById('ag-gaccount-popover');
@@ -419,7 +490,7 @@ function triggerSwitchAccount(email: string): void {
     overlay.style.display = 'flex';
   }
 
-  sendAccountAction('switch', email);
+  sendAccountAction('switch', target ? { email, target } : email);
 }
 
 function openPopover(): void {
@@ -455,7 +526,7 @@ function togglePopover(): void {
 function ensurePopoverDom(): void {
   const existing = document.getElementById('ag-gaccount-popover');
   // Re-create if outdated DOM structure (e.g. still has old separate cards or missing group)
-  if (existing && (!existing.querySelector('#ag-gaccount-group') || existing.querySelector('#ag-gaccount-add-btn') || existing.querySelector('.ag-gaccount-active-right'))) {
+  if (existing && (!existing.querySelector('#ag-gaccount-group') || !existing.querySelector('#ag-gaccount-cli-banner') || existing.querySelector('#ag-gaccount-add-btn') || existing.querySelector('.ag-gaccount-active-right'))) {
     existing.remove();
   } else if (existing) {
     return;
@@ -492,16 +563,21 @@ function ensurePopoverDom(): void {
           <div class="ag-gaccount-active-meta">
             <div class="ag-gaccount-active-name" id="ag-gaccount-active-name">Google Account</div>
             <div class="ag-gaccount-active-email" id="ag-gaccount-active-email">Detecting account...</div>
-            <div class="ag-gaccount-plan-badge" id="ag-gaccount-active-plan-badge" style="display:none;">Pro</div>
+            <div class="ag-gaccount-active-badges">
+              <div class="ag-gaccount-plan-badge" id="ag-gaccount-active-plan-badge" style="display:none;">Pro</div>
+              <div id="ag-gaccount-active-clients"></div>
+            </div>
           </div>
         </div>
       </div>
+
+      <div class="ag-gaccount-cli-banner" id="ag-gaccount-cli-banner" style="display:none;"></div>
 
       <div class="ag-gaccount-list" id="ag-gaccount-list"></div>
     </div>
 
     <div class="ag-gaccount-footer-tip" id="ag-gaccount-footer-tip">
-      New accounts logged in via CLI or App are automatically saved.
+      App & CLI accounts are tracked independently; App logins save tokens.
     </div>
   `;
 
