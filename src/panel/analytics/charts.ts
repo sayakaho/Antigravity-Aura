@@ -1,3 +1,9 @@
+import {
+  buildSessionOverviewSeries,
+  classifyCacheHealthTiers,
+  type CacheHealthTier,
+  type OverviewStepPoint
+} from '../../shared/cache-health';
 import { canonicalModelName, getModelColor } from '../../shared/catalog';
 import {
   escapeHtml,
@@ -33,13 +39,6 @@ import {
 } from './time-range';
 
 type ActivityViewMode = 'overview' | 'timeline';
-
-export interface OverviewStepPoint extends ConversationStepMetric {
-  effectiveCtx: number;
-  isActionTurn: boolean;
-  cacheHitRate: number | null;
-  isCacheBreak: boolean;
-}
 
 interface OverviewCoord {
   svgWidth: number;
@@ -88,56 +87,10 @@ interface ScatterPointMeta {
   cy: number;
 }
 
+export { buildSessionOverviewSeries };
+export type { OverviewStepPoint };
+
 let sessionViewMode: ActivityViewMode = 'overview';
-
-export function buildSessionOverviewSeries(steps: ConversationStepMetric[]): OverviewStepPoint[] {
-  let lastValidCtx = 0;
-  let prevLlmHitRate: number | null = null;
-  let prevLlmPromptTok = 0;
-  let prevLlmInTok = 0;
-
-  return steps.map((st) => {
-    const promptTok = st.inTok + st.cacheRead;
-    const rawCtx = st.ctx || promptTok;
-    const isActionTurn = rawCtx === 0 && st.inTok === 0 && st.outTok === 0 && st.cacheRead === 0;
-
-    if (isActionTurn) {
-      return {
-        ...st,
-        effectiveCtx: lastValidCtx,
-        isActionTurn: true,
-        cacheHitRate: null,
-        isCacheBreak: false
-      };
-    }
-
-    lastValidCtx = rawCtx;
-    const cacheHitRate =
-      promptTok > 0 ? Math.max(0, Math.min(100, (st.cacheRead / promptTok) * 100)) : null;
-
-    const isCacheBreak =
-      cacheHitRate !== null &&
-      prevLlmHitRate !== null &&
-      prevLlmPromptTok >= 2000 &&
-      prevLlmHitRate >= 40 &&
-      st.inTok >= 2000 &&
-      (cacheHitRate <= 20 || (prevLlmHitRate - cacheHitRate >= 45 && st.inTok > prevLlmInTok));
-
-    if (cacheHitRate !== null && promptTok > 0) {
-      prevLlmHitRate = cacheHitRate;
-      prevLlmPromptTok = promptTok;
-      prevLlmInTok = st.inTok;
-    }
-
-    return {
-      ...st,
-      effectiveCtx: rawCtx,
-      isActionTurn: false,
-      cacheHitRate,
-      isCacheBreak
-    };
-  });
-}
 
 export interface RenderActivityChartOptions {
   preserveScroll?: boolean;
@@ -231,8 +184,6 @@ function renderStickyPercentYAxis(paddingTop: number, chartHeight: number): stri
   return axisSvg;
 }
 
-type HealthStripTier = 'neutral' | 'healthy' | 'degraded' | 'break';
-
 function buildCacheHealthStripSvg(
   steps: OverviewStepPoint[],
   stripX: number,
@@ -243,28 +194,9 @@ function buildCacheHealthStripSvg(
   const totalTurns = steps.length;
   if (totalTurns === 0 || stripW <= 0) return '';
 
-  let hasSeenLlmTurn = false;
-  let lastTier: HealthStripTier = 'neutral';
-  const tiers: HealthStripTier[] = steps.map((st) => {
-    if (st.isActionTurn || st.cacheHitRate === null) {
-      return lastTier;
-    }
-    let tier: HealthStripTier;
-    if (!hasSeenLlmTurn) {
-      hasSeenLlmTurn = true;
-      tier = st.cacheHitRate >= 75 ? 'healthy' : 'neutral';
-    } else if (st.isCacheBreak || st.cacheHitRate < 35) {
-      tier = 'break';
-    } else if (st.cacheHitRate < 75) {
-      tier = 'degraded';
-    } else {
-      tier = 'healthy';
-    }
-    lastTier = tier;
-    return tier;
-  });
+  const tiers = classifyCacheHealthTiers(steps);
 
-  const runs: Array<{ tier: HealthStripTier; x1: number; x2: number }> = [];
+  const runs: Array<{ tier: CacheHealthTier; x1: number; x2: number }> = [];
   if (totalTurns === 1) {
     runs.push({ tier: tiers[0], x1: stripX, x2: stripX + stripW });
   } else {

@@ -133,6 +133,7 @@ export function initI18n(
 
   function isExcludedElement(el: Element | null): boolean {
     if (!el || el.nodeType !== 1) return true;
+    if (el.closest('[data-ag-no-i18n="true"]')) return true;
     return Boolean(el.closest(excludeSelector));
   }
 

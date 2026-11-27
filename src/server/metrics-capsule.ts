@@ -1,9 +1,11 @@
 import path from 'node:path';
+import { summarizeCacheHealth } from '../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../shared/format';
 import { ModelPricingRegistry } from '../shared/pricing';
 import { computeStepTps } from '../shared/tps';
 import type { AuraConfig, LiveMetricsPayload } from '../types';
 import {
+  extractContextBreakdown,
   extractGenMetadataStep,
   getDbSignature,
   hasSqlite,
@@ -339,6 +341,10 @@ export function parseConversationMetrics(
       last.rawModelId,
       last.ctxLimit
     );
+    const latestRowData = rows[rows.length - 1]?.data;
+    const contextBreakdown = latestRowData
+      ? (extractContextBreakdown(latestRowData, contextLimitTokens) ?? undefined)
+      : undefined;
     const tps = computeStepTps(last.outTok, last.ttftSec, last.streamSec, last.totDur);
     const ctxPct = Math.round((last.ctx / contextLimitTokens) * 100);
     const clampedCtxPct = Math.min(100, Math.max(0, ctxPct));
@@ -410,7 +416,25 @@ export function parseConversationMetrics(
       ctxPct,
       outTok: last.outTok,
       inlineHtml,
-      tooltipHtml
+      tooltipHtml,
+      contextBreakdown,
+      cacheHealth:
+        summarizeCacheHealth(
+          validSteps.map((s) => ({
+            idx: s.idx,
+            inTok: s.inTok,
+            outTok: s.outTok,
+            cacheRead: s.cacheRead,
+            ctx: s.ctx,
+            thinkTok: s.thinkTok,
+            respTok: s.respTok,
+            ttft: s.ttftSec,
+            stream: s.streamSec,
+            totDur: s.totDur
+          }))
+        ) ?? undefined,
+      sessionCacheHitPct: Number(sessionCacheRate),
+      lastCacheHitPct: Number(lastCacheRate)
     };
     setMetricsCache(dbPath, {
       sig,

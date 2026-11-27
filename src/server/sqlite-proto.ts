@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalModelName } from '../shared/catalog';
+import type {
+  ContextBreakdownCategory,
+  ContextBreakdownData,
+  ContextBreakdownSubItem,
+  ContextCategoryKey
+} from '../types';
 
 type DatabaseSyncConstructor = new (path: string, options?: { readOnly?: boolean }) => SqliteDatabase;
 
@@ -207,12 +213,17 @@ export function readVarintBigInt(buf: Uint8Array, startPos: number): { value: bi
 
 export type ProtoValue = number | Buffer;
 
+export interface ProtoEntry {
+  fieldNum: number;
+  value: ProtoValue;
+}
+
 /**
- * 解析 Protobuf 二进制消息（使用 BigInt 解析 varint，避免 JS 32 位位运算溢出）
+ * 解析 Protobuf 二进制消息为有序字段列表（保留重复字段，使用 BigInt 解析 varint）
  */
-export function parseProto(buf: Buffer | Uint8Array | null | undefined): Map<number, ProtoValue> {
-  const out = new Map<number, ProtoValue>();
-  if (!buf || buf.length === 0) return out;
+export function parseProtoEntries(buf: Buffer | Uint8Array | null | undefined): ProtoEntry[] {
+  const entries: ProtoEntry[] = [];
+  if (!buf || buf.length === 0) return entries;
   const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let pos = 0;
 
@@ -229,28 +240,39 @@ export function parseProto(buf: Buffer | Uint8Array | null | undefined): Map<num
       const valRes = readVarintBigInt(b, pos);
       if (!valRes) break;
       pos = valRes.nextPos;
-      out.set(fieldNum, Number(valRes.value));
+      entries.push({ fieldNum, value: Number(valRes.value) });
     } else if (wireType === 2) {
       const lenRes = readVarintBigInt(b, pos);
       if (!lenRes) break;
       pos = lenRes.nextPos;
       const len = Number(lenRes.value);
       if (!Number.isSafeInteger(len) || len < 0 || pos + len > b.length) break;
-      out.set(fieldNum, b.subarray(pos, pos + len));
+      entries.push({ fieldNum, value: b.subarray(pos, pos + len) });
       pos += len;
     } else if (wireType === 1) {
       if (pos + 8 > b.length) break;
-      out.set(fieldNum, b.subarray(pos, pos + 8));
+      entries.push({ fieldNum, value: b.subarray(pos, pos + 8) });
       pos += 8;
     } else if (wireType === 5) {
       if (pos + 4 > b.length) break;
-      out.set(fieldNum, b.subarray(pos, pos + 4));
+      entries.push({ fieldNum, value: b.subarray(pos, pos + 4) });
       pos += 4;
     } else {
       break;
     }
   }
 
+  return entries;
+}
+
+/**
+ * 解析 Protobuf 二进制消息（使用 BigInt 解析 varint，避免 JS 32 位位运算溢出）
+ */
+export function parseProto(buf: Buffer | Uint8Array | null | undefined): Map<number, ProtoValue> {
+  const out = new Map<number, ProtoValue>();
+  for (const entry of parseProtoEntries(buf)) {
+    out.set(entry.fieldNum, entry.value);
+  }
   return out;
 }
 
@@ -410,5 +432,179 @@ export function extractGenMetadataStep(rowData: Buffer | Uint8Array): ParsedGenM
     modelEnum,
     modelName: canonicalModelName(rawModelId, rawModelName),
     stepIdx: extractStepIdx(top.get(2))
+  };
+}
+
+const CONTEXT_CATEGORY_BY_ID: Record<number, ContextCategoryKey> = {
+  1: 'system_prompt',
+  2: 'system_tools',
+  3: 'memory_files',
+  4: 'mcp_tools',
+  5: 'skills',
+  6: 'custom_agents',
+  7: 'chat_messages',
+  9: 'plugins'
+};
+
+const CONTEXT_CATEGORY_BY_LABEL: Record<string, ContextCategoryKey> = {
+  'system prompt': 'system_prompt',
+  tools: 'system_tools',
+  rules: 'memory_files',
+  'mcp tools': 'mcp_tools',
+  skills: 'skills',
+  subagents: 'custom_agents',
+  'chat messages': 'chat_messages',
+  plugins: 'plugins'
+};
+
+function resolveContextCategoryKey(id: number, label: string): ContextCategoryKey {
+  if (id in CONTEXT_CATEGORY_BY_ID) return CONTEXT_CATEGORY_BY_ID[id];
+  const normalized = label.trim().toLowerCase();
+  return CONTEXT_CATEGORY_BY_LABEL[normalized] ?? 'other';
+}
+
+function extractXmlSection(promptText: string, tagName: string): string {
+  const re = new RegExp(`<${tagName}>([\\s\\S]*?)<\\/${tagName}>`);
+  const match = re.exec(promptText);
+  return match ? match[1] : '';
+}
+
+function parsePromptInventory(promptText: string): {
+  loadedSkills: string[];
+  loadedMcpServers: string[];
+  loadedAgents: string[];
+} {
+  if (!promptText) {
+    return { loadedSkills: [], loadedMcpServers: [], loadedAgents: [] };
+  }
+
+  const skillsBody = extractXmlSection(promptText, 'skills');
+  const loadedSkills: string[] = [];
+  for (const line of skillsBody.split('\n')) {
+    const m = /^- ([a-zA-Z0-9_.-]+)\s+\([^)]+\):/.exec(line.trim());
+    if (m) loadedSkills.push(m[1]);
+  }
+
+  const mcpBody = extractXmlSection(promptText, 'mcp_servers');
+  const loadedMcpServers: string[] = [];
+  for (const line of mcpBody.split('\n')) {
+    const m = /^#\s+([^<\s][^\n]*)$/.exec(line.trim());
+    if (m) loadedMcpServers.push(m[1].trim());
+  }
+
+  const subagentsBody = extractXmlSection(promptText, 'subagents');
+  const loadedAgents: string[] = [];
+  for (const line of subagentsBody.split('\n')) {
+    const m = /^- ([a-zA-Z0-9_.-]+):/.exec(line.trim());
+    if (m) loadedAgents.push(m[1]);
+  }
+
+  return { loadedSkills, loadedMcpServers, loadedAgents };
+}
+
+const MAX_CHAT_MESSAGE_BREAKDOWN_ITEMS = 15;
+
+/**
+ * 从 gen_metadata protobuf 中提取上下文分段明细（chat.f9.f10.f3）及系统提示词装载清单（chat.f1）
+ */
+export function extractContextBreakdown(
+  rowData: Buffer | Uint8Array | null | undefined,
+  limitTokensOverride?: number
+): ContextBreakdownData | null {
+  if (!rowData || rowData.length === 0) return null;
+
+  const top = parseProto(rowData);
+  const chatBuf = getProtoBytes(top, 1);
+  if (!chatBuf) return null;
+
+  const chat = parseProto(chatBuf);
+  const ctxEnvelopeBuf = getProtoBytes(chat, 9);
+  if (!ctxEnvelopeBuf) return null;
+
+  const ctxEnvelope = parseProto(ctxEnvelopeBuf);
+  const ctxBudgetBuf = getProtoBytes(ctxEnvelope, 10);
+  if (!ctxBudgetBuf) return null;
+
+  const ctxBudget = parseProto(ctxBudgetBuf);
+  const breakdownBuf = getProtoBytes(ctxBudget, 3);
+  if (!breakdownBuf || breakdownBuf.length === 0) return null;
+
+  const rawCategories = parseProtoEntries(breakdownBuf);
+  const categories: ContextBreakdownCategory[] = [];
+  let sumCategoryTokens = 0;
+
+  for (const entry of rawCategories) {
+    if (entry.fieldNum !== 1 || !Buffer.isBuffer(entry.value)) continue;
+    const catEntries = parseProtoEntries(entry.value);
+    let label = '';
+    let id = 0;
+    let tokens = 0;
+    const items: ContextBreakdownSubItem[] = [];
+
+    for (const field of catEntries) {
+      if (field.fieldNum === 1 && Buffer.isBuffer(field.value)) {
+        label = field.value.toString('utf8').trim();
+      } else if (field.fieldNum === 2 && typeof field.value === 'number') {
+        id = field.value;
+      } else if (field.fieldNum === 4 && typeof field.value === 'number') {
+        tokens = field.value;
+      } else if (field.fieldNum === 5 && Buffer.isBuffer(field.value)) {
+        const subMap = parseProto(field.value);
+        const nameBuf = getProtoBytes(subMap, 1);
+        const subTok = getProtoNum(subMap, 3, 0);
+        const name = nameBuf ? nameBuf.toString('utf8').trim() : '';
+        if (name) {
+          items.push({ name, tokens: subTok });
+        }
+      }
+    }
+
+    if (!label && tokens <= 0) continue;
+    const key = resolveContextCategoryKey(id, label);
+    items.sort((a, b) => b.tokens - a.tokens);
+    const trimmedItems =
+      key === 'chat_messages' ? items.slice(0, MAX_CHAT_MESSAGE_BREAKDOWN_ITEMS) : items;
+
+    sumCategoryTokens += tokens;
+    categories.push({
+      id,
+      key,
+      label: label || key,
+      tokens,
+      pct: 0,
+      items: trimmedItems
+    });
+  }
+
+  if (categories.length === 0) return null;
+
+  const rawUsedTokens = getProtoNum(ctxBudget, 1, 0);
+  const usedTokens = sumCategoryTokens > 0 ? sumCategoryTokens : rawUsedTokens;
+  const dbLimitTokens = getProtoNum(ctxBudget, 4, 0);
+  const limitTokens =
+    limitTokensOverride && limitTokensOverride > 0
+      ? limitTokensOverride
+      : dbLimitTokens > 0
+        ? dbLimitTokens
+        : 256000;
+
+  const freeTokens = Math.max(0, limitTokens - usedTokens);
+  const usedPct = limitTokens > 0 ? Math.round((usedTokens / limitTokens) * 1000) / 10 : 0;
+
+  for (const cat of categories) {
+    cat.pct = limitTokens > 0 ? Math.round((cat.tokens / limitTokens) * 1000) / 10 : 0;
+  }
+
+  const promptBuf = getProtoBytes(chat, 1);
+  const promptText = promptBuf ? promptBuf.toString('utf8') : '';
+  const inventory = parsePromptInventory(promptText);
+
+  return {
+    usedTokens,
+    limitTokens,
+    freeTokens,
+    usedPct,
+    categories,
+    ...inventory
   };
 }

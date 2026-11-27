@@ -69,6 +69,14 @@ export interface AuraGlobals {
   __ag_pill_resize_observer?: ResizeObserver | null;
   __ag_sidebar_selection_observer?: MutationObserver | null;
   __ag_activity_summary_observer?: MutationObserver | null;
+  __ag_overview_context_observer?: MutationObserver | null;
+  __ag_overview_context_cleanup?: (() => void) | null;
+  __ag_overview_ctx_state?: {
+    enabled: boolean;
+    language: AuraConfig['language'];
+    collapsed: boolean;
+    expandedKeys: Set<string>;
+  };
   __agRequestMetrics?: (cascadeId: string) => void;
   __ag_on_session_change?: (cascadeId: string) => void;
   __ag_labs_dev_mode?: boolean;

@@ -230,6 +230,10 @@ export class CdpManager {
       if (pill && !${telemetryEnabled}) {
         pill.style.display = 'none';
       }
+      const ovCtx = document.getElementById('ag-overview-context-section');
+      if (ovCtx && !${telemetryEnabled}) {
+        ovCtx.remove();
+      }
     })()`;
 
     for (const [, entry] of this.attachedTargets.entries()) {

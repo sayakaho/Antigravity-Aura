@@ -1,0 +1,134 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  buildOverviewContextHtml,
+  formatContextTokens
+} from '../src/injection/overview-context';
+import { summarizeCacheHealth } from '../src/shared/cache-health';
+import type { ContextBreakdownData } from '../src/types';
+
+const sample: ContextBreakdownData = {
+  usedTokens: 139_700,
+  limitTokens: 500_000,
+  freeTokens: 360_300,
+  usedPct: 27.9,
+  loadedSkills: ['gh', 'plugin'],
+  loadedMcpServers: ['StitchMCP'],
+  loadedAgents: ['self'],
+  categories: [
+    {
+      id: 4,
+      key: 'mcp_tools',
+      label: 'Mcp Tools',
+      tokens: 82_100,
+      pct: 16.4,
+      items: [{ name: 'mcp_servers', tokens: 82_100 }]
+    },
+    {
+      id: 2,
+      key: 'system_tools',
+      label: 'Tools',
+      tokens: 45_700,
+      pct: 9.1,
+      items: [{ name: '<read_file>', tokens: 254 }]
+    }
+  ]
+};
+
+describe('overview context card', () => {
+  test('formatContextTokens compacts values', () => {
+    expect(formatContextTokens(0)).toBe('0');
+    expect(formatContextTokens(950)).toBe('950');
+    expect(formatContextTokens(5_200)).toBe('5.2K');
+    expect(formatContextTokens(500_000)).toBe('500K');
+    expect(formatContextTokens(1_500_000)).toBe('1.5M');
+  });
+
+  test('renders summary, bar segments, rows and free space', () => {
+    const html = buildOverviewContextHtml(sample, 'default', false, new Set());
+    expect(html).toContain('28% used');
+    expect(html).toContain('139.7K / 500K');
+    expect(html).toContain('MCP tools');
+    expect(html).toContain('System tools');
+    expect(html).toContain('Free space');
+    expect(html).toContain('360.3K');
+    expect((html.match(/ag-ov-ctx-seg"/g) ?? []).length).toBe(2);
+    expect(html).not.toContain('ag-ov-ctx-sublist');
+  });
+
+  test('expands sub-items on demand and escapes names', () => {
+    const html = buildOverviewContextHtml(sample, 'default', false, new Set(['cat:system_tools']));
+    expect(html).toContain('ag-ov-ctx-sublist');
+    expect(html).toContain('&lt;read_file&gt;');
+    expect(html).not.toContain('<read_file>');
+  });
+
+  test('renders collapsed header only and localized empty state', () => {
+    const collapsed = buildOverviewContextHtml(sample, 'zh-CN', true, new Set());
+    expect(collapsed).toContain('上下文');
+    expect(collapsed).not.toContain('ag-ov-ctx-body');
+
+    const empty = buildOverviewContextHtml(null, 'zh-CN', false, new Set());
+    expect(empty).toContain('发送消息后将展示');
+  });
+});
+
+describe('overview cache hit block', () => {
+  const step = (i: number, inTok: number, cacheRead: number) => ({
+    idx: i,
+    inTok,
+    outTok: 100,
+    cacheRead,
+    ctx: inTok + cacheRead,
+    thinkTok: 0,
+    respTok: 100,
+    ttft: 1,
+    stream: 1,
+    totDur: 2
+  });
+
+  test('summarizeCacheHealth classifies tiers, counts breaks and downsamples', () => {
+    const steps = [
+      step(0, 1000, 9000),
+      step(1, 500, 9500),
+      step(2, 9000, 1000),
+      step(3, 800, 9200)
+    ];
+    const summary = summarizeCacheHealth(steps)!;
+    expect(summary.turnCount).toBe(4);
+    expect(summary.hits).toEqual([90, 95, 10, 92]);
+    expect(summary.tiers).toEqual(['healthy', 'healthy', 'break', 'healthy']);
+    expect(summary.breakCount).toBe(1);
+
+    const many = Array.from({ length: 300 }, (_, i) => step(i, 1000, i === 150 ? 0 : 9000));
+    const down = summarizeCacheHealth(many, 60)!;
+    expect(down.hits.length).toBe(60);
+    expect(down.turnCount).toBe(300);
+    expect(down.tiers).toContain('break');
+    expect(summarizeCacheHealth([])).toBeNull();
+  });
+
+  test('card renders cache sparkline, strip and break badge', () => {
+    const cache = {
+      health: { hits: [90, 95, 10, 92], tiers: ['healthy', 'healthy', 'break', 'healthy'] as const, turnCount: 4, breakCount: 1 },
+      lastHitPct: 92,
+      sessionHitPct: 71.3
+    };
+    const html = buildOverviewContextHtml(sample, 'default', false, new Set(), {
+      ...cache,
+      health: { ...cache.health, tiers: [...cache.health.tiers] }
+    });
+    expect(html).toContain('Cache hit');
+    expect(html).toContain('92.0%');
+    expect(html).toContain('1 break');
+    expect(html).toContain('ag-ov-ctx-spark');
+    expect(html).toContain('ag-ov-ctx-strip');
+    expect(html).toContain('data-ag-cache-hits="90,95,10,92"');
+    expect(html).toContain('Session 71.3%');
+    expect(buildOverviewContextHtml(sample, 'default', false, new Set(), null)).not.toContain('ag-ov-ctx-cache');
+  });
+
+  test('card header reuses host section title classes', () => {
+    const html = buildOverviewContextHtml(sample, 'default', false, new Set());
+    expect(html).toContain('agy-hover-label text-sm opacity-50 font-medium');
+  });
+});

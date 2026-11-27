@@ -1,5 +1,6 @@
 import type { AuraConfig, LiveMetricsPayload, SelectorsConfig } from '../types';
 import { getLocalePackage, type LocalePackage } from './locales';
+import { renderOverviewContextSection } from './overview-context';
 import { agGlobal } from './types';
 
 function extractCascadeId(): string {
@@ -424,6 +425,7 @@ export function initMetricsCapsule(
       const cfg = agGlobal.__ag_metrics_config;
       if (!cfg?.enabled) return;
       agGlobal.__ag_last_metrics = payload;
+      renderOverviewContextSection(payload);
       const currentId = extractCascadeId();
       const pill = ensureMetricsPill(false);
       const ttEl = ensureMetricsTooltip();

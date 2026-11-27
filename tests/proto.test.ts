@@ -8,11 +8,13 @@ import {
   resolveCanonicalModelId
 } from '../src/shared/catalog';
 import {
+  extractContextBreakdown,
   extractGenMetadataStep,
   extractTimestampFromStepMeta,
   extractToolInfo,
   getDbSignature,
   parseProto,
+  parseProtoEntries,
   readVarintBigInt
 } from '../src/server/sqlite-proto';
 
@@ -148,6 +150,90 @@ describe('sqlite-proto protobuf & WAL signature', () => {
     const tooSmall = encodeFieldBytes(1, encodeFieldVarint(1, 12345));
     expect(extractTimestampFromStepMeta(valid)).toBe(1_762_680_000);
     expect(extractTimestampFromStepMeta(tooSmall)).toBeNull();
+  });
+
+  test('parseProtoEntries preserves repeated fields in order', () => {
+    const msg = Buffer.concat([
+      encodeFieldBytes(5, 'a'),
+      encodeFieldVarint(2, 9),
+      encodeFieldBytes(5, 'b')
+    ]);
+    const entries = parseProtoEntries(msg);
+    expect(entries.map((e) => e.fieldNum)).toEqual([5, 2, 5]);
+    expect((entries[0].value as Buffer).toString('utf8')).toBe('a');
+    expect((entries[2].value as Buffer).toString('utf8')).toBe('b');
+  });
+
+  test('extractContextBreakdown decodes categories, sub-items and prompt inventory', () => {
+    const subItem = (name: string, tokens: number) =>
+      encodeFieldBytes(5, Buffer.concat([encodeFieldBytes(1, name), encodeFieldVarint(3, tokens)]));
+    const category = (label: string, id: number, tokens: number, subs: Buffer[] = []) =>
+      encodeFieldBytes(
+        1,
+        Buffer.concat([
+          encodeFieldBytes(1, label),
+          encodeFieldVarint(2, id),
+          encodeFieldVarint(4, tokens),
+          ...subs
+        ])
+      );
+
+    const breakdown = Buffer.concat([
+      category('System Prompt', 1, 3000),
+      category('Tools', 2, 2000, [subItem('read_file', 300), subItem('run_command', 700)]),
+      category('Skills', 5, 1000),
+      category('Chat Messages', 7, 4000, [subItem('0: USER_INPUT', 100), subItem('3: GENERIC', 2500)])
+    ]);
+    const budget = Buffer.concat([
+      encodeFieldVarint(1, 10000),
+      encodeFieldBytes(3, breakdown),
+      encodeFieldVarint(4, 100000)
+    ]);
+    const prompt = [
+      '<skills>',
+      '- gh (/Users/x/.agents/skills/gh/SKILL.md): Patterns for gh.',
+      '- plugin (/b/plugin/SKILL.md): Manage plugins.',
+      '</skills>',
+      '<mcp_servers>',
+      '# <serverName>',
+      '# StitchMCP',
+      '# proxyman',
+      '</mcp_servers>',
+      '<subagents>',
+      '- self: inherits config.',
+      '- research: read-only.',
+      '</subagents>'
+    ].join('\n');
+    const chat = Buffer.concat([
+      encodeFieldBytes(1, prompt),
+      encodeFieldBytes(9, encodeFieldBytes(10, budget))
+    ]);
+    const root = encodeFieldBytes(1, chat);
+
+    const result = extractContextBreakdown(root, 200000);
+    expect(result).not.toBeNull();
+    expect(result!.usedTokens).toBe(10000);
+    expect(result!.limitTokens).toBe(200000);
+    expect(result!.freeTokens).toBe(190000);
+    expect(result!.usedPct).toBe(5);
+    expect(result!.categories.map((c) => c.key)).toEqual([
+      'system_prompt',
+      'system_tools',
+      'skills',
+      'chat_messages'
+    ]);
+    const tools = result!.categories.find((c) => c.key === 'system_tools')!;
+    expect(tools.items.map((i) => i.name)).toEqual(['run_command', 'read_file']);
+    expect(tools.pct).toBe(1);
+    expect(result!.loadedSkills).toEqual(['gh', 'plugin']);
+    expect(result!.loadedMcpServers).toEqual(['StitchMCP', 'proxyman']);
+    expect(result!.loadedAgents).toEqual(['self', 'research']);
+  });
+
+  test('extractContextBreakdown returns null when budget envelope is absent', () => {
+    const root = encodeFieldBytes(1, encodeFieldBytes(19, 'gemini-x'));
+    expect(extractContextBreakdown(root)).toBeNull();
+    expect(extractContextBreakdown(Buffer.alloc(0))).toBeNull();
   });
 
   test('getDbSignature combines main db and -wal file signatures', () => {

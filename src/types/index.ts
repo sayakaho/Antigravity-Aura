@@ -461,6 +461,50 @@ export interface GlobalAnalyticsOverview {
   hourlyAccountStats?: Record<string, Record<string, AccountHourlyStat>>;
 }
 
+export interface ContextBreakdownSubItem {
+  name: string;
+  tokens: number;
+  detail?: string;
+}
+
+export type ContextCategoryKey =
+  | 'mcp_tools'
+  | 'system_tools'
+  | 'system_prompt'
+  | 'memory_files'
+  | 'skills'
+  | 'custom_agents'
+  | 'plugins'
+  | 'chat_messages'
+  | 'other';
+
+export interface ContextBreakdownCategory {
+  id: number;
+  key: ContextCategoryKey;
+  label: string;
+  tokens: number;
+  pct: number;
+  items: ContextBreakdownSubItem[];
+}
+
+export interface ContextBreakdownData {
+  usedTokens: number;
+  limitTokens: number;
+  freeTokens: number;
+  usedPct: number;
+  categories: ContextBreakdownCategory[];
+  loadedSkills: string[];
+  loadedMcpServers: string[];
+  loadedAgents: string[];
+}
+
+export interface CacheHealthSummary {
+  hits: number[];
+  tiers: Array<'neutral' | 'healthy' | 'degraded' | 'break'>;
+  turnCount: number;
+  breakCount: number;
+}
+
 export interface LiveMetricsPayload {
   cascadeId: string;
   hasData: boolean;
@@ -472,6 +516,10 @@ export interface LiveMetricsPayload {
   outTok?: number;
   inlineHtml?: string;
   tooltipHtml?: string;
+  contextBreakdown?: ContextBreakdownData;
+  cacheHealth?: CacheHealthSummary;
+  sessionCacheHitPct?: number;
+  lastCacheHitPct?: number;
 }
 
 export interface BootPayload {

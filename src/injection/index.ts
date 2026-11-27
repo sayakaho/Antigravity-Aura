@@ -5,6 +5,7 @@ import { installHealers } from './healer';
 import { initI18n, restoreAllTranslations } from './i18n';
 import { getLocalePackage } from './locales';
 import { initMetricsCapsule } from './metrics-pill';
+import { initOverviewContext, uninstallOverviewContext } from './overview-context';
 import { initThemePresetSync } from './theme-preset';
 import { agGlobal } from './types';
 
@@ -64,6 +65,7 @@ function uninstallRuntime(patchVersion: string): void {
   }
 
   uninstallActivitySummary();
+  uninstallOverviewContext();
 
   applyThemeVars({});
   const root = document.documentElement;
@@ -164,6 +166,9 @@ function bootstrap(): void {
 
     // 6. 输入栏性能指标胶囊
     const ensureMetricsPill = initMetricsCapsule(modules.metrics !== false, selectors, boot.language || 'default');
+
+    // 6b. Overview 面板上下文构成明细卡片
+    initOverviewContext(modules.metrics !== false, boot.language || 'default');
 
     // 7. 折叠操作卡片行为摘要
     initActivitySummary(modules.activitySummary !== false, currentLocale);

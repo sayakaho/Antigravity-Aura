@@ -1,0 +1,738 @@
+import { escapeHtml, formatFullNumber } from '../shared/format';
+import type {
+  AuraConfig,
+  CacheHealthSummary,
+  ContextBreakdownCategory,
+  ContextBreakdownData,
+  ContextCategoryKey,
+  LiveMetricsPayload
+} from '../types';
+import { agGlobal } from './types';
+
+interface OverviewContextLocale {
+  title: string;
+  usedLabel: (pct: string) => string;
+  freeSpace: string;
+  noData: string;
+  drawerTools: string;
+  drawerMcp: string;
+  drawerSkills: string;
+  drawerAgents: string;
+  drawerMessages: string;
+  cacheTitle: string;
+  cacheNow: string;
+  cacheSession: string;
+  cacheBreaks: (n: number) => string;
+  cacheTurn: (n: number) => string;
+  categories: Record<ContextCategoryKey, string>;
+}
+
+const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> = {
+  default: {
+    title: 'Context',
+    usedLabel: (pct) => `${pct}% used`,
+    freeSpace: 'Free space',
+    noData: 'Send a message to inspect context usage.',
+    drawerTools: 'System tools',
+    drawerMcp: 'MCP servers',
+    drawerSkills: 'Skills',
+    drawerAgents: 'Custom agents',
+    drawerMessages: 'Heaviest turns',
+    cacheTitle: 'Cache hit',
+    cacheNow: 'Latest',
+    cacheSession: 'Session',
+    cacheBreaks: (n) => `${n} ${n === 1 ? 'break' : 'breaks'}`,
+    cacheTurn: (n) => `Turn ${n}`,
+    categories: {
+      mcp_tools: 'MCP tools',
+      system_tools: 'System tools',
+      system_prompt: 'System prompt',
+      memory_files: 'Memory & rules',
+      skills: 'Skills',
+      custom_agents: 'Custom agents',
+      plugins: 'Plugins',
+      chat_messages: 'Chat messages',
+      other: 'Other'
+    }
+  },
+  'zh-CN': {
+    title: '上下文',
+    usedLabel: (pct) => `已用 ${pct}%`,
+    freeSpace: '剩余可用',
+    noData: '发送消息后将展示当前上下文构成明细。',
+    drawerTools: '系统工具',
+    drawerMcp: 'MCP 服务',
+    drawerSkills: '已装载技能',
+    drawerAgents: '子代理',
+    drawerMessages: '高占用消息',
+    cacheTitle: '缓存命中',
+    cacheNow: '最近一次',
+    cacheSession: '会话累计',
+    cacheBreaks: (n) => `${n} 次缓存失效`,
+    cacheTurn: (n) => `第 ${n} 步`,
+    categories: {
+      mcp_tools: 'MCP 工具',
+      system_tools: '系统工具',
+      system_prompt: '系统提示词',
+      memory_files: '规则与记忆',
+      skills: '技能列表',
+      custom_agents: '子代理定义',
+      plugins: '插件目录',
+      chat_messages: '对话消息',
+      other: '其他'
+    }
+  },
+  'ja-JP': {
+    title: 'コンテキスト',
+    usedLabel: (pct) => `${pct}% 使用中`,
+    freeSpace: '空き容量',
+    noData: 'メッセージを送信すると内訳が表示されます。',
+    drawerTools: 'システムツール',
+    drawerMcp: 'MCP サーバー',
+    drawerSkills: 'スキル',
+    drawerAgents: 'カスタムエージェント',
+    drawerMessages: '消費量の多いメッセージ',
+    cacheTitle: 'キャッシュヒット',
+    cacheNow: '直近',
+    cacheSession: 'セッション累計',
+    cacheBreaks: (n) => `${n} 回キャッシュ破棄`,
+    cacheTurn: (n) => `ステップ ${n}`,
+    categories: {
+      mcp_tools: 'MCP ツール',
+      system_tools: 'システムツール',
+      system_prompt: 'システムプロンプト',
+      memory_files: 'ルール・メモリ',
+      skills: 'スキル',
+      custom_agents: 'サブエージェント',
+      plugins: 'プラグイン',
+      chat_messages: '会話メッセージ',
+      other: 'その他'
+    }
+  },
+  'ko-KR': {
+    title: '컨텍스트',
+    usedLabel: (pct) => `${pct}% 사용됨`,
+    freeSpace: '여유 공간',
+    noData: '메시지를 보내면 컨텍스트 세부 내역이 표시됩니다.',
+    drawerTools: '시스템 도구',
+    drawerMcp: 'MCP 서버',
+    drawerSkills: '스킬',
+    drawerAgents: '커스텀 에이전트',
+    drawerMessages: '상위 점유 메시지',
+    cacheTitle: '캐시 적중',
+    cacheNow: '최근',
+    cacheSession: '세션 누적',
+    cacheBreaks: (n) => `캐시 무효화 ${n}회`,
+    cacheTurn: (n) => `${n}단계`,
+    categories: {
+      mcp_tools: 'MCP 도구',
+      system_tools: '시스템 도구',
+      system_prompt: '시스템 프롬프트',
+      memory_files: '규칙 및 메모리',
+      skills: '스킬',
+      custom_agents: '서브에이전트',
+      plugins: '플러그인',
+      chat_messages: '대화 메시지',
+      other: '기타'
+    }
+  }
+};
+
+const CATEGORY_COLORS: Record<ContextCategoryKey, string> = {
+  mcp_tools: '#3B82F6',
+  system_tools: '#E06C3A',
+  system_prompt: '#10B981',
+  memory_files: '#EAB308',
+  skills: '#8B5CF6',
+  custom_agents: '#EC4899',
+  plugins: '#06B6D4',
+  chat_messages: '#D97757',
+  other: '#78716C'
+};
+
+const CATEGORY_ORDER: ContextCategoryKey[] = [
+  'mcp_tools',
+  'system_tools',
+  'system_prompt',
+  'memory_files',
+  'skills',
+  'custom_agents',
+  'plugins',
+  'chat_messages',
+  'other'
+];
+
+export const OVERVIEW_CONTEXT_SECTION_ID = 'ag-overview-context-section';
+
+function getLocaleStrings(language: AuraConfig['language']): OverviewContextLocale {
+  if (language === 'zh-CN' || language === 'ja-JP' || language === 'ko-KR') {
+    return OVERVIEW_CTX_I18N[language];
+  }
+  return OVERVIEW_CTX_I18N.default;
+}
+
+export function formatContextTokens(tokens: number): string {
+  if (!tokens || tokens <= 0) return '0';
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    const k = tokens / 1_000;
+    if (k >= 100 && Math.abs(k - Math.round(k)) < 0.05) {
+      return `${Math.round(k)}K`;
+    }
+    const fixed = k.toFixed(1);
+    return `${fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed}K`;
+  }
+  return String(Math.round(tokens));
+}
+
+function formatPctLabel(pct: number): string {
+  if (!Number.isFinite(pct) || pct <= 0) return '0%';
+  if (pct < 0.1) return '<0.1%';
+  const fixed = pct.toFixed(1);
+  return `${fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed}%`;
+}
+
+function getOrCreateState() {
+  if (!agGlobal.__ag_overview_ctx_state) {
+    agGlobal.__ag_overview_ctx_state = {
+      enabled: true,
+      language: 'default',
+      collapsed: false,
+      expandedKeys: new Set<string>()
+    };
+  }
+  return agGlobal.__ag_overview_ctx_state;
+}
+
+function extractCurrentCascadeId(): string {
+  try {
+    const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
+    const cid = selected?.getAttribute('data-cascade-id');
+    if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid;
+    const q = new URLSearchParams(window.location.search).get('cascadeId');
+    if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
+    const m = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
+    if (m) return m[1];
+  } catch {}
+  return agGlobal.__ag_watched_cascade_id || '';
+}
+
+function isInLeftAside(el: Element): boolean {
+  return (el.tagName || '').toUpperCase() === 'ASIDE' || Boolean(el.closest?.('aside'));
+}
+
+export function findOverviewScrollContainer(): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="overview-panel"]'));
+  const panel = panels.find((el) => !isInLeftAside(el));
+  if (!panel) return null;
+
+  const scrollBody = panel.querySelector<HTMLElement>('div.overflow-y-auto');
+  if (scrollBody) return scrollBody;
+
+  const secondChild = panel.children?.[1];
+  if (secondChild && secondChild instanceof HTMLElement) return secondChild;
+  return panel;
+}
+
+/** 卡片紧随滚动容器首个宿主分组（Review/Files/Terminal/Plugins 行）之后。 */
+function mountBelowOverviewRows(container: HTMLElement, section: HTMLElement): void {
+  const anchor = Array.from(container.children).find((c) => c !== section) as HTMLElement | undefined;
+  if (!anchor) {
+    if (section.parentElement !== container) container.appendChild(section);
+    return;
+  }
+  if (section.previousElementSibling !== anchor || section.parentElement !== container) {
+    anchor.after(section);
+  }
+}
+
+interface DrawerDescriptor {
+  key: string;
+  label: string;
+  count: number;
+  items: Array<{ name: string; tokens?: number }>;
+}
+
+function buildDrawers(
+  data: ContextBreakdownData,
+  t: OverviewContextLocale
+): DrawerDescriptor[] {
+  const byKey = new Map<ContextCategoryKey, ContextBreakdownCategory>();
+  for (const cat of data.categories) {
+    byKey.set(cat.key, cat);
+  }
+
+  const drawers: DrawerDescriptor[] = [];
+
+  if (data.loadedMcpServers.length > 0) {
+    drawers.push({
+      key: 'drawer:mcp',
+      label: t.drawerMcp,
+      count: data.loadedMcpServers.length,
+      items: data.loadedMcpServers.map((name) => ({ name }))
+    });
+  }
+
+  const sysTools = byKey.get('system_tools');
+  if (sysTools && sysTools.items.length > 0) {
+    drawers.push({
+      key: 'drawer:tools',
+      label: t.drawerTools,
+      count: sysTools.items.length,
+      items: sysTools.items.slice(0, 15).map((item) => ({ name: item.name, tokens: item.tokens }))
+    });
+  }
+
+  if (data.loadedSkills.length > 0) {
+    drawers.push({
+      key: 'drawer:skills',
+      label: t.drawerSkills,
+      count: data.loadedSkills.length,
+      items: data.loadedSkills.map((name) => ({ name }))
+    });
+  }
+
+  if (data.loadedAgents.length > 0) {
+    drawers.push({
+      key: 'drawer:agents',
+      label: t.drawerAgents,
+      count: data.loadedAgents.length,
+      items: data.loadedAgents.map((name) => ({ name }))
+    });
+  }
+
+  const chatMsgs = byKey.get('chat_messages');
+  if (chatMsgs && chatMsgs.items.length > 0) {
+    drawers.push({
+      key: 'drawer:messages',
+      label: t.drawerMessages,
+      count: chatMsgs.items.length,
+      items: chatMsgs.items.slice(0, 8).map((item) => ({ name: item.name, tokens: item.tokens }))
+    });
+  }
+
+  return drawers;
+}
+
+export interface CacheCardInput {
+  health: CacheHealthSummary;
+  lastHitPct: number;
+  sessionHitPct: number;
+}
+
+const TIER_FILL: Record<CacheHealthSummary['tiers'][number], { color: string; opacity: number }> = {
+  neutral: { color: '#8A847C', opacity: 0.28 },
+  healthy: { color: '#00A67E', opacity: 0.5 },
+  degraded: { color: '#F59E0B', opacity: 0.85 },
+  break: { color: '#EF4444', opacity: 0.95 }
+};
+
+const SPARK_H = 30;
+
+function hitToneClass(pct: number): string {
+  if (pct >= 75) return 'is-good';
+  if (pct >= 35) return 'is-warn';
+  return 'is-bad';
+}
+
+function buildSparklineSvg(hits: number[]): string {
+  const n = hits.length;
+  const xAt = (i: number) => (n === 1 ? 50 : (i / (n - 1)) * 100);
+  const yAt = (v: number) => SPARK_H - 1.5 - (Math.max(0, Math.min(100, v)) / 100) * (SPARK_H - 3);
+  const pts = hits.map((v, i) => `${xAt(i).toFixed(2)},${yAt(v).toFixed(2)}`);
+  const line = n === 1 ? `0,${yAt(hits[0]).toFixed(2)} 100,${yAt(hits[0]).toFixed(2)}` : pts.join(' ');
+  const areaStart = n === 1 ? 0 : xAt(0);
+  const areaEnd = n === 1 ? 100 : xAt(n - 1);
+  const area = `${areaStart.toFixed(2)},${SPARK_H} ${line} ${areaEnd.toFixed(2)},${SPARK_H}`;
+  const guideY = yAt(75).toFixed(2);
+  return [
+    `<svg class="ag-ov-ctx-spark" viewBox="0 0 100 ${SPARK_H}" preserveAspectRatio="none" aria-hidden="true">`,
+    `<line x1="0" y1="${guideY}" x2="100" y2="${guideY}" class="ag-ov-ctx-spark-guide" vector-effect="non-scaling-stroke"/>`,
+    `<polygon points="${area}" class="ag-ov-ctx-spark-area"/>`,
+    `<polyline points="${line}" class="ag-ov-ctx-spark-line" vector-effect="non-scaling-stroke"/>`,
+    `</svg>`
+  ].join('');
+}
+
+function buildHealthStripSvg(tiers: CacheHealthSummary['tiers']): string {
+  const n = tiers.length;
+  const w = 100 / n;
+  const rects: string[] = [];
+  let runStart = 0;
+  for (let i = 1; i <= n; i++) {
+    if (i === n || tiers[i] !== tiers[runStart]) {
+      const { color, opacity } = TIER_FILL[tiers[runStart]];
+      const x = runStart * w;
+      const width = Math.max(0.6, (i - runStart) * w);
+      rects.push(
+        `<rect x="${x.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="4" fill="${color}" opacity="${opacity}"/>`
+      );
+      runStart = i;
+    }
+  }
+  return `<svg class="ag-ov-ctx-strip" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+}
+
+export function buildCacheHtml(cache: CacheCardInput, t: OverviewContextLocale): string {
+  const { health } = cache;
+  if (health.hits.length === 0) return '';
+  const lastTone = hitToneClass(cache.lastHitPct);
+  const sessionTone = hitToneClass(cache.sessionHitPct);
+  const defaultReadout = `${t.cacheNow} ${cache.lastHitPct.toFixed(1)}% · ${t.cacheSession} ${cache.sessionHitPct.toFixed(1)}%`;
+  const breaksBadge =
+    health.breakCount > 0
+      ? `<span class="ag-ov-ctx-cache-break">${escapeHtml(t.cacheBreaks(health.breakCount))}</span>`
+      : '';
+
+  return [
+    `<div class="ag-ov-ctx-cache">`,
+    `<div class="ag-ov-ctx-cache-head">`,
+    `<span class="ag-ov-ctx-cache-title">${escapeHtml(t.cacheTitle)}</span>`,
+    `<span class="ag-ov-ctx-cache-val ${lastTone}">${cache.lastHitPct.toFixed(1)}%</span>`,
+    breaksBadge,
+    `</div>`,
+    `<div class="ag-ov-ctx-cache-chart" data-ag-cache-hits="${health.hits.join(',')}" data-ag-cache-tiers="${health.tiers.join(',')}" data-ag-cache-turns="${health.turnCount}">`,
+    buildSparklineSvg(health.hits),
+    buildHealthStripSvg(health.tiers),
+    `<span class="ag-ov-ctx-cache-cursor"></span>`,
+    `</div>`,
+    `<div class="ag-ov-ctx-cache-readout" data-ag-default="${escapeHtml(defaultReadout)}"><span class="${sessionTone}">${escapeHtml(defaultReadout)}</span></div>`,
+    `</div>`
+  ].join('');
+}
+
+function renderSubItemsHtml(items: Array<{ name: string; tokens?: number }>): string {
+  if (items.length === 0) return '';
+  return `<div class="ag-ov-ctx-sublist">${items
+    .map(
+      (item) =>
+        `<div class="ag-ov-ctx-subrow"><span class="ag-ov-ctx-subname" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>${
+          typeof item.tokens === 'number'
+            ? `<span class="ag-ov-ctx-subtok">${formatContextTokens(item.tokens)}</span>`
+            : ''
+        }</div>`
+    )
+    .join('')}</div>`;
+}
+
+export function buildOverviewContextHtml(
+  data: ContextBreakdownData | null,
+  language: AuraConfig['language'],
+  collapsed: boolean,
+  expandedKeys: Set<string>,
+  cache?: CacheCardInput | null
+): string {
+  const t = getLocaleStrings(language);
+  const usedPctBadge = data ? formatPctLabel(data.usedPct) : '';
+
+  const headerHtml = [
+    `<button type="button" class="ag-ov-ctx-header flex w-full items-center gap-1.5 rounded-lg border-none text-left outline-none focus-visible:ring-1 focus-visible:ring-ring bg-transparent py-1 pl-2 pr-1.5 group cursor-pointer" data-ag-ctx-action="toggle-collapse" aria-expanded="${!collapsed}">`,
+    `<span class="agy-hover-label text-sm opacity-50 font-medium select-none group-hover:opacity-100 transition-opacity">${escapeHtml(t.title)}</span>`,
+    usedPctBadge
+      ? `<span class="text-[10px] font-medium opacity-50 bg-border rounded-full px-1.5 py-0.5 leading-none group-hover:opacity-100 transition-opacity">${escapeHtml(usedPctBadge)}</span>`
+      : '',
+    `<svg class="ag-ov-ctx-chevron${collapsed ? ' is-collapsed' : ''}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
+    `</button>`
+  ].join('');
+
+  if (collapsed) {
+    return headerHtml;
+  }
+
+  if (!data) {
+    return `${headerHtml}<div class="ag-ov-ctx-body"><div class="ag-ov-ctx-empty">${escapeHtml(t.noData)}</div></div>`;
+  }
+
+  const orderedCats = [...data.categories]
+    .filter((c) => c.tokens > 0)
+    .sort((a, b) => CATEGORY_ORDER.indexOf(a.key) - CATEGORY_ORDER.indexOf(b.key));
+
+  const usedPctNum = data.usedPct >= 10 || data.usedPct === 0 ? String(Math.round(data.usedPct)) : data.usedPct.toFixed(1);
+  const summaryLeft = t.usedLabel(usedPctNum);
+  const summaryRight = `${formatContextTokens(data.usedTokens)} / ${formatContextTokens(data.limitTokens)}`;
+
+  const barSegmentsHtml = orderedCats
+    .map((cat) => {
+      const widthPct = Math.max(0.6, Math.min(100, cat.pct));
+      const color = CATEGORY_COLORS[cat.key];
+      const label = t.categories[cat.key] || cat.label;
+      return `<span class="ag-ov-ctx-seg" style="width:${widthPct}%;background-color:${color}" title="${escapeHtml(label)}: ${formatFullNumber(cat.tokens)} (${formatPctLabel(cat.pct)})"></span>`;
+    })
+    .join('');
+
+  const catRowsHtml = orderedCats
+    .map((cat) => {
+      const color = CATEGORY_COLORS[cat.key];
+      const label = t.categories[cat.key] || cat.label;
+      const canExpand = cat.items.length > 0;
+      const isExpanded = canExpand && expandedKeys.has(`cat:${cat.key}`);
+      const subHtml = isExpanded ? renderSubItemsHtml(cat.items.slice(0, 12)) : '';
+      return [
+        `<div class="ag-ov-ctx-cat-wrap">`,
+        `<button type="button" class="ag-ov-ctx-row${canExpand ? ' is-expandable' : ''}"${
+          canExpand
+            ? ` data-ag-ctx-action="toggle-key" data-ag-ctx-key="cat:${escapeHtml(cat.key)}" aria-expanded="${isExpanded}"`
+            : ' disabled'
+        }>`,
+        `<span class="ag-ov-ctx-dot" style="background-color:${color}"></span>`,
+        `<span class="ag-ov-ctx-lbl">${escapeHtml(label)}</span>`,
+        `<span class="ag-ov-ctx-tok">${formatContextTokens(cat.tokens)}</span>`,
+        `<span class="ag-ov-ctx-pct">${formatPctLabel(cat.pct)}</span>`,
+        `</button>`,
+        subHtml,
+        `</div>`
+      ].join('');
+    })
+    .join('');
+
+  const freePct =
+    data.limitTokens > 0 ? Math.round((data.freeTokens / data.limitTokens) * 1000) / 10 : 0;
+  const freeRowHtml = [
+    `<div class="ag-ov-ctx-row ag-ov-ctx-free">`,
+    `<span class="ag-ov-ctx-dot ag-ov-ctx-dot-free"></span>`,
+    `<span class="ag-ov-ctx-lbl">${escapeHtml(t.freeSpace)}</span>`,
+    `<span class="ag-ov-ctx-tok">${formatContextTokens(data.freeTokens)}</span>`,
+    `<span class="ag-ov-ctx-pct">${formatPctLabel(freePct)}</span>`,
+    `</div>`
+  ].join('');
+
+  const cacheHtml = cache ? buildCacheHtml(cache, t) : '';
+
+  const drawers = buildDrawers(data, t);
+  const drawersHtml =
+    drawers.length > 0
+      ? `<div class="ag-ov-ctx-drawers">${drawers
+          .map((d) => {
+            const isOpen = expandedKeys.has(d.key);
+            return [
+              `<div class="ag-ov-ctx-drawer">`,
+              `<button type="button" class="ag-ov-ctx-drawer-btn" data-ag-ctx-action="toggle-key" data-ag-ctx-key="${escapeHtml(d.key)}" aria-expanded="${isOpen}">`,
+              `<svg class="ag-ov-ctx-drawer-arrow${isOpen ? ' is-open' : ''}" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+              `<span class="ag-ov-ctx-drawer-lbl">${escapeHtml(d.label)}</span>`,
+              `<span class="ag-ov-ctx-drawer-cnt">${d.count}</span>`,
+              `</button>`,
+              isOpen ? renderSubItemsHtml(d.items) : '',
+              `</div>`
+            ].join('');
+          })
+          .join('')}</div>`
+      : '';
+
+  return [
+    headerHtml,
+    `<div class="ag-ov-ctx-body">`,
+    `<div class="ag-ov-ctx-summary"><span class="ag-ov-ctx-used">${escapeHtml(summaryLeft)}</span><span class="ag-ov-ctx-ratio">${escapeHtml(summaryRight)}</span></div>`,
+    `<div class="ag-ov-ctx-bar" role="img" aria-label="${escapeHtml(summaryLeft)}">${barSegmentsHtml}</div>`,
+    `<div class="ag-ov-ctx-rows">${catRowsHtml}</div>`,
+    `<div class="ag-ov-ctx-divider"></div>`,
+    freeRowHtml,
+    cacheHtml,
+    drawersHtml,
+    `</div>`
+  ].join('');
+}
+
+export function renderOverviewContextSection(payload?: LiveMetricsPayload | null): void {
+  if (typeof document === 'undefined') return;
+  const state = getOrCreateState();
+  if (!state.enabled) {
+    document.getElementById(OVERVIEW_CONTEXT_SECTION_ID)?.remove();
+    return;
+  }
+
+  const container = findOverviewScrollContainer();
+  if (!container) return;
+
+  const activeMetrics = payload !== undefined ? payload : (agGlobal.__ag_last_metrics ?? null);
+  const currentCid = extractCurrentCascadeId();
+  const validMetrics =
+    activeMetrics &&
+    activeMetrics.hasData &&
+    (!currentCid || activeMetrics.cascadeId === currentCid)
+      ? activeMetrics
+      : null;
+
+  const breakdown = validMetrics?.contextBreakdown ?? null;
+  const cacheInput: CacheCardInput | null =
+    validMetrics?.cacheHealth &&
+    typeof validMetrics.lastCacheHitPct === 'number' &&
+    typeof validMetrics.sessionCacheHitPct === 'number'
+      ? {
+          health: validMetrics.cacheHealth,
+          lastHitPct: validMetrics.lastCacheHitPct,
+          sessionHitPct: validMetrics.sessionCacheHitPct
+        }
+      : null;
+  const expandedSig = Array.from(state.expandedKeys).sort().join(',');
+  const sig = `${validMetrics?.cascadeId ?? ''}|${validMetrics?.sig ?? ''}|${state.language}|${state.collapsed ? '1' : '0'}|${expandedSig}`;
+
+  let section = document.getElementById(OVERVIEW_CONTEXT_SECTION_ID);
+  if (!section) {
+    section = document.createElement('div');
+    section.id = OVERVIEW_CONTEXT_SECTION_ID;
+    section.className = 'p-1';
+    section.setAttribute('data-ag-no-i18n', 'true');
+  }
+  mountBelowOverviewRows(container, section);
+
+  if (section.dataset.agSig === sig) return;
+
+  section.dataset.agSig = sig;
+  section.innerHTML = buildOverviewContextHtml(
+    breakdown,
+    state.language,
+    state.collapsed,
+    state.expandedKeys,
+    cacheInput
+  );
+}
+
+function bindSectionInteractions(): void {
+  if (typeof document === 'undefined') return;
+  if (agGlobal.__ag_overview_context_cleanup) return;
+
+  const onClick = (e: Event) => {
+    const target = e.target as Element | null;
+    const btn = target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID} [data-ag-ctx-action]`) as HTMLElement | null;
+    if (!btn) return;
+    e.stopPropagation();
+
+    const state = getOrCreateState();
+    const action = btn.getAttribute('data-ag-ctx-action');
+    if (action === 'toggle-collapse') {
+      state.collapsed = !state.collapsed;
+      renderOverviewContextSection();
+    } else if (action === 'toggle-key') {
+      const key = btn.getAttribute('data-ag-ctx-key');
+      if (!key) return;
+      if (state.expandedKeys.has(key)) {
+        state.expandedKeys.delete(key);
+      } else {
+        state.expandedKeys.add(key);
+      }
+      renderOverviewContextSection();
+    }
+  };
+
+  const onMove = (e: Event) => {
+    const chart = (e.target as Element | null)?.closest?.(
+      `#${OVERVIEW_CONTEXT_SECTION_ID} .ag-ov-ctx-cache-chart`
+    ) as HTMLElement | null;
+    if (!chart) return;
+    const readout = chart.parentElement?.querySelector<HTMLElement>('.ag-ov-ctx-cache-readout');
+    const cursor = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-cursor');
+    const hits = (chart.getAttribute('data-ag-cache-hits') || '').split(',').map(Number);
+    const tiers = (chart.getAttribute('data-ag-cache-tiers') || '').split(',');
+    if (!readout || hits.length === 0) return;
+    const rect = chart.getBoundingClientRect();
+    const ratio = rect.width > 0 ? Math.min(1, Math.max(0, ((e as MouseEvent).clientX - rect.left) / rect.width)) : 0;
+    const idx = Math.min(hits.length - 1, Math.floor(ratio * hits.length));
+    const turns = Number(chart.getAttribute('data-ag-cache-turns')) || hits.length;
+    const turnNo = Math.min(turns, Math.round(((idx + 0.5) / hits.length) * turns));
+    const t = getLocaleStrings(getOrCreateState().language);
+    readout.innerHTML = `<span class="${hitToneClass(hits[idx])}">${escapeHtml(t.cacheTurn(Math.max(1, turnNo)))} · ${hits[idx].toFixed(1)}%${tiers[idx] === 'break' ? ' ⚠' : ''}</span>`;
+    if (cursor) {
+      cursor.style.left = `${ratio * 100}%`;
+      cursor.style.opacity = '1';
+    }
+  };
+
+  const onLeave = (e: Event) => {
+    const chart = (e.target as Element | null)?.closest?.(
+      `#${OVERVIEW_CONTEXT_SECTION_ID} .ag-ov-ctx-cache-chart`
+    ) as HTMLElement | null;
+    if (!chart) return;
+    const related = (e as MouseEvent).relatedTarget as Node | null;
+    if (related && chart.contains(related)) return;
+    const readout = chart.parentElement?.querySelector<HTMLElement>('.ag-ov-ctx-cache-readout');
+    const cursor = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-cursor');
+    if (readout) readout.textContent = readout.getAttribute('data-ag-default') || '';
+    if (cursor) cursor.style.opacity = '0';
+  };
+
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('mouseout', onLeave, true);
+  agGlobal.__ag_overview_context_cleanup = () => {
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('mouseout', onLeave, true);
+  };
+}
+
+let rafId: number | null = null;
+
+export function initOverviewContext(
+  enabled: boolean,
+  language: AuraConfig['language'] = 'default'
+): void {
+  uninstallOverviewContext();
+  const state = getOrCreateState();
+  state.enabled = enabled;
+  state.language = language;
+  if (!enabled || typeof document === 'undefined') return;
+
+  bindSectionInteractions();
+  renderOverviewContextSection();
+
+  const scheduleRender = () => {
+    if (rafId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        renderOverviewContextSection();
+      });
+    } else {
+      rafId = setTimeout(() => {
+        rafId = null;
+        renderOverviewContextSection();
+      }, 30) as unknown as number;
+    }
+  };
+
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    const observer = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        const target = m.target as Element | null;
+        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}`)) continue;
+        scheduleRender();
+        return;
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    agGlobal.__ag_overview_context_observer = observer;
+  }
+}
+
+export function uninstallOverviewContext(): void {
+  if (rafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    } else {
+      clearTimeout(rafId);
+    }
+    rafId = null;
+  }
+  if (agGlobal.__ag_overview_context_observer) {
+    try {
+      agGlobal.__ag_overview_context_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_overview_context_observer = null;
+  }
+  if (agGlobal.__ag_overview_context_cleanup) {
+    try {
+      agGlobal.__ag_overview_context_cleanup();
+    } catch {}
+    agGlobal.__ag_overview_context_cleanup = null;
+  }
+  if (agGlobal.__ag_overview_ctx_state) {
+    agGlobal.__ag_overview_ctx_state.enabled = false;
+  }
+  if (typeof document !== 'undefined') {
+    document.getElementById(OVERVIEW_CONTEXT_SECTION_ID)?.remove();
+  }
+}
