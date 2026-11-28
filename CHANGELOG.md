@@ -2,6 +2,19 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.4.0] - 2026-11-28
+
+### Added
+- **Overview Context Breakdown & Cache Hit Card**: Embedded a collapsible Context card in the Overview panel (`src/injection/overview-context.ts`) parsing `gen_metadata` context budgets (`chat.f9.f10.f3`) and prompt inventory (`chat.f1`) in `src/server/sqlite-proto.ts`, with shared cache-health series (`src/shared/cache-health.ts`), segmented category drawer, and cache hit sparkline.
+- **Isolated App & CLI Accounts with Dual-Track Attribution**: Separated App (`Keychain antigravity` + `app_storage.json`) and CLI (`cli.log` + `antigravity-acp`) account tracking in `AccountTracker` and `GlobalAnalyticsEngine`, scoped `QuotaTracker` calibration to the active Language Server account, and surfaced App/CLI badges and CLI-to-App sync in the UI.
+
+### Changed
+- **OAuth Credential Boundary Refactor**: Removed embedded OAuth client credentials and direct `oauth2.googleapis.com` / `userinfo` calls from `AccountVault`, relying on host React Fiber `syncProfile()` for display name and avatar updates.
+
+### Fixed
+- **Quota Budget Attribution & History Persistence**: Removed EMA smoothing and static overview-refresh overrides in `QuotaTracker`, unified token/cost sanity bounds with atomic read-merge-write persistence (365-day daily history), added step-level account/model samples in the `v19` analytics cache for exact 5h/7d window filtering, and preserved per-account historical heatmap snapshots across switches.
+- **Cold-Start Lab Flag Persistence**: Resolved cold-start lab flag loss in `src/injection/experiments.ts` via controlled reload and storage guards.
+
 ## [0.3.5] - 2026-11-21
 
 ### Fixed
