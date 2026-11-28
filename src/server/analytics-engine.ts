@@ -151,11 +151,14 @@ export class GlobalAnalyticsEngine {
     return path.join(dir, 'conversations', `${convId}.db`);
   }
 
-  private resolveConversationSourceAndPath(convId: string): {
+  private resolveConversationSourceAndPath(
+    convId: string,
+    sourceMap?: Map<string, AccountClientSource>
+  ): {
     source: AccountClientSource;
     dbPath: string;
   } {
-    const mappedSource = this.summariesCache?.sourceByConvId.get(convId);
+    const mappedSource = (sourceMap ?? this.summariesCache?.sourceByConvId)?.get(convId);
     if (mappedSource) {
       const mappedPath = this.getConvDbPath(convId, mappedSource);
       if (fs.existsSync(mappedPath)) {
@@ -497,9 +500,19 @@ export class GlobalAnalyticsEngine {
             nestingDepth: Number(r.nesting_depth || 0)
           };
           const existing = summaryById.get(conversationId);
-          if (!existing || summary.stepCount > existing.stepCount) {
+          if (!existing) {
             summaryById.set(conversationId, summary);
             sourceByConvId.set(conversationId, source);
+          } else {
+            const existingSource = sourceByConvId.get(conversationId) || 'app';
+            const existingHasDb = fs.existsSync(this.getConvDbPath(conversationId, existingSource));
+            const newHasDb = fs.existsSync(this.getConvDbPath(conversationId, source));
+            if (summary.stepCount > existing.stepCount) {
+              summaryById.set(conversationId, summary);
+            }
+            if ((!existingHasDb && newHasDb) || (existingHasDb === newHasDb && summary.stepCount > existing.stepCount)) {
+              sourceByConvId.set(conversationId, source);
+            }
           }
         }
       } catch {
@@ -596,8 +609,7 @@ export class GlobalAnalyticsEngine {
 
     for (const s of summaries) {
       const convId = s.conversationId;
-      const source = sourceByConvId.get(convId) || 'app';
-      const dbPath = this.getConvDbPath(convId, source);
+      const { source, dbPath } = this.resolveConversationSourceAndPath(convId, sourceByConvId);
       const sig = getDbSignature(dbPath);
       if (!sig) continue;
       this.recordObservedSessionSignature(convId, sig);
@@ -701,8 +713,8 @@ export class GlobalAnalyticsEngine {
     const descendantIds = sessionTree.collectDescendantIds(convId);
     const subSigParts: string[] = [];
     for (const subId of descendantIds) {
-      const subSource = sourceByConvId.get(subId) || convSource;
-      const subSig = getDbSignature(this.getConvDbPath(subId, subSource));
+      const { dbPath: subDbPath } = this.resolveConversationSourceAndPath(subId, sourceByConvId);
+      const subSig = getDbSignature(subDbPath);
       subSigParts.push(`${subId}:${subSig ?? 'missing'}`);
     }
     const compositeSig = `${convSource}|${mainSig}|${subSigParts.join(',')}`;
@@ -943,8 +955,10 @@ export class GlobalAnalyticsEngine {
         processedSubConvIds.add(subId);
 
         const subMeta = sessionTree.summaryById.get(subId);
-        const subSource = sourceByConvId.get(subId) || convSource;
-        const subDbPath = this.getConvDbPath(subId, subSource);
+        const { source: subSource, dbPath: subDbPath } = this.resolveConversationSourceAndPath(
+          subId,
+          sourceByConvId
+        );
         const subSig = getDbSignature(subDbPath);
         if (!subSig) continue;
         this.recordObservedSessionSignature(subId, subSig);
