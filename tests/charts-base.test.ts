@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test';
-import { computeNiceYScale, computePercentile } from '../src/panel/analytics/charts-base';
 import {
+  computeNiceYScale,
+  computePercentile,
   createTimeFilterContext,
   generateContinuousDateList,
   getRangeBounds,
   isTimeFilterContext,
   resolveTimeFilterContext
-} from '../src/panel/analytics/time-range';
+} from '../src/shared/analytics';
 import { escapeHtml } from '../src/shared/format';
 
 describe('Chart helpers, escaping & time range bounds', () => {

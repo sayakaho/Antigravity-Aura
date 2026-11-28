@@ -1,4 +1,4 @@
-import { formatLocalDateKey } from '../../shared/format';
+import { formatLocalDateKey } from '../format';
 
 export type TimeRangeOption =
   | 'session'
@@ -28,8 +28,7 @@ export interface TimeFilterContext {
 const MAX_CONTINUOUS_DAYS = 731;
 
 function shiftDays(base: Date, deltaDays: number): Date {
-  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
-  return d;
+  return new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
 }
 
 export function getRangeBounds(

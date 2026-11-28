@@ -2,8 +2,8 @@
  * Aura Dashboard · Main Client Entrypoint
  */
 
+import { AnalyticsAutoRefreshController } from '../shared/analytics/auto-refresh';
 import type { SidecarStatusResponse } from '../types';
-import { AnalyticsAutoRefreshController } from './analytics/auto-refresh';
 import { getActiveSessionId, initTimeRangeControls, refreshAnalytics } from './analytics/index';
 import { applyPanelTranslations, t } from './i18n';
 import {

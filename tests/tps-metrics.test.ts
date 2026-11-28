@@ -11,7 +11,7 @@ import {
   renderModelDistribution,
   renderToolDistribution
 } from '../src/panel/analytics/metrics';
-import { createTimeFilterContext } from '../src/panel/analytics/time-range';
+import { createTimeFilterContext } from '../src/shared/analytics/time-range';
 import {
   alignLocalBucketStartSec,
   buildSessionSpeedTimeline,

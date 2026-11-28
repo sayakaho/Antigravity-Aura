@@ -14,8 +14,8 @@ import type {
   RequestSortBy,
   RequestSortDir
 } from '../../types';
-import '../components/charts';
-import '../components/paginator';
+import '../ui/charts';
+import '../ui/paginator';
 import '../components/request-inspector';
 import type { AuraWebDataClient } from '../data-client';
 

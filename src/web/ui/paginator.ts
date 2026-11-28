@@ -1,5 +1,6 @@
 import { css, html, LitElement } from 'lit';
 import '@m3e/web/icon-button';
+import './tooltip';
 
 export class AuraPaginatorElement extends LitElement {
   static properties = {
@@ -105,33 +106,52 @@ export class AuraPaginatorElement extends LitElement {
       <span class="tabular-nums">${start} – ${end} of ${this.length.toLocaleString('en-US')}</span>
       <div class="nav-wrap">
         <m3e-icon-button
+          id="pag-first"
           aria-label="First page"
           ?disabled=${isFirst}
           @click=${() => this.emitPage(0, this.pageSize)}
         >
           <span style="font-size:14px;font-weight:700;">|&lt;</span>
         </m3e-icon-button>
+        <aura-tooltip for="pag-first" position="above" ?disabled=${isFirst}>
+          First page
+        </aura-tooltip>
+
         <m3e-icon-button
+          id="pag-prev"
           aria-label="Previous page"
           ?disabled=${isFirst}
           @click=${() => this.emitPage(Math.max(0, this.pageIndex - 1), this.pageSize)}
         >
           <span style="font-size:14px;font-weight:700;">&lt;</span>
         </m3e-icon-button>
+        <aura-tooltip for="pag-prev" position="above" ?disabled=${isFirst}>
+          Previous page
+        </aura-tooltip>
+
         <m3e-icon-button
+          id="pag-next"
           aria-label="Next page"
           ?disabled=${isLast}
           @click=${() => this.emitPage(Math.min(totalPages - 1, this.pageIndex + 1), this.pageSize)}
         >
           <span style="font-size:14px;font-weight:700;">&gt;</span>
         </m3e-icon-button>
+        <aura-tooltip for="pag-next" position="above" ?disabled=${isLast}>
+          Next page
+        </aura-tooltip>
+
         <m3e-icon-button
+          id="pag-last"
           aria-label="Last page"
           ?disabled=${isLast}
           @click=${() => this.emitPage(totalPages - 1, this.pageSize)}
         >
           <span style="font-size:14px;font-weight:700;">&gt;|</span>
         </m3e-icon-button>
+        <aura-tooltip for="pag-last" position="above" ?disabled=${isLast}>
+          Last page
+        </aura-tooltip>
       </div>
     `;
   }

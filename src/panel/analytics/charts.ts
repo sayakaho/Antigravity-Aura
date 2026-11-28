@@ -36,7 +36,7 @@ import {
   resolveTimeFilterContext,
   type TimeFilterContext,
   type TimeRangeOption
-} from './time-range';
+} from '../../shared/analytics/time-range';
 
 type ActivityViewMode = 'overview' | 'timeline';
 

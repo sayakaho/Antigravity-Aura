@@ -6,8 +6,9 @@ import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import type { ContextCategoryKey, RequestDetailResponse } from '../../types';
-import type { DonutSliceItem } from './charts';
-import './charts';
+import type { DonutSliceItem } from '../ui/charts';
+import '../ui/charts';
+import '../ui/tooltip';
 
 const CTX_COLORS: Record<ContextCategoryKey, string> = {
   system_prompt: '#6366f1',
@@ -314,12 +315,14 @@ export class AuraRequestInspectorElement extends LitElement {
             Session
           </m3e-button>
           <m3e-icon-button
+            id="btn-close-inspector"
             aria-label="Close inspector"
             @click=${() =>
               this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }))}
           >
             <aura-icon name="close" size="18"></aura-icon>
           </m3e-icon-button>
+          <aura-tooltip for="btn-close-inspector" position="below">Close inspector</aura-tooltip>
         </div>
       </div>
 

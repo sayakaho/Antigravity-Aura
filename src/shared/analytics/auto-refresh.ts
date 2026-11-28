@@ -19,6 +19,9 @@ export interface AnalyticsAutoRefreshOptions {
   onRefresh: (req: AnalyticsRefreshRequest) => void | Promise<void>;
 }
 
+/**
+ * Pure state machine coordinating revision polling, tab visibility, and user-interaction grace delays.
+ */
 export class AnalyticsAutoRefreshController {
   private isTabActive: boolean;
   private isHidden: boolean;
@@ -137,7 +140,12 @@ export class AnalyticsAutoRefreshController {
     this.clearGraceTimer();
     this.graceTimer = setTimeout(() => {
       this.graceTimer = null;
-      if (!this.isInteracting && this.isTabActive && !this.isHidden && (this.deferredRefresh || this.dirty)) {
+      if (
+        !this.isInteracting &&
+        this.isTabActive &&
+        !this.isHidden &&
+        (this.deferredRefresh || this.dirty)
+      ) {
         this.flushPendingAutoRefresh();
       }
     }, this.interactionGraceMs);

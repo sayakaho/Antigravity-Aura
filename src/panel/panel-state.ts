@@ -1,4 +1,4 @@
-import type { TimeRangeOption } from './analytics/time-range';
+import type { TimeRangeOption } from '../shared/analytics/time-range';
 
 export type PanelTab = 'analytics' | 'settings';
 export type ProjectScopeMode = 'follow' | 'all-time';

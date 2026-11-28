@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   AnalyticsAutoRefreshController,
   type AnalyticsRefreshRequest
-} from '../src/panel/analytics/auto-refresh';
+} from '../src/shared/analytics/auto-refresh';
 import { renderActivityChart } from '../src/panel/analytics/charts';
 import { clearRenderedHtmlCache, setRenderedHtmlIfChanged } from '../src/panel/analytics/charts-base';
 import type { ChartColumnData } from '../src/panel/analytics/charts-base';

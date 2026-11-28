@@ -6,6 +6,7 @@ import '@m3e/web/switch';
 import { M3eSnackbar } from '@m3e/web/snackbar';
 import type { AuraConfig, DeepPartial, OfflineSnapshotManifest, PanelConfigDTO, SidecarStatusResponse } from '../../types';
 import type { AccountVaultSnapshot, AuraWebDataClient, RuntimeMode } from '../data-client';
+import '../ui/tooltip';
 
 const SEED_PRESETS = [
   { hex: '#D97757', label: 'Claude Terracotta' },
@@ -39,6 +40,10 @@ export class AuraPreferencesViewElement extends LitElement {
     *::before,
     *::after {
       box-sizing: border-box;
+    }
+    .swatch:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary, #9b4528);
+      outline-offset: 2px;
     }
     .grid {
       display: grid;
@@ -313,13 +318,15 @@ export class AuraPreferencesViewElement extends LitElement {
               <div class="row-desc">Generates full MD3E tonal surface palette</div>
             </div>
             <div class="swatch-row">
-              ${SEED_PRESETS.map(
-                (p) => html`
+              ${SEED_PRESETS.map((p) => {
+                const swatchId = `pref-seed-${p.label.toLowerCase().replace(/\s+/g, '-')}`;
+                return html`
                   <button
                     type="button"
+                    id="${swatchId}"
                     class="swatch ${this.seedColor.toUpperCase() === p.hex.toUpperCase() ? 'active' : ''}"
                     style="background:${p.hex}"
-                    title="${p.label}"
+                    aria-label="Theme color ${p.label}"
                     @click=${() =>
                       this.dispatchEvent(
                         new CustomEvent('theme-change', {
@@ -329,8 +336,9 @@ export class AuraPreferencesViewElement extends LitElement {
                         })
                       )}
                   ></button>
-                `
-              )}
+                  <aura-tooltip for="${swatchId}" position="above">${p.label}</aura-tooltip>
+                `;
+              })}
             </div>
           </div>
         </div>
@@ -353,12 +361,15 @@ export class AuraPreferencesViewElement extends LitElement {
                     <div class="path-line">
                       <span class="mono">${this.offlinePath}</span>
                       <m3e-icon-button
+                        id="btn-copy-offline-path"
                         aria-label="Copy offline snapshot path"
-                        title="Copy path"
                         @click=${() => this.copyText(this.offlinePath)}
                       >
                         <aura-icon name="copy" size="16"></aura-icon>
                       </m3e-icon-button>
+                      <aura-tooltip for="btn-copy-offline-path" position="above">
+                        Copy path
+                      </aura-tooltip>
                     </div>
                   `
                 : null}

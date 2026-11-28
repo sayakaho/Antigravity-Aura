@@ -5,13 +5,13 @@ import '@m3e/web/loading-indicator';
 import '@m3e/web/nav-bar';
 import '@m3e/web/snackbar';
 import '@m3e/web/theme';
-import '@m3e/web/tooltip';
+import './ui/tooltip';
 import { M3eSnackbar } from '@m3e/web/snackbar';
 import { buildSessionOverviewSeries } from '../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../shared/format';
 import type { GlobalAnalyticsOverview, RequestsQueryParams, SessionAnalyticsData } from '../types';
 import { AuraWebDataClient, type RuntimeMode } from './data-client';
-import './icons';
+import './ui/icons';
 import './views/overview-view';
 import './views/preferences-view';
 import './views/requests-view';
@@ -55,6 +55,10 @@ export class AuraWebAppElement extends LitElement {
     *::before,
     *::after {
       box-sizing: border-box;
+    }
+    :focus-visible {
+      outline: 2px solid var(--md-sys-color-primary, #9b4528);
+      outline-offset: 2px;
     }
     .shell {
       display: flex;
@@ -112,6 +116,12 @@ export class AuraWebAppElement extends LitElement {
       gap: 10px;
       min-width: 0;
       cursor: pointer;
+      border: none;
+      background: transparent;
+      padding: 0;
+      font: inherit;
+      color: inherit;
+      text-align: left;
       border-radius: 12px;
       transition: transform 160ms var(--aura-spring, ease);
     }
@@ -755,9 +765,11 @@ export class AuraWebAppElement extends LitElement {
           <aside class="sidebar-shell ${this.railExpanded ? 'expanded' : 'compact'}">
             <div class="sidebar-top">
               <div class="rail-brand">
-                <div
+                <button
+                  type="button"
+                  id="btn-brand-home"
                   class="brand-lockup"
-                  title="Aura Telemetry Console"
+                  aria-label="Aura Telemetry Console · Go to Overview"
                   @click=${() => this.switchTab('overview')}
                 >
                   <div class="brand-emblem">
@@ -771,7 +783,10 @@ export class AuraWebAppElement extends LitElement {
                         </div>
                       `
                     : null}
-                </div>
+                </button>
+                <aura-tooltip for="btn-brand-home" position="right" ?disabled=${this.railExpanded}>
+                  Aura Telemetry Console
+                </aura-tooltip>
 
                 <m3e-icon-button
                   id="btn-rail-toggle"
@@ -780,9 +795,12 @@ export class AuraWebAppElement extends LitElement {
                 >
                   <aura-icon name="${this.railExpanded ? 'menu_open' : 'menu'}" size="20"></aura-icon>
                 </m3e-icon-button>
-                ${!this.railExpanded
-                  ? html`<m3e-tooltip for="btn-rail-toggle" position="right">Expand Sidebar</m3e-tooltip>`
-                  : null}
+                <aura-tooltip
+                  for="btn-rail-toggle"
+                  position="${this.railExpanded ? 'below' : 'right'}"
+                >
+                  ${this.railExpanded ? 'Collapse Sidebar' : 'Expand Sidebar'}
+                </aura-tooltip>
               </div>
 
               <nav class="rail-nav" aria-label="Main navigation">
@@ -795,7 +813,6 @@ export class AuraWebAppElement extends LitElement {
                       id="rail-item-${item.id}"
                       class="nav-btn ${isAct ? 'active' : ''}"
                       aria-current="${isAct ? 'page' : 'false'}"
-                      title="${!this.railExpanded ? item.desc : ''}"
                       @click=${() => this.switchTab(item.id)}
                     >
                       <span class="icon-pill">
@@ -804,6 +821,13 @@ export class AuraWebAppElement extends LitElement {
                       <span class="nav-lbl">${item.label}</span>
                       ${badge ? html`<span class="nav-count tabular-nums">${badge}</span>` : null}
                     </button>
+                    <aura-tooltip
+                      for="rail-item-${item.id}"
+                      position="right"
+                      ?disabled=${this.railExpanded}
+                    >
+                      ${item.desc}
+                    </aura-tooltip>
                   `;
                 })}
               </nav>
@@ -857,22 +881,24 @@ export class AuraWebAppElement extends LitElement {
 
                     <div class="seed-strip">
                       <div class="seed-dots" role="group" aria-label="Quick accent colors">
-                        ${QUICK_SEEDS.map(
-                          (s) => html`
+                        ${QUICK_SEEDS.map((s) => {
+                          const seedId = `rail-seed-${s.label.toLowerCase()}`;
+                          return html`
                             <button
                               type="button"
+                              id="${seedId}"
                               class="seed-btn ${this.seedColor.toUpperCase() === s.hex.toUpperCase() ? 'active' : ''}"
                               style="background:${s.hex}"
-                              title="${s.label}"
                               aria-label="Theme color ${s.label}"
                               @click=${() => this.handleThemeChange({ seedColor: s.hex })}
                             ></button>
-                          `
-                        )}
+                            <aura-tooltip for="${seedId}" position="above">${s.label}</aura-tooltip>
+                          `;
+                        })}
                       </div>
                       <m3e-icon-button
+                        id="rail-scheme-btn"
                         aria-label="Toggle color scheme"
-                        title="Theme: ${this.scheme}"
                         @click=${() => this.cycleScheme()}
                       >
                         <aura-icon
@@ -880,6 +906,9 @@ export class AuraWebAppElement extends LitElement {
                           size="18"
                         ></aura-icon>
                       </m3e-icon-button>
+                      <aura-tooltip for="rail-scheme-btn" position="above">
+                        Theme: ${this.scheme.toUpperCase()}
+                      </aura-tooltip>
                     </div>
 
                     <div class="rail-status-pill">
@@ -900,9 +929,9 @@ export class AuraWebAppElement extends LitElement {
                             <aura-icon name="warning" size="14"></aura-icon>
                             <span>${recentBreaks}</span>
                           </button>
-                          <m3e-tooltip for="compact-breaks-btn" position="right">
+                          <aura-tooltip for="compact-breaks-btn" position="right">
                             ${recentBreaks} Cache Breaks · Jump to Requests
-                          </m3e-tooltip>
+                          </aura-tooltip>
                         `
                       : null}
 
@@ -913,18 +942,20 @@ export class AuraWebAppElement extends LitElement {
                     >
                       <aura-icon name="palette" size="18" style="color:${this.seedColor}"></aura-icon>
                     </m3e-icon-button>
-                    <m3e-tooltip for="compact-palette-btn" position="right">
+                    <aura-tooltip for="compact-palette-btn" position="right">
                       Cycle Accent Color
-                    </m3e-tooltip>
+                    </aura-tooltip>
 
                     <div
                       id="compact-mode-pill"
                       class="rail-status-pill"
+                      role="status"
+                      tabindex="0"
                       aria-label="${modeLabel}"
                     >
                       <span class="dot-indicator ${this.mode}"></span>
                     </div>
-                    <m3e-tooltip for="compact-mode-pill" position="right">${modeLabel}</m3e-tooltip>
+                    <aura-tooltip for="compact-mode-pill" position="right">${modeLabel}</aura-tooltip>
                   `}
             </div>
           </aside>
@@ -953,9 +984,9 @@ export class AuraWebAppElement extends LitElement {
                     size="20"
                   ></aura-icon>
                 </m3e-icon-button>
-                <m3e-tooltip for="btn-scheme-cycle" position="below">
+                <aura-tooltip for="btn-scheme-cycle" position="below">
                   Theme: ${this.scheme.toUpperCase()}
-                </m3e-tooltip>
+                </aura-tooltip>
 
                 <m3e-button
                   variant="tonal"
