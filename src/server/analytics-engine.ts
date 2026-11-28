@@ -17,7 +17,12 @@ import type {
   AccountTokenStat,
   ConversationSummary,
   GlobalAnalyticsOverview,
+  OfflineSnapshotManifest,
+  RequestDetailResponse,
+  RequestsQueryParams,
+  RequestsQueryResponse,
   SessionAnalyticsData,
+  SessionsQueryResponse,
   SubagentBreakdownSummary,
   SubagentStatItem,
   TimedSpeedSample
@@ -46,6 +51,7 @@ import {
   accumulateDailyProjectStat,
   accumulateDailySubagentStat
 } from './analytics/aggregator';
+import { RequestIndexStore } from './analytics/request-index';
 
 export type { CacheEntry, TokenBreakdown, ModelBucket };
 
@@ -73,6 +79,7 @@ export class GlobalAnalyticsEngine {
   private readonly cachePath: string;
   private readonly accountTracker: AccountTracker;
   private readonly quotaTracker: QuotaTracker;
+  private readonly requestIndex: RequestIndexStore;
   private cache: AnalyticsCache;
   private readonly timedSamplesCache = new Map<
     string,
@@ -132,6 +139,7 @@ export class GlobalAnalyticsEngine {
       new QuotaTracker({
         storageDir: baseDir
       });
+    this.requestIndex = new RequestIndexStore(baseDir);
     this.pruneObsoleteCaches();
     this.cache = this.loadCache();
   }
@@ -298,6 +306,7 @@ export class GlobalAnalyticsEngine {
     if (mutated) {
       this.revision += 1;
       this.overviewCache = null;
+      this.requestIndex.invalidateSyncKey();
     }
   }
 
@@ -312,6 +321,7 @@ export class GlobalAnalyticsEngine {
     this.timedSamplesCache.delete(convId);
     this.revision += 1;
     this.overviewCache = null;
+    this.requestIndex.invalidateSyncKey();
     return true;
   }
 
@@ -353,6 +363,7 @@ export class GlobalAnalyticsEngine {
       }
     }
     this.pendingConvIds.clear();
+    this.requestIndex.close();
     this.flushCache();
   }
 
@@ -1214,5 +1225,76 @@ export class GlobalAnalyticsEngine {
         db.close();
       } catch {}
     }
+  }
+
+  public syncRequestIndex(force = false): boolean {
+    const { summaries, tree, sig, sourceByConvId } = this.getSummariesWithTree();
+    const syncKey = `${this.revision}|${sig ?? 'missing'}`;
+    return this.requestIndex.sync(
+      {
+        summaries,
+        sessionTree: tree,
+        resolveConversationSourceAndPath: (convId) =>
+          this.resolveConversationSourceAndPath(convId, sourceByConvId),
+        accountTracker: this.accountTracker,
+        homeDir: os.homedir(),
+        syncKey
+      },
+      force
+    );
+  }
+
+  public queryRequests(params: RequestsQueryParams = {}, force = false): RequestsQueryResponse {
+    this.syncRequestIndex(force);
+    return this.requestIndex.queryRequests(params);
+  }
+
+  public getRequestDetail(
+    conversationId: string,
+    genSeq: number,
+    force = false
+  ): RequestDetailResponse | null {
+    if (!conversationId || !/^[0-9a-f-]{36}$/i.test(conversationId)) return null;
+    if (!Number.isInteger(genSeq) || genSeq < 0) return null;
+    this.syncRequestIndex(force);
+    return this.requestIndex.getRequestDetail(conversationId, genSeq, (convId) =>
+      this.resolveConversationSourceAndPath(convId)
+    );
+  }
+
+  public querySessions(
+    params: {
+      search?: string;
+      projectKey?: string;
+      source?: AccountClientSource;
+      includeSubagents?: boolean;
+      page?: number;
+      pageSize?: number;
+    } = {},
+    force = false
+  ): SessionsQueryResponse {
+    const { summaries } = this.getSummariesWithTree();
+    this.syncRequestIndex(force);
+    return this.requestIndex.querySessions(params, summaries);
+  }
+
+  public exportOfflineSnapshots(
+    outputDir: string,
+    accountsData: unknown,
+    pricingData: unknown,
+    opts?: { maxRequests?: number; chunkSize?: number }
+  ): OfflineSnapshotManifest | null {
+    const { summaries } = this.getSummariesWithTree();
+    this.syncRequestIndex(false);
+    const overview = this.getGlobalOverview(false);
+    const sessions = this.requestIndex.querySessions({ page: 1, pageSize: 100 }, summaries).items;
+    return this.requestIndex.exportOfflineSnapshots(
+      outputDir,
+      overview,
+      accountsData,
+      pricingData,
+      sessions,
+      opts
+    );
   }
 }

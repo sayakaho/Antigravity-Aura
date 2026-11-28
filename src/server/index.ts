@@ -33,6 +33,7 @@ import {
   SHARED_ACCOUNT_STORAGE_DIR,
   USER_DIR
 } from './paths';
+import { materializeWebOfflineBundle, registerWebAndRequestRoutes } from './web-routes';
 
 const isRealSidecarRuntime = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
 
@@ -527,9 +528,39 @@ app.api('/api/open-directory', async (data: unknown) => {
   }
 });
 
+registerWebAndRequestRoutes(app, {
+  analyticsEngine,
+  accountTracker,
+  userDir: USER_DIR,
+  ResponseCtor: Response,
+  getPort: () => Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 51980)
+});
+
 let syncTimer: ReturnType<typeof setTimeout> | null = null;
+let offlineExportTimer: ReturnType<typeof setTimeout> | null = null;
 let stopped = false;
 let lastAccountReconcileMs = 0;
+let lastExportedRevision = -1;
+
+function scheduleOfflineExport(delayMs = 5000): void {
+  if (stopped || offlineExportTimer) return;
+  offlineExportTimer = setTimeout(() => {
+    offlineExportTimer = null;
+    if (stopped) return;
+    const rev = analyticsEngine.getRevision();
+    if (rev === lastExportedRevision) return;
+    try {
+      materializeWebOfflineBundle({
+        userDir: USER_DIR,
+        analyticsEngine,
+        accountTracker
+      });
+      lastExportedRevision = rev;
+    } catch (err) {
+      console.warn('[Sidecar Web] Offline snapshot export failed:', err);
+    }
+  }, delayMs);
+}
 
 function scheduleNextSync(): void {
   if (stopped) return;
@@ -541,6 +572,9 @@ function scheduleNextSync(): void {
       accountTracker.reconcileActiveAccount();
     }
     await cdpManager.sync(false);
+    if (analyticsEngine.getRevision() !== lastExportedRevision) {
+      scheduleOfflineExport(15_000);
+    }
     scheduleNextSync();
   }, intervalMs);
 }
@@ -550,6 +584,16 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     console.log(`[Sidecar Engine] Received ${sig}, shutting down gracefully...`);
     stopped = true;
     if (syncTimer) clearTimeout(syncTimer);
+    if (offlineExportTimer) clearTimeout(offlineExportTimer);
+    try {
+      if (analyticsEngine.getRevision() !== lastExportedRevision) {
+        materializeWebOfflineBundle({
+          userDir: USER_DIR,
+          analyticsEngine,
+          accountTracker
+        });
+      }
+    } catch {}
     cdpManager.closeAll();
     analyticsEngine.dispose();
     void app.close().then(() => process.exit(0));
@@ -573,4 +617,5 @@ if (!stopped) {
     cdpTargetCount: cdpManager.getTargetCount()
   });
 }
+scheduleOfflineExport(2500);
 scheduleNextSync();

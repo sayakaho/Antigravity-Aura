@@ -1,0 +1,417 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { ModelPricingRegistry } from '../shared/pricing';
+import type {
+  AccountClientSource,
+  OfflineSnapshotManifest,
+  RequestSortBy,
+  RequestSortDir,
+  RequestsQueryParams
+} from '../types';
+import type { AccountTracker } from './account-tracker';
+import type { GlobalAnalyticsEngine } from './analytics-engine';
+import { ASSETS_DIR, EMBEDDED_ASSETS, HERE, readTextSafe } from './paths';
+
+export interface WebRouteResponseCtor {
+  new (
+    body: string | Uint8Array,
+    opts?: { contentType?: string; status?: number; headers?: Record<string, string> }
+  ): unknown;
+}
+
+export interface WebRouteAppLike {
+  page: (route: string, handler: () => unknown) => void;
+  api: (route: string, handler: (data?: any) => unknown, method?: string) => void;
+}
+
+export interface WebRoutesDeps {
+  analyticsEngine: GlobalAnalyticsEngine;
+  accountTracker: AccountTracker;
+  userDir: string;
+  ResponseCtor: WebRouteResponseCtor;
+  getPort: () => number;
+}
+
+const VALID_SORT_BY = new Set<RequestSortBy>([
+  'ts',
+  'tot_dur',
+  'ttft_sec',
+  'cost_usd',
+  'ctx_pct',
+  'tps',
+  'in_tok',
+  'out_tok'
+]);
+
+const VALID_CACHE_TIERS = new Set(['neutral', 'healthy', 'degraded', 'break', 'issues']);
+
+function parseOptionalInt(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.floor(n) : undefined;
+}
+
+function parseOptionalFloat(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parseOptionalStr(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function parseRequestsQueryParams(data?: Record<string, unknown>): RequestsQueryParams {
+  const rawSortBy = parseOptionalStr(data?.sortBy) as RequestSortBy | undefined;
+  const sortBy = rawSortBy && VALID_SORT_BY.has(rawSortBy) ? rawSortBy : 'ts';
+  const rawSortDir = parseOptionalStr(data?.sortDir)?.toLowerCase();
+  const sortDir: RequestSortDir = rawSortDir === 'asc' ? 'asc' : 'desc';
+  const rawSource = parseOptionalStr(data?.source);
+  const source: AccountClientSource | undefined =
+    rawSource === 'app' || rawSource === 'cli' ? rawSource : undefined;
+  const rawCacheTier = parseOptionalStr(data?.cacheTier);
+  const cacheTier =
+    rawCacheTier && VALID_CACHE_TIERS.has(rawCacheTier)
+      ? (rawCacheTier as RequestsQueryParams['cacheTier'])
+      : undefined;
+
+  return {
+    startTs: parseOptionalInt(data?.startTs),
+    endTs: parseOptionalInt(data?.endTs),
+    modelId: parseOptionalStr(data?.modelId),
+    account: parseOptionalStr(data?.account),
+    projectKey: parseOptionalStr(data?.projectKey),
+    conversationId: parseOptionalStr(data?.conversationId),
+    source,
+    cacheTier,
+    minTtft: parseOptionalFloat(data?.minTtft),
+    minTotDur: parseOptionalFloat(data?.minTotDur),
+    search: parseOptionalStr(data?.search),
+    sortBy,
+    sortDir,
+    cursor: parseOptionalStr(data?.cursor),
+    page: parseOptionalInt(data?.page),
+    pageSize: parseOptionalInt(data?.pageSize)
+  };
+}
+
+export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css'): string {
+  if (EMBEDDED_ASSETS) {
+    if (assetName === 'index.html' && EMBEDDED_ASSETS.webHtml) return EMBEDDED_ASSETS.webHtml;
+    if (assetName === 'web.js' && EMBEDDED_ASSETS.webJs) return EMBEDDED_ASSETS.webJs;
+    if (assetName === 'web.css' && EMBEDDED_ASSETS.webCss) return EMBEDDED_ASSETS.webCss;
+  }
+  const candidates = [
+    path.join(HERE, 'web', assetName),
+    path.resolve(HERE, '../../dist/sidecars/dashboard/web', assetName)
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return readTextSafe(p, '');
+    }
+  }
+  return '';
+}
+
+export function materializeWebOfflineBundle(opts: {
+  userDir: string;
+  analyticsEngine: GlobalAnalyticsEngine;
+  accountTracker: AccountTracker;
+  maxRequests?: number;
+  chunkSize?: number;
+}): {
+  webDir: string;
+  offlineIndexPath: string;
+  offlineFileUrl: string;
+  manifest: OfflineSnapshotManifest | null;
+} {
+  const webDir = path.join(opts.userDir, 'web');
+  fs.mkdirSync(webDir, { recursive: true });
+
+  const webHtml = readWebAssetText('index.html');
+  const webJs = readWebAssetText('web.js');
+  const webCss = readWebAssetText('web.css');
+
+  if (webHtml) fs.writeFileSync(path.join(webDir, 'index.html'), webHtml, 'utf8');
+  if (webJs) fs.writeFileSync(path.join(webDir, 'web.js'), webJs, 'utf8');
+  if (webCss) fs.writeFileSync(path.join(webDir, 'web.css'), webCss, 'utf8');
+
+  const logoSrc = path.join(ASSETS_DIR, 'logo.png');
+  if (fs.existsSync(logoSrc)) {
+    fs.copyFileSync(logoSrc, path.join(webDir, 'logo.png'));
+  }
+
+  const accountsData = {
+    currentAccount: opts.accountTracker.getCurrentAccount(),
+    activeAccounts: opts.accountTracker.getActiveAccounts(),
+    timeline: opts.accountTracker.getTimeline(),
+    timelines: opts.accountTracker.getTimelines()
+  };
+
+  let pricingData: unknown = null;
+  try {
+    const registry = ModelPricingRegistry.getInstance();
+    const overview = opts.analyticsEngine.getGlobalOverview(false);
+    const extraKeys = (overview.modelDistribution || []).flatMap((m) => [
+      m.modelId,
+      m.modelName
+    ]);
+    pricingData = registry.exportSnapshot(extraKeys);
+  } catch {}
+
+  const manifest = opts.analyticsEngine.exportOfflineSnapshots(
+    webDir,
+    accountsData,
+    pricingData,
+    {
+      maxRequests: opts.maxRequests ?? 10_000,
+      chunkSize: opts.chunkSize ?? 500
+    }
+  );
+
+  const offlineIndexPath = path.join(webDir, 'index.html');
+  return {
+    webDir,
+    offlineIndexPath,
+    offlineFileUrl: pathToFileURL(offlineIndexPath).href,
+    manifest
+  };
+}
+
+export function readOfflineManifestSafe(userDir: string): OfflineSnapshotManifest | null {
+  const manifestPath = path.join(userDir, 'web', 'snapshots', 'manifest.js');
+  if (!fs.existsSync(manifestPath)) return null;
+  try {
+    const raw = fs.readFileSync(manifestPath, 'utf8');
+    const prefix = 'window.__AURA_OFFLINE_MANIFEST__ = ';
+    const idx = raw.indexOf(prefix);
+    if (idx < 0) return null;
+    const jsonPart = raw.slice(idx + prefix.length).trim().replace(/;$/, '');
+    return JSON.parse(jsonPart) as OfflineSnapshotManifest;
+  } catch {
+    return null;
+  }
+}
+
+export function registerWebAndRequestRoutes(app: WebRouteAppLike, deps: WebRoutesDeps): void {
+  const { ResponseCtor, analyticsEngine, accountTracker, userDir, getPort } = deps;
+
+  app.api(
+    '/web',
+    (data?: Record<string, unknown>) => {
+      const token =
+        typeof data?.token === 'string' && data.token ? `?token=${encodeURIComponent(data.token)}` : '';
+      return new ResponseCtor('', {
+        status: 302,
+        contentType: 'text/plain',
+        headers: { Location: `/web/${token}` }
+      });
+    },
+    'GET'
+  );
+
+  app.page('/web/', () => {
+    const html = readWebAssetText('index.html');
+    if (!html) {
+      return new ResponseCtor('Web console assets not built yet. Run `bun run build`.', {
+        status: 503,
+        contentType: 'text/plain'
+      });
+    }
+    return new ResponseCtor(html, {
+      contentType: 'text/html; charset=utf-8',
+      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+    });
+  });
+
+  app.api(
+    '/web/web.js',
+    () =>
+      new ResponseCtor(readWebAssetText('web.js'), {
+        contentType: 'application/javascript; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+      }),
+    'GET'
+  );
+
+  app.api(
+    '/web/web.css',
+    () =>
+      new ResponseCtor(readWebAssetText('web.css'), {
+        contentType: 'text/css; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+      }),
+    'GET'
+  );
+
+  app.api(
+    '/web/logo.png',
+    () => {
+      const logoPath = path.join(ASSETS_DIR, 'logo.png');
+      if (!fs.existsSync(logoPath)) {
+        return new ResponseCtor(new Uint8Array(), { contentType: 'image/png', status: 404 });
+      }
+      return new ResponseCtor(fs.readFileSync(logoPath), { contentType: 'image/png' });
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/analytics/requests',
+    (data?: Record<string, unknown>) => {
+      try {
+        const force = data?.force === true || data?.force === '1' || data?.force === 'true';
+        const params = parseRequestsQueryParams(data);
+        return { ok: true, data: analyticsEngine.queryRequests(params, force) };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/analytics/request',
+    (data?: Record<string, unknown>) => {
+      try {
+        const convId = typeof data?.conversationId === 'string' ? data.conversationId.trim() : '';
+        const genSeq = Number(data?.genSeq);
+        if (!convId || !Number.isInteger(genSeq) || genSeq < 0) {
+          return new ResponseCtor(
+            JSON.stringify({ ok: false, error: 'Valid conversationId and genSeq are required.' }),
+            { contentType: 'application/json', status: 400 }
+          );
+        }
+        const force = data?.force === true || data?.force === '1' || data?.force === 'true';
+        const detail = analyticsEngine.getRequestDetail(convId, genSeq, force);
+        if (!detail) {
+          return new ResponseCtor(
+            JSON.stringify({ ok: false, error: 'Request not found.' }),
+            { contentType: 'application/json', status: 404 }
+          );
+        }
+        return { ok: true, data: detail };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/analytics/sessions',
+    (data?: Record<string, unknown>) => {
+      try {
+        const force = data?.force === true || data?.force === '1' || data?.force === 'true';
+        const rawSource = parseOptionalStr(data?.source);
+        const result = analyticsEngine.querySessions(
+          {
+            search: parseOptionalStr(data?.search),
+            projectKey: parseOptionalStr(data?.projectKey),
+            source: rawSource === 'app' || rawSource === 'cli' ? rawSource : undefined,
+            includeSubagents:
+              data?.includeSubagents === true ||
+              data?.includeSubagents === '1' ||
+              data?.includeSubagents === 'true',
+            page: parseOptionalInt(data?.page),
+            pageSize: parseOptionalInt(data?.pageSize)
+          },
+          force
+        );
+        return { ok: true, data: result };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/web/info',
+    () => {
+      const port = getPort();
+      const offlineIndexPath = path.join(userDir, 'web', 'index.html');
+      return {
+        ok: true,
+        data: {
+          webUrl: `http://127.0.0.1:${port}/web/`,
+          offlineIndexPath,
+          offlineFileUrl: pathToFileURL(offlineIndexPath).href,
+          snapshotManifest: readOfflineManifestSafe(userDir)
+        }
+      };
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/web/export-offline',
+    () => {
+      try {
+        const result = materializeWebOfflineBundle({
+          userDir,
+          analyticsEngine,
+          accountTracker
+        });
+        return { ok: true, data: result };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'POST'
+  );
+
+  app.api(
+    '/api/web/open',
+    async (data?: Record<string, unknown>) => {
+      try {
+        const port = getPort();
+        const rawToken =
+          (typeof data?.token === 'string' && data.token.trim()) ||
+          process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
+          '';
+        const targetUrl = `http://127.0.0.1:${port}/web/${rawToken ? `?token=${encodeURIComponent(rawToken)}` : ''}`;
+
+        const cmd =
+          process.platform === 'darwin'
+            ? 'open'
+            : process.platform === 'win32'
+              ? 'rundll32'
+              : 'xdg-open';
+        const args =
+          process.platform === 'win32' ? ['url.dll,FileProtocolHandler', targetUrl] : [targetUrl];
+
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const child = spawn(cmd, args, {
+            detached: true,
+            stdio: 'ignore',
+            shell: false
+          });
+          child.once('error', (err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          });
+          child.once('spawn', () => {
+            child.unref();
+            if (!settled) {
+              settled = true;
+              resolve();
+            }
+          });
+        });
+
+        return { ok: true, url: targetUrl };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'POST'
+  );
+}

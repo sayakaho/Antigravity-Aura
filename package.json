@@ -6,6 +6,7 @@
   "scripts": {
     "build": "bun run scripts/build.ts",
     "dev": "bun run scripts/build.ts --watch",
+    "web": "bun run src/server/web-standalone.ts",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "link:plugin": "bun run scripts/link.ts",
@@ -26,6 +27,8 @@
     "url": "https://github.com/sayakaho/Antigravity-Aura.git"
   },
   "dependencies": {
+    "@m3e/web": "^2.13.7",
+    "lit": "^3.3.3",
     "sql.js": "^1.12.0"
   },
   "devDependencies": {

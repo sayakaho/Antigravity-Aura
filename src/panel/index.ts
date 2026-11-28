@@ -224,6 +224,26 @@ async function initApp(): Promise<void> {
 
   tabAnalytics?.addEventListener('click', () => switchTab('analytics'));
   tabSettings?.addEventListener('click', () => switchTab('settings'));
+  document.getElementById('btn-open-web-console')?.addEventListener('click', async () => {
+    const params = new URLSearchParams(window.location.search);
+    const token = params.get('token') || '';
+    const fallbackUrl = `${window.location.origin}/web/${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    try {
+      const res = await window.sidecar.fetch('/api/web/open', {
+        method: 'POST',
+        body: JSON.stringify({ token })
+      });
+      const json = (await res.json().catch(() => null)) as { ok?: boolean } | null;
+      if (res.ok && json?.ok) {
+        showToast('Opened Web Console in browser');
+        return;
+      }
+    } catch {}
+    const opened = window.open(fallbackUrl, '_blank', 'noopener');
+    if (!opened) {
+      showToast('Failed to open browser');
+    }
+  });
 
   document.getElementById('btn-refresh-analytics')?.addEventListener('click', () => {
     autoRefresh.triggerManualRefresh();

@@ -103,11 +103,20 @@ export async function runBuild(isDev = false): Promise<void> {
   }
   const coreRuntimeJs = await runtimeRes.outputs[0].text();
 
-  // 4. Collect read-only panel + injection assets for inline embedding (Bundle & flatten @import)
+  // 4. Collect read-only panel + injection + web console assets for inline embedding (Bundle & flatten @import)
   const rawHtml = fs.readFileSync(path.join(SRC_DIR, 'panel', 'index.html'), 'utf8');
   const panelHtml = rawHtml.replace(/__AURA_VERSION__/g, cacheBustToken);
+  const webHtml = fs.readFileSync(path.join(SRC_DIR, 'web', 'index.html'), 'utf8');
 
-  const [panelCssRes, themeCssRes] = await Promise.all([
+  const [webClientRes, panelCssRes, themeCssRes, webCssRes] = await Promise.all([
+    build({
+      entrypoints: [path.join(SRC_DIR, 'web', 'index.ts')],
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'browser',
+      format: 'iife',
+      conditions: ['production', 'browser', 'module', 'import', 'default']
+    }),
     build({
       entrypoints: [path.join(SRC_DIR, 'panel', 'styles.css')],
       minify: shouldMinify
@@ -115,18 +124,36 @@ export async function runBuild(isDev = false): Promise<void> {
     build({
       entrypoints: [path.join(SRC_DIR, 'injection', 'theme.css')],
       minify: shouldMinify
+    }),
+    build({
+      entrypoints: [path.join(SRC_DIR, 'web', 'styles.css')],
+      minify: shouldMinify
     })
   ]);
 
+  if (!webClientRes.success || webClientRes.outputs.length === 0) {
+    throw new Error(`Web console client build failed:\n${webClientRes.logs.map(String).join('\n')}`);
+  }
   if (!panelCssRes.success || panelCssRes.outputs.length === 0) {
     throw new Error(`Panel CSS bundling failed:\n${panelCssRes.logs.map(String).join('\n')}`);
   }
   if (!themeCssRes.success || themeCssRes.outputs.length === 0) {
     throw new Error(`Theme CSS bundling failed:\n${themeCssRes.logs.map(String).join('\n')}`);
   }
+  if (!webCssRes.success || webCssRes.outputs.length === 0) {
+    throw new Error(`Web console CSS bundling failed:\n${webCssRes.logs.map(String).join('\n')}`);
+  }
 
+  const webJs = await webClientRes.outputs[0].text();
   const panelCss = await panelCssRes.outputs[0].text();
   const coreThemeCss = await themeCssRes.outputs[0].text();
+  const webCss = await webCssRes.outputs[0].text();
+
+  const WEB_DIST_DIR = path.join(SIDECAR_DIST_DIR, 'web');
+  ensureDir(WEB_DIST_DIR);
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'index.html'), webHtml, 'utf8');
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.js'), webJs, 'utf8');
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.css'), webCss, 'utf8');
 
   const embeddedAssets: EmbeddedAssets = {
     panelHtml,
@@ -134,7 +161,10 @@ export async function runBuild(isDev = false): Promise<void> {
     panelJs,
     coreThemeCss,
     coreRuntimeJs,
-    coreI18n: {}
+    coreI18n: {},
+    webHtml,
+    webCss,
+    webJs
   };
 
   // 5. Compile Single-File Sidecar Server with Embedded Assets (Node ESM)

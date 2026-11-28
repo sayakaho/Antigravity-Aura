@@ -1,0 +1,1034 @@
+import { css, html, LitElement } from 'lit';
+import '@m3e/web/button';
+import '@m3e/web/icon-button';
+import '@m3e/web/loading-indicator';
+import '@m3e/web/nav-bar';
+import '@m3e/web/snackbar';
+import '@m3e/web/theme';
+import '@m3e/web/tooltip';
+import { M3eSnackbar } from '@m3e/web/snackbar';
+import { buildSessionOverviewSeries } from '../shared/cache-health';
+import { formatCompactNumber, formatFullNumber } from '../shared/format';
+import type { GlobalAnalyticsOverview, RequestsQueryParams, SessionAnalyticsData } from '../types';
+import { AuraWebDataClient, type RuntimeMode } from './data-client';
+import './icons';
+import './views/overview-view';
+import './views/preferences-view';
+import './views/requests-view';
+import './views/sessions-view';
+
+type WebTab = 'overview' | 'requests' | 'sessions' | 'preferences';
+
+const NAV_ITEMS: Array<{ id: WebTab; label: string; icon: string; desc: string }> = [
+  { id: 'overview', label: 'Overview', icon: 'dashboard', desc: 'Global Telemetry Overview' },
+  { id: 'requests', label: 'Requests', icon: 'bolt', desc: 'Request Inspector & Stream' },
+  { id: 'sessions', label: 'Sessions', icon: 'timeline', desc: 'Sessions & Request Waterfall' },
+  { id: 'preferences', label: 'Settings', icon: 'tune', desc: 'Preferences & Account Vault' }
+];
+
+const QUICK_SEEDS = [
+  { hex: '#D97757', label: 'Terracotta' },
+  { hex: '#6750A4', label: 'Violet' },
+  { hex: '#006A6A', label: 'Teal' },
+  { hex: '#2563EB', label: 'Cobalt' }
+];
+
+export class AuraWebAppElement extends LitElement {
+  static properties = {
+    activeTab: { type: String, state: true },
+    railExpanded: { type: Boolean, state: true },
+    mode: { type: String, state: true },
+    standalone: { type: Boolean, state: true },
+    loading: { type: Boolean, state: true },
+    seedColor: { type: String, state: true },
+    scheme: { type: String, state: true },
+    overview: { type: Object, state: true },
+    sessionData: { type: Object, state: true }
+  };
+
+  static styles = css`
+    :host {
+      display: block;
+      min-height: 100vh;
+    }
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+    .shell {
+      display: flex;
+      min-height: 100vh;
+      background: var(--md-sys-color-surface);
+      color: var(--md-sys-color-on-surface);
+    }
+    .sidebar-shell {
+      position: sticky;
+      top: 0;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      flex-shrink: 0;
+      width: 84px;
+      background: var(--md-sys-color-surface-container-low);
+      border-right: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+      overflow-x: hidden;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      transition: width var(--md-sys-motion-spring-default-spatial, 420ms cubic-bezier(0.27, 1.06, 0.18, 1));
+    }
+    .sidebar-shell.expanded {
+      width: 248px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .sidebar-shell {
+        transition: none;
+      }
+    }
+    .sidebar-top {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+    }
+    .rail-brand {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 16px 12px 12px 12px;
+      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 24%, transparent);
+    }
+    .sidebar-shell.expanded .rail-brand {
+      flex-direction: row;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 14px 12px 16px;
+    }
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      cursor: pointer;
+      border-radius: 12px;
+      transition: transform 160ms var(--aura-spring, ease);
+    }
+    .brand-lockup:hover {
+      transform: scale(1.03);
+    }
+    .brand-emblem {
+      width: 40px;
+      height: 40px;
+      border-radius: 13px;
+      padding: 4px;
+      background: var(--md-sys-color-surface-container-highest);
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-emblem img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      border-radius: 8px;
+    }
+    .brand-copy {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .brand-name {
+      font-size: 16px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--md-sys-color-on-surface);
+      line-height: 1.15;
+    }
+    .brand-tag {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--md-sys-color-on-surface-variant);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    /* Custom Full-Width MD3 Expressive Navigation Items */
+    .rail-nav {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 12px 10px;
+      width: 100%;
+    }
+    .sidebar-shell.expanded .rail-nav {
+      padding: 12px;
+      gap: 4px;
+    }
+    .nav-btn {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--md-sys-color-on-surface-variant);
+      font: inherit;
+      cursor: pointer;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      border-radius: 16px;
+      position: relative;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .nav-btn .icon-pill {
+      width: 56px;
+      height: 32px;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 180ms var(--aura-ease-emph, ease), color 180ms ease;
+    }
+    .nav-btn:hover .icon-pill {
+      background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+      color: var(--md-sys-color-on-surface);
+    }
+    .nav-btn.active {
+      color: var(--md-sys-color-on-surface);
+      font-weight: 700;
+    }
+    .nav-btn.active .icon-pill {
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+    .nav-btn .nav-lbl {
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .nav-btn .nav-count {
+      display: none;
+    }
+    .sidebar-shell.expanded .nav-btn {
+      flex-direction: row;
+      align-items: center;
+      justify-content: flex-start;
+      gap: 12px;
+      height: 46px;
+      padding: 0 14px;
+      border-radius: 9999px;
+      width: 100%;
+    }
+    .sidebar-shell.expanded .nav-btn:hover {
+      background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+      color: var(--md-sys-color-on-surface);
+    }
+    .sidebar-shell.expanded .nav-btn.active {
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+    .sidebar-shell.expanded .nav-btn .icon-pill {
+      width: auto;
+      height: auto;
+      background: transparent !important;
+      color: inherit;
+    }
+    .sidebar-shell.expanded .nav-btn .nav-lbl {
+      flex: 1;
+      text-align: left;
+      font-size: 13.5px;
+      font-weight: 600;
+    }
+    .sidebar-shell.expanded .nav-btn.active .nav-lbl {
+      font-weight: 700;
+    }
+    .sidebar-shell.expanded .nav-btn .nav-count {
+      display: inline-flex;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+      color: inherit;
+    }
+
+    .sidebar-lower {
+      margin-top: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 24%, transparent);
+    }
+    .sidebar-shell.compact .sidebar-lower {
+      align-items: center;
+      padding: 12px 8px 16px 8px;
+    }
+    .sidebar-shell.expanded .sidebar-lower {
+      padding: 14px 12px 16px 12px;
+    }
+    .pulse-card {
+      background: var(--md-sys-color-surface-container);
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+      border-radius: 18px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pulse-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .pulse-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .pulse-kv {
+      display: flex;
+      flex-direction: column;
+    }
+    .pulse-k {
+      font-size: 10.5px;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .pulse-v {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--md-sys-color-on-surface);
+      letter-spacing: -0.02em;
+    }
+    .break-jump-btn {
+      width: 100%;
+      border: none;
+      border-radius: 12px;
+      padding: 7px 10px;
+      background: color-mix(in srgb, var(--aura-tier-break) 15%, transparent);
+      color: var(--aura-tier-break);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      transition: background 140ms ease;
+    }
+    .break-jump-btn:hover {
+      background: color-mix(in srgb, var(--aura-tier-break) 24%, transparent);
+    }
+    .seed-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 14px;
+      background: var(--md-sys-color-surface-container);
+    }
+    .seed-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .seed-btn {
+      width: 18px;
+      height: 18px;
+      border-radius: 9999px;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+      transition: transform 140ms var(--aura-spring, ease);
+    }
+    .seed-btn:hover {
+      transform: scale(1.15);
+    }
+    .seed-btn.active {
+      border-color: var(--md-sys-color-on-surface);
+      box-shadow: 0 0 0 1.5px var(--md-sys-color-surface);
+    }
+    .rail-status-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 8px 12px;
+      border-radius: 9999px;
+      background: var(--md-sys-color-surface-container);
+      color: var(--md-sys-color-on-surface-variant);
+      width: 100%;
+    }
+    .sidebar-shell.compact .rail-status-pill {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+    }
+    .dot-indicator {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      flex-shrink: 0;
+    }
+    .dot-indicator.live {
+      background: var(--aura-tier-healthy);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--aura-tier-healthy) 22%, transparent);
+    }
+    .dot-indicator.offline {
+      background: var(--aura-tier-degraded);
+    }
+    .compact-break-pill {
+      width: 40px;
+      height: 34px;
+      border-radius: 12px;
+      border: none;
+      background: color-mix(in srgb, var(--aura-tier-break) 18%, transparent);
+      color: var(--aura-tier-break);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 800;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+    }
+    .content-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 18px 26px 36px 26px;
+    }
+    .top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 24%, transparent);
+    }
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+    .mobile-brand {
+      display: none;
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      padding: 3px;
+      background: var(--md-sys-color-surface-container-highest);
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+      flex-shrink: 0;
+    }
+    .mobile-brand img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+    }
+    .page-title {
+      font-size: 22px;
+      font-weight: 800;
+      margin: 0;
+      letter-spacing: -0.025em;
+    }
+    .mobile-mode-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 12px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .mobile-mode-pill.live {
+      background: color-mix(in srgb, var(--aura-tier-healthy) 16%, transparent);
+      color: var(--aura-tier-healthy);
+    }
+    .mobile-mode-pill.offline {
+      background: color-mix(in srgb, var(--aura-tier-degraded) 18%, transparent);
+      color: var(--aura-tier-degraded);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .view-host {
+      flex: 1;
+      min-width: 0;
+    }
+    .mobile-nav {
+      display: none;
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 40;
+      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+      --m3e-nav-bar-container-color: var(--md-sys-color-surface-container);
+    }
+    @media (max-width: 840px) {
+      .sidebar-shell {
+        display: none;
+      }
+      .mobile-brand,
+      .mobile-mode-pill {
+        display: inline-flex;
+      }
+      .mobile-nav {
+        display: block;
+      }
+      .content-col {
+        padding: 14px 14px 88px 14px;
+      }
+      .page-title {
+        font-size: 19px;
+      }
+    }
+  `;
+
+  private readonly client = new AuraWebDataClient();
+  private mediaQuery: MediaQueryList | null = null;
+  private onMediaChange = () => this.syncRootThemeSurface();
+
+  declare activeTab: WebTab;
+  declare railExpanded: boolean;
+  declare mode: RuntimeMode;
+  declare standalone: boolean;
+  declare loading: boolean;
+  declare seedColor: string;
+  declare scheme: 'auto' | 'light' | 'dark';
+  declare overview: GlobalAnalyticsOverview | null;
+  declare sessionData: SessionAnalyticsData | null;
+
+  constructor() {
+    super();
+    this.activeTab = 'requests';
+    this.railExpanded = false;
+    this.mode = 'live';
+    this.standalone = false;
+    this.loading = true;
+    this.seedColor = '#D97757';
+    this.scheme = 'auto';
+    this.overview = null;
+    this.sessionData = null;
+    try {
+      const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
+      if (savedTab && ['overview', 'requests', 'sessions', 'preferences'].includes(savedTab)) {
+        this.activeTab = savedTab;
+      }
+      const savedRail = localStorage.getItem('aura.web.railExpanded');
+      if (savedRail === '1' || savedRail === 'true') {
+        this.railExpanded = true;
+      }
+      const savedSeed = localStorage.getItem('aura.web.seed');
+      if (savedSeed) this.seedColor = savedSeed;
+      const savedScheme = localStorage.getItem('aura.web.scheme') as 'auto' | 'light' | 'dark' | null;
+      if (savedScheme && ['auto', 'light', 'dark'].includes(savedScheme)) {
+        this.scheme = savedScheme;
+      }
+    } catch {}
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+      this.mediaQuery.addEventListener('change', this.onMediaChange);
+    }
+    void this.bootstrap();
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.mediaQuery?.removeEventListener('change', this.onMediaChange);
+    this.mediaQuery = null;
+  }
+
+  updated(): void {
+    this.syncRootThemeSurface();
+  }
+
+  private syncRootThemeSurface() {
+    requestAnimationFrame(() => {
+      const resolved =
+        this.scheme === 'auto'
+          ? this.mediaQuery?.matches
+            ? 'dark'
+            : 'light'
+          : this.scheme;
+      const root = document.documentElement;
+      root.setAttribute('data-scheme', resolved);
+      root.style.colorScheme = resolved;
+
+      const themeEl = this.renderRoot.querySelector('m3e-theme') as HTMLElement | null;
+      const surface = themeEl
+        ? getComputedStyle(themeEl).getPropertyValue('--md-sys-color-surface').trim()
+        : '';
+      const bg = surface || (resolved === 'dark' ? '#181210' : '#fff8f6');
+
+      root.style.setProperty('--aura-root-surface', bg);
+      root.style.backgroundColor = bg;
+      document.body.style.backgroundColor = bg;
+
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute('content', bg);
+    });
+  }
+
+  private async bootstrap() {
+    this.loading = true;
+    try {
+      this.mode = await this.client.detectMode();
+      this.standalone = this.client.getRuntimeInfo().standalone;
+      const [overview, sessionData] = await Promise.all([
+        this.client.getOverview(false),
+        this.client.getSessionDetails(undefined, false),
+        this.client.getPricing(false)
+      ]);
+      this.overview = overview;
+      this.sessionData = sessionData;
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private switchTab(tab: WebTab) {
+    this.activeTab = tab;
+    try {
+      localStorage.setItem('aura.web.tab', tab);
+    } catch {}
+  }
+
+  private toggleRail() {
+    this.railExpanded = !this.railExpanded;
+    try {
+      localStorage.setItem('aura.web.railExpanded', this.railExpanded ? '1' : '0');
+    } catch {}
+  }
+
+  private async refreshCurrent(force = true) {
+    this.loading = true;
+    try {
+      this.mode = await this.client.detectMode();
+      const [overview, sessionData] = await Promise.all([
+        this.client.getOverview(force),
+        this.client.getSessionDetails(undefined, force),
+        this.client.getPricing(force)
+      ]);
+      this.overview = overview;
+      this.sessionData = sessionData;
+
+      const reqView = this.renderRoot.querySelector('aura-requests-view') as {
+        fetchRequests?: (f?: boolean) => Promise<void>;
+      } | null;
+      const sessView = this.renderRoot.querySelector('aura-sessions-view') as {
+        fetchSessions?: (f?: boolean) => Promise<void>;
+      } | null;
+      const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
+        loadAll?: () => Promise<void>;
+      } | null;
+
+      await Promise.allSettled([
+        reqView?.fetchRequests?.(force),
+        sessView?.fetchSessions?.(force),
+        prefView?.loadAll?.()
+      ]);
+      M3eSnackbar.open(
+        this.mode === 'live' ? 'Telemetry refreshed from SQLite.' : 'Offline snapshot reloaded.'
+      );
+    } finally {
+      this.loading = false;
+    }
+  }
+
+  private handleFilterRequests(detail: Partial<RequestsQueryParams>) {
+    this.switchTab('requests');
+    this.updateComplete.then(() => {
+      const reqView = this.renderRoot.querySelector('aura-requests-view') as {
+        applyExternalFilter?: (f: Partial<RequestsQueryParams>) => void;
+      } | null;
+      reqView?.applyExternalFilter?.(detail);
+    });
+  }
+
+  private handleInspectSession(conversationId: string) {
+    this.switchTab('sessions');
+    this.updateComplete.then(() => {
+      const sessView = this.renderRoot.querySelector('aura-sessions-view') as {
+        openSession?: (id: string) => Promise<void>;
+      } | null;
+      void sessView?.openSession?.(conversationId);
+    });
+  }
+
+  private handleThemeChange(detail: { seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }) {
+    if (detail.seedColor) {
+      this.seedColor = detail.seedColor;
+      try {
+        localStorage.setItem('aura.web.seed', detail.seedColor);
+      } catch {}
+    }
+    if (detail.scheme) {
+      this.scheme = detail.scheme;
+      try {
+        localStorage.setItem('aura.web.scheme', detail.scheme);
+      } catch {}
+    }
+  }
+
+  private cycleScheme() {
+    const order: Array<'auto' | 'light' | 'dark'> = ['auto', 'light', 'dark'];
+    const next = order[(order.indexOf(this.scheme) + 1) % order.length];
+    this.handleThemeChange({ scheme: next });
+  }
+
+  private cycleSeedColor() {
+    const idx = QUICK_SEEDS.findIndex(
+      (s) => s.hex.toUpperCase() === this.seedColor.toUpperCase()
+    );
+    const next = QUICK_SEEDS[(idx + 1) % QUICK_SEEDS.length];
+    this.handleThemeChange({ seedColor: next.hex });
+  }
+
+  private getPageHeading(): string {
+    return NAV_ITEMS.find((n) => n.id === this.activeTab)?.desc || 'Aura Web Console';
+  }
+
+  private getBadgeForTab(tab: WebTab): string {
+    if (!this.overview) return '';
+    if (tab === 'requests' && this.overview.totalRequests) {
+      return formatCompactNumber(this.overview.totalRequests, 1);
+    }
+    if (tab === 'sessions' && this.overview.totalConversations) {
+      return String(this.overview.totalConversations);
+    }
+    return '';
+  }
+
+  render() {
+    const info = this.client.getRuntimeInfo();
+    const ov = this.overview;
+    const recentBreaks = this.sessionData?.steps?.length
+      ? buildSessionOverviewSeries(this.sessionData.steps).filter((s) => s.isCacheBreak).length
+      : 0;
+    const modeLabel =
+      this.mode === 'live'
+        ? this.standalone
+          ? 'Standalone SQLite'
+          : 'Live Sidecar'
+        : `Offline (${info.offlineManifest?.exportedRequests || 0})`;
+
+    return html`
+      <m3e-theme
+        color="${this.seedColor}"
+        scheme="${this.scheme}"
+        motion="expressive"
+        variant="tonal-spot"
+      >
+        <div class="shell">
+          <aside class="sidebar-shell ${this.railExpanded ? 'expanded' : 'compact'}">
+            <div class="sidebar-top">
+              <div class="rail-brand">
+                <div
+                  class="brand-lockup"
+                  title="Aura Telemetry Console"
+                  @click=${() => this.switchTab('overview')}
+                >
+                  <div class="brand-emblem">
+                    <img src="./logo.png" alt="Aura Logo" />
+                  </div>
+                  ${this.railExpanded
+                    ? html`
+                        <div class="brand-copy">
+                          <span class="brand-name">Aura</span>
+                          <span class="brand-tag">Telemetry</span>
+                        </div>
+                      `
+                    : null}
+                </div>
+
+                <m3e-icon-button
+                  id="btn-rail-toggle"
+                  aria-label="${this.railExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'}"
+                  @click=${() => this.toggleRail()}
+                >
+                  <aura-icon name="${this.railExpanded ? 'menu_open' : 'menu'}" size="20"></aura-icon>
+                </m3e-icon-button>
+                ${!this.railExpanded
+                  ? html`<m3e-tooltip for="btn-rail-toggle" position="right">Expand Sidebar</m3e-tooltip>`
+                  : null}
+              </div>
+
+              <nav class="rail-nav" aria-label="Main navigation">
+                ${NAV_ITEMS.map((item) => {
+                  const badge = this.getBadgeForTab(item.id);
+                  const isAct = this.activeTab === item.id;
+                  return html`
+                    <button
+                      type="button"
+                      id="rail-item-${item.id}"
+                      class="nav-btn ${isAct ? 'active' : ''}"
+                      aria-current="${isAct ? 'page' : 'false'}"
+                      title="${!this.railExpanded ? item.desc : ''}"
+                      @click=${() => this.switchTab(item.id)}
+                    >
+                      <span class="icon-pill">
+                        <aura-icon name="${item.icon}" size="20"></aura-icon>
+                      </span>
+                      <span class="nav-lbl">${item.label}</span>
+                      ${badge ? html`<span class="nav-count tabular-nums">${badge}</span>` : null}
+                    </button>
+                  `;
+                })}
+              </nav>
+            </div>
+
+            <div class="sidebar-lower tabular-nums">
+              ${this.railExpanded
+                ? html`
+                    ${ov
+                      ? html`
+                          <div class="pulse-card">
+                            <div class="pulse-head">
+                              <span>Telemetry</span>
+                              <span>${ov.totalConversations || 0} sessions</span>
+                            </div>
+                            <div class="pulse-grid">
+                              <div class="pulse-kv">
+                                <span class="pulse-k">Requests</span>
+                                <span class="pulse-v">${formatFullNumber(ov.totalRequests || 0)}</span>
+                              </div>
+                              <div class="pulse-kv">
+                                <span class="pulse-k">Cache Hit</span>
+                                <span class="pulse-v" style="color:var(--aura-tier-healthy)">
+                                  ${ov.cacheEfficiency || 0}%
+                                </span>
+                              </div>
+                              <div class="pulse-kv">
+                                <span class="pulse-k">Total Tok</span>
+                                <span class="pulse-v">${formatCompactNumber(ov.totalTokens?.total || 0)}</span>
+                              </div>
+                              <div class="pulse-kv">
+                                <span class="pulse-k">Avg TPS</span>
+                                <span class="pulse-v">${ov.avgTokPerSec || 0}/s</span>
+                              </div>
+                            </div>
+                            ${recentBreaks > 0
+                              ? html`
+                                  <button
+                                    type="button"
+                                    class="break-jump-btn"
+                                    @click=${() => this.handleFilterRequests({ cacheTier: 'break' })}
+                                  >
+                                    <span>${recentBreaks} Session Cache Breaks</span>
+                                    <span>Inspect →</span>
+                                  </button>
+                                `
+                              : null}
+                          </div>
+                        `
+                      : null}
+
+                    <div class="seed-strip">
+                      <div class="seed-dots" role="group" aria-label="Quick accent colors">
+                        ${QUICK_SEEDS.map(
+                          (s) => html`
+                            <button
+                              type="button"
+                              class="seed-btn ${this.seedColor.toUpperCase() === s.hex.toUpperCase() ? 'active' : ''}"
+                              style="background:${s.hex}"
+                              title="${s.label}"
+                              aria-label="Theme color ${s.label}"
+                              @click=${() => this.handleThemeChange({ seedColor: s.hex })}
+                            ></button>
+                          `
+                        )}
+                      </div>
+                      <m3e-icon-button
+                        aria-label="Toggle color scheme"
+                        title="Theme: ${this.scheme}"
+                        @click=${() => this.cycleScheme()}
+                      >
+                        <aura-icon
+                          name="${this.scheme === 'dark' ? 'dark_mode' : this.scheme === 'light' ? 'light_mode' : 'auto_mode'}"
+                          size="18"
+                        ></aura-icon>
+                      </m3e-icon-button>
+                    </div>
+
+                    <div class="rail-status-pill">
+                      <span class="dot-indicator ${this.mode}"></span>
+                      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${modeLabel}</span>
+                    </div>
+                  `
+                : html`
+                    ${recentBreaks > 0
+                      ? html`
+                          <button
+                            id="compact-breaks-btn"
+                            type="button"
+                            class="compact-break-pill"
+                            aria-label="Inspect session cache breaks"
+                            @click=${() => this.handleFilterRequests({ cacheTier: 'break' })}
+                          >
+                            <aura-icon name="warning" size="14"></aura-icon>
+                            <span>${recentBreaks}</span>
+                          </button>
+                          <m3e-tooltip for="compact-breaks-btn" position="right">
+                            ${recentBreaks} Cache Breaks · Jump to Requests
+                          </m3e-tooltip>
+                        `
+                      : null}
+
+                    <m3e-icon-button
+                      id="compact-palette-btn"
+                      aria-label="Cycle accent palette"
+                      @click=${() => this.cycleSeedColor()}
+                    >
+                      <aura-icon name="palette" size="18" style="color:${this.seedColor}"></aura-icon>
+                    </m3e-icon-button>
+                    <m3e-tooltip for="compact-palette-btn" position="right">
+                      Cycle Accent Color
+                    </m3e-tooltip>
+
+                    <div
+                      id="compact-mode-pill"
+                      class="rail-status-pill"
+                      aria-label="${modeLabel}"
+                    >
+                      <span class="dot-indicator ${this.mode}"></span>
+                    </div>
+                    <m3e-tooltip for="compact-mode-pill" position="right">${modeLabel}</m3e-tooltip>
+                  `}
+            </div>
+          </aside>
+
+          <main class="content-col">
+            <header class="top-bar">
+              <div class="title-group">
+                <div class="mobile-brand" @click=${() => this.switchTab('overview')}>
+                  <img src="./logo.png" alt="Aura Logo" />
+                </div>
+                <h1 class="page-title">${this.getPageHeading()}</h1>
+                <span class="mobile-mode-pill ${this.mode}">
+                  <span class="dot-indicator ${this.mode}" style="width:6px;height:6px;box-shadow:none;"></span>
+                  ${modeLabel}
+                </span>
+              </div>
+
+              <div class="top-actions">
+                <m3e-icon-button
+                  id="btn-scheme-cycle"
+                  aria-label="Cycle light/dark theme"
+                  @click=${() => this.cycleScheme()}
+                >
+                  <aura-icon
+                    name="${this.scheme === 'dark' ? 'dark_mode' : this.scheme === 'light' ? 'light_mode' : 'auto_mode'}"
+                    size="20"
+                  ></aura-icon>
+                </m3e-icon-button>
+                <m3e-tooltip for="btn-scheme-cycle" position="below">
+                  Theme: ${this.scheme.toUpperCase()}
+                </m3e-tooltip>
+
+                <m3e-button
+                  variant="tonal"
+                  size="small"
+                  ?disabled=${this.loading}
+                  @click=${() => this.refreshCurrent(true)}
+                >
+                  <aura-icon slot="icon" name="refresh" size="16"></aura-icon>
+                  Refresh
+                </m3e-button>
+              </div>
+            </header>
+
+            <section
+              class="view-host"
+              @filter-requests=${(e: CustomEvent<Partial<RequestsQueryParams>>) =>
+                this.handleFilterRequests(e.detail)}
+              @inspect-session=${(e: CustomEvent<string>) =>
+                this.handleInspectSession(e.detail)}
+              @theme-change=${(e: CustomEvent<{ seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }>) =>
+                this.handleThemeChange(e.detail)}
+            >
+              ${this.activeTab === 'overview'
+                ? html`
+                    <aura-overview-view
+                      .client=${this.client}
+                      .overview=${this.overview}
+                      .sessionData=${this.sessionData}
+                      .loading=${this.loading}
+                    ></aura-overview-view>
+                  `
+                : null}
+
+              ${this.activeTab === 'requests'
+                ? html`<aura-requests-view .client=${this.client}></aura-requests-view>`
+                : null}
+
+              ${this.activeTab === 'sessions'
+                ? html`<aura-sessions-view .client=${this.client}></aura-sessions-view>`
+                : null}
+
+              ${this.activeTab === 'preferences'
+                ? html`
+                    <aura-preferences-view
+                      .client=${this.client}
+                      .mode=${this.mode}
+                      .seedColor=${this.seedColor}
+                      .scheme=${this.scheme}
+                    ></aura-preferences-view>
+                  `
+                : null}
+            </section>
+          </main>
+        </div>
+
+        <m3e-nav-bar class="mobile-nav" mode="compact">
+          ${NAV_ITEMS.map(
+            (item) => html`
+              <m3e-nav-item
+                ?selected=${this.activeTab === item.id}
+                @click=${() => this.switchTab(item.id)}
+              >
+                <aura-icon slot="icon" name="${item.icon}" size="20"></aura-icon>
+                ${item.label}
+              </m3e-nav-item>
+            `
+          )}
+        </m3e-nav-bar>
+      </m3e-theme>
+    `;
+  }
+}
+
+if (!customElements.get('aura-web-app')) {
+  customElements.define('aura-web-app', AuraWebAppElement);
+}

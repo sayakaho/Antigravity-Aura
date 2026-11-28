@@ -14,11 +14,18 @@ type DatabaseSyncConstructor = new (path: string, options?: { readOnly?: boolean
 export interface SqliteStatement {
   all: (...params: unknown[]) => any[];
   get: (...params: unknown[]) => any;
+  run?: (...params: unknown[]) => unknown;
 }
 
 export interface SqliteDatabase {
   prepare: (sql: string) => SqliteStatement;
+  exec?: (sql: string) => void;
   close: () => void;
+}
+
+export interface WritableSqliteDatabase extends SqliteDatabase {
+  exec: (sql: string) => void;
+  flushToDisk?: () => void;
 }
 
 class WasmStatement implements SqliteStatement {
@@ -172,6 +179,66 @@ export function openDb(filePath: string): SqliteDatabase | null {
       const fileBuffer = fs.readFileSync(filePath);
       const wasmDb = new sqlJsInstance.Database(fileBuffer);
       return new WasmDatabase(wasmDb);
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+export function openWritableDb(filePath: string): WritableSqliteDatabase | null {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (DatabaseSyncCtor && !forceWasmOnlyForTesting) {
+    try {
+      const db = new DatabaseSyncCtor(filePath);
+      return db as unknown as WritableSqliteDatabase;
+    } catch {
+      return null;
+    }
+  }
+
+  if (sqlJsInstance) {
+    try {
+      const fileBuffer = fs.existsSync(filePath) ? fs.readFileSync(filePath) : undefined;
+      const wasmDb = fileBuffer ? new sqlJsInstance.Database(fileBuffer) : new sqlJsInstance.Database();
+      const flushToDisk = () => {
+        const bytes: Uint8Array = wasmDb.export();
+        const tmp = `${filePath}.tmp.${Date.now()}`;
+        fs.writeFileSync(tmp, bytes);
+        fs.renameSync(tmp, filePath);
+      };
+      return {
+        prepare: (sql: string) => {
+          const stmt = wasmDb.prepare(sql);
+          return {
+            all: (...params: unknown[]) => new WasmStatement(stmt).all(...params),
+            get: (...params: unknown[]) => new WasmStatement(stmt).get(...params),
+            run: (...params: unknown[]) => {
+              try {
+                if (params.length > 0) stmt.bind(params);
+                stmt.step();
+              } finally {
+                try {
+                  stmt.free();
+                } catch {}
+              }
+            }
+          };
+        },
+        exec: (sql: string) => {
+          wasmDb.run(sql);
+        },
+        flushToDisk,
+        close: () => {
+          try {
+            flushToDisk();
+          } catch {}
+          try {
+            wasmDb.close();
+          } catch {}
+        }
+      };
     } catch {
       return null;
     }

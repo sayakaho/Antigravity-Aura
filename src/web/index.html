@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fff8f6">
+  <title>Aura Web Console · MD3 Expressive Telemetry</title>
+  <link rel="icon" href="./logo.png">
+  <script>
+    (function () {
+      try {
+        var scheme = localStorage.getItem('aura.web.scheme') || 'auto';
+        var resolved = scheme === 'auto'
+          ? (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+          : scheme;
+        var root = document.documentElement;
+        root.setAttribute('data-scheme', resolved);
+        root.style.colorScheme = resolved;
+        root.style.backgroundColor = resolved === 'dark' ? '#181210' : '#fff8f6';
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="./web.css">
+</head>
+<body>
+  <aura-web-app></aura-web-app>
+  <script src="./web.js"></script>
+</body>
+</html>

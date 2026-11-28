@@ -552,6 +552,9 @@ export interface EmbeddedAssets {
   coreThemeCss: string;
   coreRuntimeJs: string;
   coreI18n: Record<string, string>;
+  webHtml?: string;
+  webCss?: string;
+  webJs?: string;
 }
 
 export interface SidecarStatusResponse {
@@ -590,6 +593,224 @@ export interface SidecarBridge {
     toggleAuxPane?: (options?: { open?: boolean }) => void;
     toggleConversation?: (conversationId: string) => void;
   };
+}
+
+export interface RequestToolBadge {
+  rawName: string;
+  name: string;
+  category: string;
+  color: string;
+}
+
+export interface RequestRecordItem {
+  id: number;
+  requestId: string;
+  conversationId: string;
+  conversationTitle: string;
+  parentConversationId: string;
+  isSubagent: boolean;
+  agentName: string;
+  source: AccountClientSource;
+  projectKey: string;
+  projectName: string;
+  stepIdx: number;
+  genSeq: number;
+  userTurnIdx: number;
+  ts: number;
+  dateKey: string;
+  hourKey: string;
+  account: string;
+  modelId: string;
+  modelName: string;
+  inTok: number;
+  outTok: number;
+  cacheRead: number;
+  thinkTok: number;
+  respTok: number;
+  ctx: number;
+  ctxLimit: number;
+  ctxPct: number;
+  ttftSec: number;
+  streamSec: number;
+  totDur: number;
+  tps: number;
+  effOutTok: number;
+  effSec: number;
+  costUsd: number;
+  cacheHitPct: number | null;
+  cacheTier: 'neutral' | 'healthy' | 'degraded' | 'break';
+  isCacheBreak: boolean;
+  toolCount: number;
+  tools: RequestToolBadge[];
+}
+
+export type RequestSortBy =
+  | 'ts'
+  | 'tot_dur'
+  | 'ttft_sec'
+  | 'cost_usd'
+  | 'ctx_pct'
+  | 'tps'
+  | 'in_tok'
+  | 'out_tok';
+export type RequestSortDir = 'asc' | 'desc';
+
+export interface RequestsQueryParams {
+  startTs?: number;
+  endTs?: number;
+  modelId?: string;
+  account?: string;
+  projectKey?: string;
+  conversationId?: string;
+  source?: AccountClientSource;
+  cacheTier?: 'neutral' | 'healthy' | 'degraded' | 'break' | 'issues';
+  minTtft?: number;
+  minTotDur?: number;
+  search?: string;
+  sortBy?: RequestSortBy;
+  sortDir?: RequestSortDir;
+  cursor?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface RequestsQuerySummary {
+  totalRequests: number;
+  totalInputTok: number;
+  totalOutputTok: number;
+  totalCacheRead: number;
+  totalThinkTok: number;
+  totalTokens: number;
+  totalCostUsd: number;
+  avgTtftSec: number;
+  avgTotDurSec: number;
+  weightedTps: number;
+  cacheEfficiency: number;
+  breakCount: number;
+  degradedCount: number;
+}
+
+export interface RequestsChartPoint {
+  bucketStartTs: number;
+  requests: number;
+  tokens: number;
+  costUsd: number;
+  avgTtftSec: number;
+  avgTotDurSec: number;
+  weightedTps: number;
+  cacheEfficiency: number;
+  breakCount: number;
+}
+
+export interface RequestsFacetOptions {
+  models: Array<{ modelId: string; modelName: string; count: number }>;
+  accounts: Array<{ account: string; count: number }>;
+  projects: Array<{ projectKey: string; projectName: string; count: number }>;
+}
+
+export interface RequestsQueryResponse {
+  items: RequestRecordItem[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+  summary: RequestsQuerySummary;
+  chartSeries: RequestsChartPoint[];
+  facets: RequestsFacetOptions;
+}
+
+export interface ContextCategoryDelta {
+  key: ContextCategoryKey;
+  label: string;
+  prevTokens: number;
+  currTokens: number;
+  deltaTokens: number;
+}
+
+export interface RequestNeighborStep {
+  genSeq: number;
+  stepIdx: number;
+  ts: number;
+  modelName: string;
+  inTok: number;
+  outTok: number;
+  cacheRead: number;
+  cacheHitPct: number | null;
+  cacheTier: 'neutral' | 'healthy' | 'degraded' | 'break';
+  ttftSec: number;
+  totDur: number;
+  tps: number;
+}
+
+export interface RequestDetailResponse {
+  request: RequestRecordItem;
+  contextBreakdown: ContextBreakdownData | null;
+  prevContextBreakdown: ContextBreakdownData | null;
+  contextDelta: ContextCategoryDelta[];
+  cacheDiagnosis: {
+    tier: 'neutral' | 'healthy' | 'degraded' | 'break';
+    isCacheBreak: boolean;
+    prevCacheHitPct: number | null;
+    currCacheHitPct: number | null;
+    prevCtx: number;
+    currCtx: number;
+    reasons: string[];
+  };
+  turnSteps: RequestNeighborStep[];
+  sessionStats: {
+    totalRequests: number;
+    totalCostUsd: number;
+    totalTokens: number;
+  };
+}
+
+export interface SessionListItem {
+  conversationId: string;
+  title: string;
+  parentConversationId: string;
+  isSubagent: boolean;
+  agentName: string;
+  source: AccountClientSource;
+  projectKey: string;
+  projectName: string;
+  lastModifiedTime: string;
+  lastTs: number;
+  requests: number;
+  inTok: number;
+  outTok: number;
+  cacheRead: number;
+  thinkTok: number;
+  totalTokens: number;
+  costUsd: number;
+  avgTtftSec: number;
+  weightedTps: number;
+  cacheEfficiency: number;
+  breakCount: number;
+  subagentCount: number;
+  models: string[];
+}
+
+export interface SessionsQueryResponse {
+  items: SessionListItem[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
+export interface OfflineSnapshotManifest {
+  generatedAt: number;
+  totalRequestsIndexed: number;
+  exportedRequests: number;
+  chunkSize: number;
+  chunks: Array<{
+    file: string;
+    index: number;
+    count: number;
+    minTs: number;
+    maxTs: number;
+  }>;
 }
 
 declare global {
