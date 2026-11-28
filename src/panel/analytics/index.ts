@@ -202,7 +202,11 @@ function renderRangeDependentViews(
     overview,
     timeCtx,
     activeSessionData,
-    currentAccountScope
+    currentAccountScope,
+    '',
+    '',
+    new Date(),
+    { preserveScroll }
   );
   renderModelTpsChart(overview, timeCtx, activeSessionData);
   renderLatencyTtftDistributionChart(overview, timeCtx, activeSessionData);

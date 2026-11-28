@@ -119,7 +119,9 @@ function bindAnalyticsInteractionTracking(
       if (
         target === document ||
         target === document.documentElement ||
-        (target instanceof Element && target.classList.contains('chart-stage-scrollable'))
+        (target instanceof Element &&
+          (target.classList.contains('chart-stage-scrollable') ||
+            target.classList.contains('quota-heatmap-grid')))
       ) {
         markScrollActive();
       }

@@ -514,4 +514,34 @@ describe('Account Token Consumption UI & Distribution', () => {
     expect(container.innerHTML).toContain('Gemini Models');
     expect(container.innerHTML).not.toContain('Cached Context Capacity');
   });
+
+  test('renderAccountDistribution defaults heatmap scroll to latest date and preserves manual scroll on refresh', () => {
+    const overview = makeBaseOverview();
+    const gridEl = {
+      scrollWidth: 520,
+      clientWidth: 380,
+      scrollLeft: 0
+    };
+    const container = {
+      id: 'analytics-accounts-list',
+      innerHTML: '',
+      querySelector: (selector: string) => (selector === '.quota-heatmap-grid' ? gridEl : null),
+      querySelectorAll: () => []
+    };
+    (globalThis as any).document = {
+      getElementById: (id: string) => (id === 'analytics-accounts-list' ? container : null)
+    };
+
+    renderAccountDistribution(overview, 'last-30-days', null, 'all-time');
+    expect(container.innerHTML).toContain('quota-heatmap-footer');
+    expect(gridEl.scrollLeft).toBe(520);
+
+    // Simulate user scrolling left to inspect older history, then auto-refreshing with preserveScroll
+    gridEl.scrollLeft = 40;
+    overview.accountDistribution![0].cost = 99.0;
+    renderAccountDistribution(overview, 'last-30-days', null, 'all-time', '', '', new Date(), {
+      preserveScroll: true
+    });
+    expect(gridEl.scrollLeft).toBe(40);
+  });
 });

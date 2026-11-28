@@ -1409,6 +1409,10 @@ export function renderQuotaHistoryHeatmap(
       <div class="quota-heatmap-grid">
         ${cellsHtml}
       </div>
+      <div class="quota-heatmap-footer">
+        <span>${dayList[0]}</span>
+        <span>${dayList[dayList.length - 1]}</span>
+      </div>
     </div>
   `;
 }
@@ -1518,6 +1522,46 @@ export function computeAccountDistributionItems(
     });
 }
 
+interface HeatmapScrollState {
+  scrollLeft: number;
+  pinnedToRight: boolean;
+}
+
+function captureHeatmapScrollState(container: HTMLElement): HeatmapScrollState | null {
+  if (container.innerHTML === '' || typeof container.querySelector !== 'function') {
+    return null;
+  }
+  const prevGrid = container.querySelector('.quota-heatmap-grid') as HTMLElement | null;
+  if (!prevGrid || prevGrid.scrollWidth <= prevGrid.clientWidth) {
+    return null;
+  }
+  return {
+    scrollLeft: prevGrid.scrollLeft,
+    pinnedToRight: prevGrid.scrollWidth - prevGrid.clientWidth - prevGrid.scrollLeft <= 24
+  };
+}
+
+function syncHeatmapScroll(
+  container: HTMLElement,
+  savedScrollState: HeatmapScrollState | null
+): void {
+  if (typeof container.querySelector !== 'function') return;
+  const applyScroll = () => {
+    const grid = container.querySelector('.quota-heatmap-grid') as HTMLElement | null;
+    if (!grid) return;
+    if (savedScrollState && !savedScrollState.pinnedToRight) {
+      const maxScroll = Math.max(0, grid.scrollWidth - grid.clientWidth);
+      grid.scrollLeft = Math.max(0, Math.min(maxScroll, savedScrollState.scrollLeft));
+    } else {
+      grid.scrollLeft = grid.scrollWidth;
+    }
+  };
+  applyScroll();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(applyScroll);
+  }
+}
+
 export function renderAccountDistribution(
   overview: GlobalAnalyticsOverview,
   timeContextOrRange: TimeFilterContext | TimeRangeOption,
@@ -1525,10 +1569,14 @@ export function renderAccountDistribution(
   scope: ProjectScopeMode = 'follow',
   customStart = '',
   customEnd = '',
-  now = new Date()
+  now = new Date(),
+  options?: { preserveScroll?: boolean }
 ): void {
   const container = document.getElementById('analytics-accounts-list');
   if (!container) return;
+
+  const preserveScroll = options?.preserveScroll ?? false;
+  const savedScrollState = preserveScroll ? captureHeatmapScrollState(container) : null;
 
   const timeCtx = resolveTimeFilterContext(timeContextOrRange, customStart, customEnd, now);
   const { range } = timeCtx;
@@ -1872,8 +1920,11 @@ export function renderAccountDistribution(
     </div>
     ${overallHeatmapHtml}
   `;
-  setRenderedHtmlIfChanged(container, nextHtml);
+  const didUpdate = setRenderedHtmlIfChanged(container, nextHtml);
   initGlobalTooltipSystem();
+  if (didUpdate || !preserveScroll) {
+    syncHeatmapScroll(container, savedScrollState);
+  }
 }
 
 export function renderModelDistribution(
