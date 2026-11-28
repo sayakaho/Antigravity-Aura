@@ -475,4 +475,43 @@ describe('Account Token Consumption UI & Distribution', () => {
     expect(container.innerHTML).toContain(`${yesterday} · 5h: ~$22.00 · 7d: ~$88.00`);
     expect(container.innerHTML).toContain(`${today} · 5h: ~$30.00 · 7d: ~$110.00`);
   });
+
+  test('renderAccountDistribution shows remaining percentage, window usage, and group in quota tooltip', () => {
+    const overview = makeBaseOverview();
+    overview.accountDistribution![0].quotaCapacity = {
+      status: 'calibrated',
+      fiveHourCost: 30.0,
+      sevenDayCost: 110.0,
+      fiveHourTokens: 200_000_000,
+      sevenDayTokens: 800_000_000,
+      fiveHourUsed: 12_500_000,
+      sevenDayUsed: 150_000_000,
+      fiveHourUsedCost: 4.5,
+      sevenDayUsedCost: 44.0,
+      fiveHourFraction: 0.85,
+      weeklyFraction: 0.60,
+      activeGroupId: 'Gemini Models'
+    };
+
+    const container = {
+      id: 'analytics-accounts-list',
+      innerHTML: '',
+      querySelectorAll: () => []
+    };
+    (globalThis as any).document = {
+      getElementById: (id: string) => (id === 'analytics-accounts-list' ? container : null)
+    };
+
+    renderAccountDistribution(overview, 'last-30-days', null, 'all-time');
+    expect(container.innerHTML).toContain('· 85%');
+    expect(container.innerHTML).toContain('· 60%');
+    expect(container.innerHTML).toContain('Remaining Quota');
+    expect(container.innerHTML).toContain('Window Usage');
+    expect(container.innerHTML).toContain('$4.50 · 12.5M tok');
+    expect(container.innerHTML).toContain('Est. Token Capacity');
+    expect(container.innerHTML).toContain('~200.0M tok');
+    expect(container.innerHTML).toContain('Quota Group');
+    expect(container.innerHTML).toContain('Gemini Models');
+    expect(container.innerHTML).not.toContain('Cached Context Capacity');
+  });
 });

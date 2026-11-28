@@ -64,6 +64,16 @@ export interface QuotaObservationPoint {
   accountTokens?: number;
 }
 
+export interface GroupCalibrationRecord {
+  fiveHourTokens?: number;
+  sevenDayTokens?: number;
+  fiveHourCost?: number;
+  sevenDayCost?: number;
+  sampleCount5h: number;
+  sampleCountWeekly: number;
+  lastUpdated: number;
+}
+
 export interface PersistedCalibrationRecord {
   fiveHourTokens?: number;
   sevenDayTokens?: number;
@@ -72,6 +82,8 @@ export interface PersistedCalibrationRecord {
   sampleCount5h: number;
   sampleCountWeekly: number;
   lastUpdated: number;
+  activeGroupId?: string;
+  byGroup?: Record<string, GroupCalibrationRecord>;
   planDetails?: AccountPlanDetails;
   history?: CalibrationSnapshot[];
   recentTransitions?: QuotaWindowTransition[];
@@ -96,6 +108,9 @@ const MIN_WEEKLY_COST = 20;
 const MAX_WEEKLY_COST = 500;
 
 const MAX_HISTORY_DAYS = 365;
+const TRANSITION_AGGREGATION_COUNT = 6;
+const TRANSITION_AGGREGATION_MAX_AGE_MS = 7 * 86400 * 1000;
+const FALLBACK_COST_PER_M_TOKENS = 0.35;
 
 export function doesModelBelongToQuotaGroup(modelId: string, groupId?: string): boolean {
   if (!groupId || !modelId) return true;
@@ -111,9 +126,64 @@ export function doesModelBelongToQuotaGroup(modelId: string, groupId?: string): 
     g.includes('anthropic') ||
     g.includes('openai')
   ) {
-    return !m.includes('gemini');
+    return m !== 'unknown' && !m.includes('gemini');
   }
   return true;
+}
+
+function normalizeQuotaGroupKey(groupId?: string): string {
+  const g = (groupId || '').trim();
+  return g || 'default';
+}
+
+function aggregateStableWindowCapacity(
+  transitions: QuotaWindowTransition[] | undefined,
+  windowType: '5h' | 'weekly',
+  groupName?: string,
+  nowMs = Date.now()
+): { tokens?: number; cost?: number } {
+  if (!transitions || transitions.length === 0) return {};
+
+  const targetGroup = groupName?.trim();
+  const matching: QuotaWindowTransition[] = [];
+  for (let i = transitions.length - 1; i >= 0; i--) {
+    const t = transitions[i];
+    if (t.windowType !== windowType) continue;
+    if (nowMs - t.timestamp > TRANSITION_AGGREGATION_MAX_AGE_MS) break;
+    if (targetGroup && t.groupName && t.groupName !== targetGroup) continue;
+    if (!(t.deltaFraction > 0) || !(t.deltaTokens > 0)) continue;
+    matching.push(t);
+    if (matching.length >= TRANSITION_AGGREGATION_COUNT) break;
+  }
+
+  if (matching.length === 0) return {};
+
+  // Telescoping sum ratio (ΣΔTokens / ΣΔQ and ΣΔCost / ΣΔQ) cancels boundary timing skew
+  // between async quota RPCs and local SQLite step commits.
+  let sumTokens = 0;
+  let sumDeltaQTokens = 0;
+  let sumCost = 0;
+  let sumDeltaQCost = 0;
+
+  for (const t of matching) {
+    sumTokens += t.deltaTokens;
+    sumDeltaQTokens += t.deltaFraction;
+    if (typeof t.deltaCost === 'number' && t.deltaCost > 0) {
+      sumCost += t.deltaCost;
+      sumDeltaQCost += t.deltaFraction;
+    }
+  }
+
+  const tokens = sumDeltaQTokens > 0 ? Math.round(sumTokens / sumDeltaQTokens) : undefined;
+  let cost: number | undefined;
+  if (sumDeltaQCost > 0 && sumCost > 0) {
+    cost = Math.round((sumCost / sumDeltaQCost) * 100) / 100;
+  } else if (typeof tokens === 'number' && tokens > 0) {
+    const fallbackTotalCost = (tokens * FALLBACK_COST_PER_M_TOKENS) / 1_000_000;
+    cost = Math.round(fallbackTotalCost * 100) / 100;
+  }
+
+  return { tokens, cost };
 }
 
 function isSnapshotCostWithinBounds(h: CalibrationSnapshot): boolean {
@@ -267,12 +337,14 @@ export class QuotaTracker {
   private latestQuotaSummary: RetrieveUserQuotaSummaryResponse | null = null;
   private latestUserStatus: GetUserStatusResponse | null = null;
   private lastFetchTime = 0;
+  private quotaSummaryVersion = 0;
   private inFlightFetch: Promise<RetrieveUserQuotaSummaryResponse | null> | null = null;
   private inFlightUserStatusFetch: Promise<GetUserStatusResponse | null> | null = null;
 
   private readonly baselines = new Map<string, QuotaObservationPoint>();
   private readonly calibrations = new Map<string, PersistedCalibrationRecord>();
   private readonly dirtyAccounts = new Set<string>();
+  private readonly lastObservedSummaryVersionByAccount = new Map<string, number>();
 
   constructor(options?: QuotaTrackerOptions) {
     this.storageDir = options?.storageDir || path.join(os.homedir(), '.gemini', 'antigravity');
@@ -303,6 +375,8 @@ export class QuotaTracker {
     this.latestUserStatus = null;
     this.latestQuotaSummary = null;
     this.lastFetchTime = 0;
+    this.quotaSummaryVersion = 0;
+    this.lastObservedSummaryVersionByAccount.clear();
   }
 
   public getLatestPlanDetails(): AccountPlanDetails | undefined {
@@ -338,6 +412,7 @@ export class QuotaTracker {
   public setLatestQuotaSummaryForTesting(summary: RetrieveUserQuotaSummaryResponse | null): void {
     this.latestQuotaSummary = summary;
     this.lastFetchTime = Date.now();
+    this.quotaSummaryVersion++;
   }
 
   public setLatestUserStatusForTesting(status: GetUserStatusResponse | null): void {
@@ -397,6 +472,43 @@ export class QuotaTracker {
       dirty = true;
     }
 
+    let cleanedByGroup: Record<string, GroupCalibrationRecord> | undefined;
+    if (rec.byGroup && typeof rec.byGroup === 'object') {
+      cleanedByGroup = {};
+      for (const [gKey, gVal] of Object.entries(rec.byGroup)) {
+        if (!gVal || typeof gVal !== 'object') continue;
+        let g5hCost = typeof gVal.fiveHourCost === 'number' ? gVal.fiveHourCost : undefined;
+        let g7dCost = typeof gVal.sevenDayCost === 'number' ? gVal.sevenDayCost : undefined;
+        let g5hTok = typeof gVal.fiveHourTokens === 'number' ? gVal.fiveHourTokens : undefined;
+        let g7dTok = typeof gVal.sevenDayTokens === 'number' ? gVal.sevenDayTokens : undefined;
+        if (typeof g5hCost === 'number' && (g5hCost > MAX_5H_COST || g5hCost < MIN_5H_COST)) {
+          g5hCost = 35.0;
+          dirty = true;
+        }
+        if (typeof g7dCost === 'number' && (g7dCost > MAX_WEEKLY_COST || g7dCost < MIN_WEEKLY_COST)) {
+          g7dCost = 100.0;
+          dirty = true;
+        }
+        if (typeof g5hTok === 'number' && (g5hTok > MAX_5H_TOKENS || g5hTok < MIN_5H_TOKENS)) {
+          g5hTok = 250_000_000;
+          dirty = true;
+        }
+        if (typeof g7dTok === 'number' && (g7dTok > MAX_WEEKLY_TOKENS || g7dTok < MIN_WEEKLY_TOKENS)) {
+          g7dTok = 850_000_000;
+          dirty = true;
+        }
+        cleanedByGroup[gKey] = {
+          fiveHourTokens: g5hTok,
+          sevenDayTokens: g7dTok,
+          fiveHourCost: g5hCost,
+          sevenDayCost: g7dCost,
+          sampleCount5h: typeof gVal.sampleCount5h === 'number' ? gVal.sampleCount5h : 0,
+          sampleCountWeekly: typeof gVal.sampleCountWeekly === 'number' ? gVal.sampleCountWeekly : 0,
+          lastUpdated: typeof gVal.lastUpdated === 'number' ? gVal.lastUpdated : Date.now()
+        };
+      }
+    }
+
     return {
       record: {
         fiveHourTokens,
@@ -406,6 +518,8 @@ export class QuotaTracker {
         sampleCount5h: typeof rec.sampleCount5h === 'number' ? rec.sampleCount5h : 0,
         sampleCountWeekly: typeof rec.sampleCountWeekly === 'number' ? rec.sampleCountWeekly : 0,
         lastUpdated: typeof rec.lastUpdated === 'number' ? rec.lastUpdated : Date.now(),
+        ...(typeof rec.activeGroupId === 'string' ? { activeGroupId: rec.activeGroupId } : {}),
+        ...(cleanedByGroup ? { byGroup: cleanedByGroup } : {}),
         planDetails: rec.planDetails,
         history: cleanedHistory,
         recentTransitions: cleanedTransitions
@@ -591,6 +705,7 @@ export class QuotaTracker {
         if (summary) {
           this.latestQuotaSummary = summary;
           this.lastFetchTime = Date.now();
+          this.quotaSummaryVersion++;
         }
         return this.latestQuotaSummary;
       })
@@ -641,9 +756,383 @@ export class QuotaTracker {
     record.history = normalizeDailyHistory(list);
   }
 
+  private resolveGroupCalibrationView(
+    record: PersistedCalibrationRecord | undefined,
+    activeGroupId?: string
+  ): {
+    fiveHourTokens?: number;
+    sevenDayTokens?: number;
+    fiveHourCost?: number;
+    sevenDayCost?: number;
+    sampleCount5h: number;
+    sampleCountWeekly: number;
+    lastUpdated: number;
+  } {
+    if (!record) {
+      return { sampleCount5h: 0, sampleCountWeekly: 0, lastUpdated: 0 };
+    }
+    if (!activeGroupId) {
+      return {
+        fiveHourTokens: record.fiveHourTokens,
+        sevenDayTokens: record.sevenDayTokens,
+        fiveHourCost: record.fiveHourCost,
+        sevenDayCost: record.sevenDayCost,
+        sampleCount5h: record.sampleCount5h,
+        sampleCountWeekly: record.sampleCountWeekly,
+        lastUpdated: record.lastUpdated
+      };
+    }
+
+    const groupKey = normalizeQuotaGroupKey(activeGroupId);
+    const byGroupEntry = record.byGroup?.[groupKey];
+    if (byGroupEntry) {
+      return byGroupEntry;
+    }
+
+    // Backward compatibility: legacy or 'default' records without an explicit named group
+    // can seed the first resolved named group; only distinct named groups stay isolated.
+    const inferredLegacyGroup =
+      record.activeGroupId ||
+      record.history?.[record.history.length - 1]?.groupName;
+    if (!inferredLegacyGroup || inferredLegacyGroup === 'default' || inferredLegacyGroup === groupKey) {
+      return {
+        fiveHourTokens: record.fiveHourTokens,
+        sevenDayTokens: record.sevenDayTokens,
+        fiveHourCost: record.fiveHourCost,
+        sevenDayCost: record.sevenDayCost,
+        sampleCount5h: record.sampleCount5h,
+        sampleCountWeekly: record.sampleCountWeekly,
+        lastUpdated: record.lastUpdated
+      };
+    }
+
+    return { sampleCount5h: 0, sampleCountWeekly: 0, lastUpdated: record.lastUpdated };
+  }
+
+  private syncGroupIntoRecord(
+    record: PersistedCalibrationRecord,
+    groupKey: string,
+    groupRec: GroupCalibrationRecord
+  ): void {
+    if (!record.byGroup) {
+      record.byGroup = {};
+      const legacyGroup =
+        record.activeGroupId ||
+        record.history?.[record.history.length - 1]?.groupName;
+      if (
+        legacyGroup &&
+        legacyGroup !== groupKey &&
+        (record.fiveHourTokens || record.sevenDayTokens || record.fiveHourCost || record.sevenDayCost)
+      ) {
+        record.byGroup[legacyGroup] = {
+          fiveHourTokens: record.fiveHourTokens,
+          sevenDayTokens: record.sevenDayTokens,
+          fiveHourCost: record.fiveHourCost,
+          sevenDayCost: record.sevenDayCost,
+          sampleCount5h: record.sampleCount5h,
+          sampleCountWeekly: record.sampleCountWeekly,
+          lastUpdated: record.lastUpdated
+        };
+      }
+    }
+    record.byGroup[groupKey] = { ...groupRec };
+    record.activeGroupId = groupKey;
+    record.fiveHourTokens = groupRec.fiveHourTokens;
+    record.sevenDayTokens = groupRec.sevenDayTokens;
+    record.fiveHourCost = groupRec.fiveHourCost;
+    record.sevenDayCost = groupRec.sevenDayCost;
+    record.sampleCount5h = groupRec.sampleCount5h;
+    record.sampleCountWeekly = groupRec.sampleCountWeekly;
+    record.lastUpdated = groupRec.lastUpdated;
+  }
+
+  private processWindowDifferential(params: {
+    windowType: '5h' | 'weekly';
+    account: string;
+    record: PersistedCalibrationRecord;
+    groupRec: GroupCalibrationRecord;
+    baseFrac: number;
+    currFrac: number;
+    baseTokens: number;
+    currTokens: number;
+    baseCost?: number;
+    currCost?: number;
+    groupName?: string;
+    dateKey: string;
+    planDetails?: AccountPlanDetails;
+  }): {
+    updated: boolean;
+    baselineDirty: boolean;
+    nextFrac: number;
+    nextTokens: number;
+    nextCost?: number;
+  } {
+    const {
+      windowType,
+      account,
+      record,
+      groupRec,
+      baseFrac,
+      currFrac,
+      baseTokens,
+      currTokens,
+      baseCost,
+      currCost,
+      groupName,
+      dateKey,
+      planDetails
+    } = params;
+
+    if (currFrac > baseFrac + 0.05) {
+      return {
+        updated: false,
+        baselineDirty: true,
+        nextFrac: currFrac,
+        nextTokens: currTokens,
+        nextCost: currCost
+      };
+    }
+
+    const deltaQ = baseFrac - currFrac;
+    const deltaTokens = currTokens - baseTokens;
+    const deltaCost =
+      typeof currCost === 'number' && typeof baseCost === 'number'
+        ? currCost - baseCost
+        : undefined;
+
+    if (deltaTokens < 0 || (typeof deltaCost === 'number' && deltaCost < 0)) {
+      return {
+        updated: false,
+        baselineDirty: true,
+        nextFrac: currFrac,
+        nextTokens: currTokens,
+        nextCost: currCost
+      };
+    }
+
+    if (
+      deltaQ >= 0.005 &&
+      deltaTokens < 10_000 &&
+      (deltaCost === undefined || deltaCost < 0.02)
+    ) {
+      return {
+        updated: false,
+        baselineDirty: true,
+        nextFrac: currFrac,
+        nextTokens: currTokens,
+        nextCost: currCost
+      };
+    }
+
+    const minDeltaQ = windowType === '5h' ? 0.003 : 0.002;
+    const minDeltaTokens = windowType === '5h' ? 80_000 : 150_000;
+    const minDeltaCost = windowType === '5h' ? 0.15 : 0.25;
+    const isTriggered =
+      deltaQ >= minDeltaQ &&
+      (deltaTokens >= minDeltaTokens || (typeof deltaCost === 'number' && deltaCost >= minDeltaCost));
+
+    if (!isTriggered) {
+      return {
+        updated: false,
+        baselineDirty: false,
+        nextFrac: baseFrac,
+        nextTokens: baseTokens,
+        nextCost: baseCost
+      };
+    }
+
+    const measuredTokens = Math.round(deltaTokens / deltaQ);
+    let measuredCost: number | undefined;
+    if (typeof deltaCost === 'number' && deltaCost > 0) {
+      measuredCost = Math.round((deltaCost / deltaQ) * 100) / 100;
+    } else if (deltaTokens > 0) {
+      const fallbackCost = (deltaTokens * FALLBACK_COST_PER_M_TOKENS) / 1_000_000;
+      measuredCost = Math.round((fallbackCost / deltaQ) * 100) / 100;
+    }
+
+    const minTokens = windowType === '5h' ? MIN_5H_TOKENS : MIN_WEEKLY_TOKENS;
+    const maxTokens = windowType === '5h' ? MAX_5H_TOKENS : MAX_WEEKLY_TOKENS;
+    const minCost = windowType === '5h' ? MIN_5H_COST : MIN_WEEKLY_COST;
+    const maxCost = windowType === '5h' ? MAX_5H_COST : MAX_WEEKLY_COST;
+
+    const tokensValid = measuredTokens >= minTokens && measuredTokens <= maxTokens;
+    const costValid =
+      measuredCost === undefined || (measuredCost >= minCost && measuredCost <= maxCost);
+
+    if (!tokensValid || !costValid) {
+      return {
+        updated: false,
+        baselineDirty: false,
+        nextFrac: baseFrac,
+        nextTokens: baseTokens,
+        nextCost: baseCost
+      };
+    }
+
+    const nowMs = Date.now();
+    if (!record.recentTransitions) record.recentTransitions = [];
+    record.recentTransitions.push({
+      timestamp: nowMs,
+      account,
+      windowType,
+      prevFraction: baseFrac,
+      currFraction: currFrac,
+      deltaFraction: deltaQ,
+      deltaTokens,
+      deltaCost,
+      measuredCapacityTokens: measuredTokens,
+      measuredCapacityCost: measuredCost,
+      ...(groupName ? { groupName } : {})
+    });
+    if (record.recentTransitions.length > 30) {
+      record.recentTransitions = record.recentTransitions.slice(-30);
+    }
+
+    const aggregated = aggregateStableWindowCapacity(
+      record.recentTransitions,
+      windowType,
+      groupName,
+      nowMs
+    );
+    const finalTokens =
+      typeof aggregated.tokens === 'number' &&
+      aggregated.tokens >= minTokens &&
+      aggregated.tokens <= maxTokens
+        ? aggregated.tokens
+        : measuredTokens;
+    const finalCost =
+      typeof aggregated.cost === 'number' &&
+      aggregated.cost >= minCost &&
+      aggregated.cost <= maxCost
+        ? aggregated.cost
+        : measuredCost;
+
+    groupRec.lastUpdated = nowMs;
+    if (windowType === '5h') {
+      groupRec.fiveHourTokens = finalTokens;
+      if (typeof finalCost === 'number') {
+        groupRec.fiveHourCost = finalCost;
+      }
+      groupRec.sampleCount5h++;
+      this.upsertDailyHistory(record, {
+        timestamp: nowMs,
+        dateKey,
+        fiveHourCost: finalCost,
+        fiveHourTokens: finalTokens,
+        userTier: planDetails?.userTierName || planDetails?.userTierId,
+        planName: planDetails?.planName,
+        deltaCost: deltaCost || 0,
+        deltaTokens,
+        deltaQ5h: deltaQ,
+        groupName
+      });
+    } else {
+      groupRec.sevenDayTokens = finalTokens;
+      if (typeof finalCost === 'number') {
+        groupRec.sevenDayCost = finalCost;
+      }
+      groupRec.sampleCountWeekly++;
+      this.upsertDailyHistory(record, {
+        timestamp: nowMs,
+        dateKey,
+        sevenDayCost: finalCost,
+        sevenDayTokens: finalTokens,
+        userTier: planDetails?.userTierName || planDetails?.userTierId,
+        planName: planDetails?.planName,
+        deltaCost: deltaCost || 0,
+        deltaTokens,
+        deltaQWeekly: deltaQ,
+        groupName
+      });
+    }
+
+    return {
+      updated: true,
+      baselineDirty: true,
+      nextFrac: currFrac,
+      nextTokens: currTokens,
+      nextCost: currCost
+    };
+  }
+
+  private enforceWindowPhysicalLowerBound(params: {
+    windowType: '5h' | 'weekly';
+    groupRec: GroupCalibrationRecord;
+    usedTokens: number;
+    usedCost?: number;
+    remainingFraction?: number;
+  }): boolean {
+    const { windowType, groupRec, usedTokens, usedCost, remainingFraction } = params;
+    const is5h = windowType === '5h';
+    const minTokens = is5h ? MIN_5H_TOKENS : MIN_WEEKLY_TOKENS;
+    const maxTokens = is5h ? MAX_5H_TOKENS : MAX_WEEKLY_TOKENS;
+    const minCost = is5h ? MIN_5H_COST : MIN_WEEKLY_COST;
+    const maxCost = is5h ? MAX_5H_COST : MAX_WEEKLY_COST;
+
+    const currCapTokens = is5h ? groupRec.fiveHourTokens : groupRec.sevenDayTokens;
+    const currCapCost = is5h ? groupRec.fiveHourCost : groupRec.sevenDayCost;
+
+    const tokensExceeded =
+      typeof usedTokens === 'number' &&
+      usedTokens > 0 &&
+      usedTokens <= maxTokens &&
+      typeof currCapTokens === 'number' &&
+      currCapTokens < usedTokens;
+
+    const costExceeded =
+      typeof usedCost === 'number' &&
+      usedCost > 0 &&
+      usedCost <= maxCost &&
+      typeof currCapCost === 'number' &&
+      currCapCost < usedCost;
+
+    if (!tokensExceeded && !costExceeded) {
+      return false;
+    }
+
+    // When remainingFraction is known and at least 15% of the bucket is consumed,
+    // extrapolate the physical lower bound (used / (1 - frac)) instead of clamping to used alone.
+    const usedFrac =
+      typeof remainingFraction === 'number' && remainingFraction >= 0 && remainingFraction <= 0.85
+        ? 1 - remainingFraction
+        : 1;
+
+    let changed = false;
+
+    if (typeof usedTokens === 'number' && usedTokens > 0) {
+      const extrapolatedTokens = Math.min(maxTokens, Math.round(usedTokens / usedFrac));
+      if (
+        extrapolatedTokens >= minTokens &&
+        typeof currCapTokens === 'number' &&
+        extrapolatedTokens > currCapTokens &&
+        (tokensExceeded || costExceeded)
+      ) {
+        if (is5h) groupRec.fiveHourTokens = extrapolatedTokens;
+        else groupRec.sevenDayTokens = extrapolatedTokens;
+        changed = true;
+      }
+    }
+
+    if (typeof usedCost === 'number' && usedCost > 0) {
+      const extrapolatedCost = Math.min(maxCost, Math.round((usedCost / usedFrac) * 100) / 100);
+      if (
+        extrapolatedCost >= minCost &&
+        typeof currCapCost === 'number' &&
+        extrapolatedCost > currCapCost &&
+        (tokensExceeded || costExceeded)
+      ) {
+        if (is5h) groupRec.fiveHourCost = extrapolatedCost;
+        else groupRec.sevenDayCost = extrapolatedCost;
+        changed = true;
+      }
+    }
+
+    return changed;
+  }
+
   /**
    * Differential Calibration Algorithm (ΔTokens / ΔQuota)
-   * Captures pure marginal token/cost capacity over incremental quota drops without EMA smoothing.
+   * Uses telescoping transition ratios over recent same-group samples to cancel async boundary skew.
    */
   public recordObservation(
     account: string,
@@ -713,13 +1202,17 @@ export class QuotaTracker {
       baselineDirty = true;
     }
 
-    let updated = false;
-
-    const record = this.calibrations.get(account) || {
+    const effectiveGroupName = activeGroupId || base.activeGroupId;
+    const groupKey = normalizeQuotaGroupKey(effectiveGroupName);
+    const existingRecord = this.calibrations.get(account);
+    const record: PersistedCalibrationRecord = existingRecord || {
       sampleCount5h: 0,
       sampleCountWeekly: 0,
       lastUpdated: Date.now()
     };
+
+    const existingGroupView = this.resolveGroupCalibrationView(existingRecord, effectiveGroupName);
+    const groupRec: GroupCalibrationRecord = { ...existingGroupView };
 
     const planDetails = this.getLatestPlanDetails();
     if (planDetails) {
@@ -727,215 +1220,63 @@ export class QuotaTracker {
     }
 
     const { dateKey } = formatLocalDateAndHourKeys(new Date());
+    let updated = false;
 
-    // 1. Five Hour Differential Window (ΔTokens / ΔQ_5h)
     if (typeof base.frac5h === 'number' && typeof frac5h === 'number') {
-      if (frac5h > base.frac5h + 0.05) {
-        // Window reset occurred on server (e.g. from 20% to 100%)
-        base.frac5h = frac5h;
-        base.base5hTokens = currentAccountTokens;
-        base.base5hCost = currentAccountCost;
+      const res5h = this.processWindowDifferential({
+        windowType: '5h',
+        account,
+        record,
+        groupRec,
+        baseFrac: base.frac5h,
+        currFrac: frac5h,
+        baseTokens: base.base5hTokens ?? base.accountTokens ?? currentAccountTokens,
+        currTokens: currentAccountTokens,
+        baseCost: base.base5hCost,
+        currCost: currentAccountCost,
+        groupName: effectiveGroupName,
+        dateKey,
+        planDetails
+      });
+      if (res5h.baselineDirty) {
+        base.frac5h = res5h.nextFrac;
+        base.base5hTokens = res5h.nextTokens;
+        base.base5hCost = res5h.nextCost;
         baselineDirty = true;
-      } else {
-        const deltaQ5h = base.frac5h - frac5h;
-        const deltaTokens5h =
-          currentAccountTokens - (base.base5hTokens ?? base.accountTokens ?? currentAccountTokens);
-        const deltaCost5h =
-          typeof currentAccountCost === 'number' && typeof base.base5hCost === 'number'
-            ? currentAccountCost - base.base5hCost
-            : undefined;
-
-        if (deltaTokens5h < 0 || (typeof deltaCost5h === 'number' && deltaCost5h < 0)) {
-          // Total token counter shrank (e.g. account/group reassignment); re-anchor baseline cleanly
-          base.frac5h = frac5h;
-          base.base5hTokens = currentAccountTokens;
-          base.base5hCost = currentAccountCost;
-          baselineDirty = true;
-        } else if (
-          deltaQ5h >= 0.005 &&
-          deltaTokens5h < 10_000 &&
-          (deltaCost5h === undefined || deltaCost5h < 0.02)
-        ) {
-          // External/cross-device drain guard: quota dropped without corresponding local usage
-          base.frac5h = frac5h;
-          base.base5hTokens = currentAccountTokens;
-          base.base5hCost = currentAccountCost;
-          baselineDirty = true;
-        } else {
-          // Trigger on either >=0.3% quota drop with 80k tokens OR >=$0.15 cost drop
-          const isTrigger5h =
-            deltaQ5h >= 0.003 &&
-            (deltaTokens5h >= 80_000 || (typeof deltaCost5h === 'number' && deltaCost5h >= 0.15));
-
-          if (isTrigger5h) {
-            const measured5h = Math.round(deltaTokens5h / deltaQ5h);
-            let measured5hCost: number | undefined;
-            if (typeof deltaCost5h === 'number' && deltaCost5h > 0) {
-              measured5hCost = Math.round((deltaCost5h / deltaQ5h) * 100) / 100;
-            } else if (deltaTokens5h > 0) {
-              const fallbackCost = (deltaTokens5h * 0.35) / 1_000_000;
-              measured5hCost = Math.round((fallbackCost / deltaQ5h) * 100) / 100;
-            }
-
-            const tokensValid = measured5h >= MIN_5H_TOKENS && measured5h <= MAX_5H_TOKENS;
-            const costValid =
-              measured5hCost === undefined ||
-              (measured5hCost >= MIN_5H_COST && measured5hCost <= MAX_5H_COST);
-
-            if (tokensValid && costValid) {
-              // Direct latest measurement (no EMA smoothing) so budget changes are immediately visible
-              if (typeof measured5hCost === 'number') {
-                record.fiveHourCost = measured5hCost;
-              }
-              record.fiveHourTokens = measured5h;
-              record.sampleCount5h++;
-              record.lastUpdated = Date.now();
-
-              this.upsertDailyHistory(record, {
-                timestamp: record.lastUpdated,
-                dateKey,
-                fiveHourCost: measured5hCost,
-                fiveHourTokens: measured5h,
-                userTier: planDetails?.userTierName || planDetails?.userTierId,
-                planName: planDetails?.planName,
-                deltaCost: deltaCost5h || 0,
-                deltaTokens: deltaTokens5h,
-                deltaQ5h,
-                groupName: activeGroupId || base.activeGroupId
-              });
-
-              if (!record.recentTransitions) record.recentTransitions = [];
-              record.recentTransitions.push({
-                timestamp: record.lastUpdated,
-                account,
-                windowType: '5h',
-                prevFraction: base.frac5h,
-                currFraction: frac5h,
-                deltaFraction: deltaQ5h,
-                deltaTokens: deltaTokens5h,
-                deltaCost: deltaCost5h,
-                measuredCapacityTokens: measured5h,
-                measuredCapacityCost: measured5hCost
-              });
-              if (record.recentTransitions.length > 30) {
-                record.recentTransitions = record.recentTransitions.slice(-30);
-              }
-
-              base.frac5h = frac5h;
-              base.base5hTokens = currentAccountTokens;
-              base.base5hCost = currentAccountCost;
-              base.accountTokens = currentAccountTokens;
-              base.timestamp = record.lastUpdated;
-              updated = true;
-              baselineDirty = true;
-            }
-          }
-        }
+      }
+      if (res5h.updated) {
+        base.accountTokens = currentAccountTokens;
+        base.timestamp = groupRec.lastUpdated;
+        updated = true;
       }
     }
 
-    // 2. Weekly Differential Window (ΔTokens / ΔQ_weekly)
     if (typeof base.fracWeekly === 'number' && typeof fracWeekly === 'number') {
-      if (fracWeekly > base.fracWeekly + 0.05) {
-        // Weekly window reset occurred on server
-        base.fracWeekly = fracWeekly;
-        base.baseWeeklyTokens = currentAccountTokens;
-        base.baseWeeklyCost = currentAccountCost;
+      const resWeekly = this.processWindowDifferential({
+        windowType: 'weekly',
+        account,
+        record,
+        groupRec,
+        baseFrac: base.fracWeekly,
+        currFrac: fracWeekly,
+        baseTokens: base.baseWeeklyTokens ?? base.accountTokens ?? currentAccountTokens,
+        currTokens: currentAccountTokens,
+        baseCost: base.baseWeeklyCost,
+        currCost: currentAccountCost,
+        groupName: effectiveGroupName,
+        dateKey,
+        planDetails
+      });
+      if (resWeekly.baselineDirty) {
+        base.fracWeekly = resWeekly.nextFrac;
+        base.baseWeeklyTokens = resWeekly.nextTokens;
+        base.baseWeeklyCost = resWeekly.nextCost;
         baselineDirty = true;
-      } else {
-        const deltaQWeekly = base.fracWeekly - fracWeekly;
-        const deltaTokensWeekly =
-          currentAccountTokens - (base.baseWeeklyTokens ?? base.accountTokens ?? currentAccountTokens);
-        const deltaCostWeekly =
-          typeof currentAccountCost === 'number' && typeof base.baseWeeklyCost === 'number'
-            ? currentAccountCost - base.baseWeeklyCost
-            : undefined;
-
-        if (deltaTokensWeekly < 0 || (typeof deltaCostWeekly === 'number' && deltaCostWeekly < 0)) {
-          base.fracWeekly = fracWeekly;
-          base.baseWeeklyTokens = currentAccountTokens;
-          base.baseWeeklyCost = currentAccountCost;
-          baselineDirty = true;
-        } else if (
-          deltaQWeekly >= 0.005 &&
-          deltaTokensWeekly < 10_000 &&
-          (deltaCostWeekly === undefined || deltaCostWeekly < 0.02)
-        ) {
-          base.fracWeekly = fracWeekly;
-          base.baseWeeklyTokens = currentAccountTokens;
-          base.baseWeeklyCost = currentAccountCost;
-          baselineDirty = true;
-        } else {
-          // Trigger on either >=0.2% quota drop with 150k tokens OR >=$0.25 cost drop
-          const isTriggerWeekly =
-            deltaQWeekly >= 0.002 &&
-            (deltaTokensWeekly >= 150_000 || (typeof deltaCostWeekly === 'number' && deltaCostWeekly >= 0.25));
-
-          if (isTriggerWeekly) {
-            const measuredWeekly = Math.round(deltaTokensWeekly / deltaQWeekly);
-            let measuredWeeklyCost: number | undefined;
-            if (typeof deltaCostWeekly === 'number' && deltaCostWeekly > 0) {
-              measuredWeeklyCost = Math.round((deltaCostWeekly / deltaQWeekly) * 100) / 100;
-            } else if (deltaTokensWeekly > 0) {
-              const fallbackCost = (deltaTokensWeekly * 0.35) / 1_000_000;
-              measuredWeeklyCost = Math.round((fallbackCost / deltaQWeekly) * 100) / 100;
-            }
-
-            const tokensValid =
-              measuredWeekly >= MIN_WEEKLY_TOKENS && measuredWeekly <= MAX_WEEKLY_TOKENS;
-            const costValid =
-              measuredWeeklyCost === undefined ||
-              (measuredWeeklyCost >= MIN_WEEKLY_COST && measuredWeeklyCost <= MAX_WEEKLY_COST);
-
-            if (tokensValid && costValid) {
-              // Direct latest measurement (no EMA smoothing) so budget changes are immediately visible
-              if (typeof measuredWeeklyCost === 'number') {
-                record.sevenDayCost = measuredWeeklyCost;
-              }
-              record.sevenDayTokens = measuredWeekly;
-              record.sampleCountWeekly++;
-              record.lastUpdated = Date.now();
-
-              this.upsertDailyHistory(record, {
-                timestamp: record.lastUpdated,
-                dateKey,
-                sevenDayCost: measuredWeeklyCost,
-                sevenDayTokens: measuredWeekly,
-                userTier: planDetails?.userTierName || planDetails?.userTierId,
-                planName: planDetails?.planName,
-                deltaCost: deltaCostWeekly || 0,
-                deltaTokens: deltaTokensWeekly,
-                deltaQWeekly,
-                groupName: activeGroupId || base.activeGroupId
-              });
-
-              if (!record.recentTransitions) record.recentTransitions = [];
-              record.recentTransitions.push({
-                timestamp: record.lastUpdated,
-                account,
-                windowType: 'weekly',
-                prevFraction: base.fracWeekly,
-                currFraction: fracWeekly,
-                deltaFraction: deltaQWeekly,
-                deltaTokens: deltaTokensWeekly,
-                deltaCost: deltaCostWeekly,
-                measuredCapacityTokens: measuredWeekly,
-                measuredCapacityCost: measuredWeeklyCost
-              });
-              if (record.recentTransitions.length > 30) {
-                record.recentTransitions = record.recentTransitions.slice(-30);
-              }
-
-              base.fracWeekly = fracWeekly;
-              base.baseWeeklyTokens = currentAccountTokens;
-              base.baseWeeklyCost = currentAccountCost;
-              base.accountTokens = currentAccountTokens;
-              base.timestamp = record.lastUpdated;
-              updated = true;
-              baselineDirty = true;
-            }
-          }
-        }
+      }
+      if (resWeekly.updated) {
+        base.accountTokens = currentAccountTokens;
+        base.timestamp = groupRec.lastUpdated;
+        updated = true;
       }
     }
 
@@ -944,6 +1285,7 @@ export class QuotaTracker {
     }
 
     if (updated) {
+      this.syncGroupIntoRecord(record, groupKey, groupRec);
       this.calibrations.set(account, record);
       this.dirtyAccounts.add(account);
       this.saveCalibrations();
@@ -979,8 +1321,11 @@ export class QuotaTracker {
         sevenDayCost: record?.sevenDayCost,
         fiveHourUsed: undefined,
         sevenDayUsed: undefined,
+        fiveHourUsedCost: undefined,
+        sevenDayUsedCost: undefined,
         fiveHourFraction: undefined,
         weeklyFraction: undefined,
+        activeGroupId: record?.activeGroupId,
         status: isCalibrated ? 'calibrated' : 'calibrating',
         userTier: planDetails?.userTierName || planDetails?.userTierId,
         planName: planDetails?.planName,
@@ -1001,8 +1346,15 @@ export class QuotaTracker {
       preferredModelId
     );
 
-    // CRITICAL: Drive differential calibration ONLY for the currently active account.
-    if (typeof totalAccountTokens === 'number') {
+    // CRITICAL: Drive differential calibration ONLY for the currently active account
+    // and only when a fresh quota summary snapshot has arrived to prevent async skew.
+    const lastObservedVer = this.lastObservedSummaryVersionByAccount.get(account);
+    if (
+      typeof totalAccountTokens === 'number' &&
+      this.latestQuotaSummary &&
+      lastObservedVer !== this.quotaSummaryVersion
+    ) {
+      this.lastObservedSummaryVersionByAccount.set(account, this.quotaSummaryVersion);
       this.recordObservation(
         account,
         totalAccountTokens,
@@ -1019,61 +1371,38 @@ export class QuotaTracker {
       lastUpdated: Date.now()
     };
 
-    let updated = false;
+    const groupKey = normalizeQuotaGroupKey(activeGroupId);
+    const groupRec: GroupCalibrationRecord = {
+      ...this.resolveGroupCalibrationView(this.calibrations.get(account), activeGroupId)
+    };
 
-    // Physical Invariant Enforcer for active account: capacity cannot be less than observed window usage
-    if (
-      typeof cost5h === 'number' &&
-      cost5h > 0 &&
-      cost5h <= MAX_5H_COST &&
-      record.fiveHourCost &&
-      record.fiveHourCost < cost5h
-    ) {
-      record.fiveHourCost = Math.round(cost5h * 100) / 100;
-      updated = true;
-    }
-    if (
-      typeof cost7d === 'number' &&
-      cost7d > 0 &&
-      cost7d <= MAX_WEEKLY_COST &&
-      record.sevenDayCost &&
-      record.sevenDayCost < cost7d
-    ) {
-      record.sevenDayCost = Math.round(cost7d * 100) / 100;
-      updated = true;
-    }
-    if (
-      typeof tokens5h === 'number' &&
-      tokens5h > 0 &&
-      tokens5h <= MAX_5H_TOKENS &&
-      record.fiveHourTokens &&
-      record.fiveHourTokens < tokens5h
-    ) {
-      record.fiveHourTokens = tokens5h;
-      updated = true;
-    }
-    if (
-      typeof tokens7d === 'number' &&
-      tokens7d > 0 &&
-      tokens7d <= MAX_WEEKLY_TOKENS &&
-      record.sevenDayTokens &&
-      record.sevenDayTokens < tokens7d
-    ) {
-      record.sevenDayTokens = tokens7d;
-      updated = true;
-    }
+    const updated5h = this.enforceWindowPhysicalLowerBound({
+      windowType: '5h',
+      groupRec,
+      usedTokens: tokens5h,
+      usedCost: cost5h,
+      remainingFraction: frac5h
+    });
+    const updated7d = this.enforceWindowPhysicalLowerBound({
+      windowType: 'weekly',
+      groupRec,
+      usedTokens: tokens7d,
+      usedCost: cost7d,
+      remainingFraction: fracWeekly
+    });
 
-    if (updated) {
-      record.lastUpdated = Date.now();
+    if (updated5h || updated7d) {
+      groupRec.lastUpdated = Date.now();
+      this.syncGroupIntoRecord(record, groupKey, groupRec);
       const planDetails = record.planDetails || this.getLatestPlanDetails();
       const { dateKey } = formatLocalDateAndHourKeys(new Date());
       this.upsertDailyHistory(record, {
         timestamp: record.lastUpdated,
         dateKey,
-        fiveHourCost: record.fiveHourCost,
-        fiveHourTokens: record.fiveHourTokens,
-        sevenDayCost: record.sevenDayCost,
-        sevenDayTokens: record.sevenDayTokens,
+        fiveHourCost: groupRec.fiveHourCost,
+        fiveHourTokens: groupRec.fiveHourTokens,
+        sevenDayCost: groupRec.sevenDayCost,
+        sevenDayTokens: groupRec.sevenDayTokens,
         userTier: planDetails?.userTierName || planDetails?.userTierId,
         planName: planDetails?.planName,
         deltaCost: 0,
@@ -1087,21 +1416,24 @@ export class QuotaTracker {
 
     const planDetails = record?.planDetails || this.getLatestPlanDetails();
     const isCalibrated = !!(
-      record?.fiveHourTokens ||
-      record?.sevenDayTokens ||
-      record?.fiveHourCost ||
-      record?.sevenDayCost
+      groupRec.fiveHourTokens ||
+      groupRec.sevenDayTokens ||
+      groupRec.fiveHourCost ||
+      groupRec.sevenDayCost
     );
 
     return {
-      fiveHourTokens: record?.fiveHourTokens,
-      sevenDayTokens: record?.sevenDayTokens,
-      fiveHourCost: record?.fiveHourCost,
-      sevenDayCost: record?.sevenDayCost,
+      fiveHourTokens: groupRec.fiveHourTokens,
+      sevenDayTokens: groupRec.sevenDayTokens,
+      fiveHourCost: groupRec.fiveHourCost,
+      sevenDayCost: groupRec.sevenDayCost,
       fiveHourUsed: tokens5h,
       sevenDayUsed: tokens7d,
+      fiveHourUsedCost: typeof cost5h === 'number' ? Math.round(cost5h * 100) / 100 : undefined,
+      sevenDayUsedCost: typeof cost7d === 'number' ? Math.round(cost7d * 100) / 100 : undefined,
       fiveHourFraction: frac5h,
       weeklyFraction: fracWeekly,
+      activeGroupId,
       status: isCalibrated ? 'calibrated' : 'calibrating',
       userTier: planDetails?.userTierName || planDetails?.userTierId,
       planName: planDetails?.planName,

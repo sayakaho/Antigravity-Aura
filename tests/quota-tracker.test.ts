@@ -98,7 +98,7 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     } catch {}
   });
 
-  test('reflects latest differential measurement directly without EMA smoothing', () => {
+  test('aggregates recent transitions via telescoping ratio to smooth out async timing skew', () => {
     const tmpDir = path.join(os.tmpdir(), `aura-direct-test-${Date.now()}-${Math.random()}`);
     const tracker = new QuotaTracker({ storageDir: tmpDir });
     const account = 'direct@example.com';
@@ -113,17 +113,17 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     expect(rec?.fiveHourCost).toBe(30.0);
 
     // Second sample: 1.2M tokens / 0.01 drop = 120M, $0.45 / 0.01 = $45.00
-    // No EMA smoothing: directly reflects latest measurement
+    // Telescoping ratio across both transitions: (1M + 1.2M) / 0.02 = 110M, ($0.30 + $0.45) / 0.02 = $37.50
     tracker.recordObservation(account, 12_200_000, 0.78, 0.9, 10.75);
     rec = tracker.getCalibrationRecord(account);
-    expect(rec?.fiveHourTokens).toBe(120_000_000);
-    expect(rec?.fiveHourCost).toBe(45.0);
+    expect(rec?.fiveHourTokens).toBe(110_000_000);
+    expect(rec?.fiveHourCost).toBe(37.5);
     expect(rec?.sampleCount5h).toBe(2);
 
     // Same-day history snapshots should merge into a single daily entry rather than appending duplicates
     expect(rec?.history?.length).toBe(1);
-    expect(rec?.history?.[0].fiveHourCost).toBe(45.0);
-    expect(rec?.history?.[0].fiveHourTokens).toBe(120_000_000);
+    expect(rec?.history?.[0].fiveHourCost).toBe(37.5);
+    expect(rec?.history?.[0].fiveHourTokens).toBe(110_000_000);
 
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -598,6 +598,200 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     const accStat = overview.accountDistribution?.find((a) => a.account === 'dev@example.com');
     expect(accStat?.quotaCapacity?.fiveHourUsed).toBe(1_000_000);
     expect(accStat?.quotaCapacity?.sevenDayUsed).toBe(1_800_000);
+    expect(accStat?.quotaCapacity?.fiveHourUsedCost).toBe(2.0);
+    expect(accStat?.quotaCapacity?.sevenDayUsedCost).toBe(5.0);
+    expect(accStat?.quotaCapacity?.activeGroupId).toBe('Gemini Models');
+
+    accountTracker.close();
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('isolates calibrated budgets per quota group and extrapolates physical lower bound using remaining fraction', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-group-iso-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'iso@example.com';
+
+    // Calibrate Gemini Models: 5h = $30, 7d = $100
+    tracker.recordObservation(account, 10_000_000, 0.90, 0.90, 10.0, 'Gemini Models');
+    tracker.recordObservation(account, 10_600_000, 0.88, 0.89, 10.6, 'Gemini Models');
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBe(30.0);
+    expect(tracker.getCalibrationRecord(account)?.sevenDayCost).toBe(60.0);
+
+    // Switch to Claude and GPT models with its own lower budget ($20 / $70)
+    tracker.recordObservation(account, 10_600_000, 0.95, 0.95, 10.6, 'Claude and GPT models');
+    tracker.recordObservation(account, 11_000_000, 0.93, 0.94, 11.0, 'Claude and GPT models');
+    expect(tracker.getCalibrationRecord(account)?.byGroup?.['Claude and GPT models']?.fiveHourCost).toBe(20.0);
+    expect(tracker.getCalibrationRecord(account)?.byGroup?.['Gemini Models']?.fiveHourCost).toBe(30.0);
+
+    // Querying Gemini Models while remainingFraction=0.40 (60% used) and usedCost=$120 (> $60)
+    // must extrapolate lower bound as 120 / 0.60 = $200.00 (not clamp to $120.00) and keep Gemini group separate.
+    tracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.50, resetTime: new Date(Date.now() + 3600_000).toISOString() },
+              { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.40, resetTime: new Date(Date.now() + 5 * 86400_000).toISOString() }
+            ]
+          }
+        ]
+      }
+    });
+
+    const geminiCap = tracker.getAccountQuotaCapacity(
+      account,
+      20_000_000,
+      120_000_000,
+      undefined,
+      undefined,
+      10.0,
+      120.0,
+      true,
+      'gemini-4-hydrogen'
+    );
+    expect(geminiCap.activeGroupId).toBe('Gemini Models');
+    expect(geminiCap.fiveHourCost).toBe(30.0);
+    expect(geminiCap.sevenDayCost).toBe(200.0);
+    expect(geminiCap.sevenDayTokens).toBe(200_000_000);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('uses monotonic accountGroupTotals so 10-day recentAccountSteps rollover does not shrink observation totals', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-monotonic-${Date.now()}-${Math.random()}`);
+    const quotaTracker = new QuotaTracker({ storageDir: tmpDir });
+    const accountTracker = new AccountTracker({
+      storageDir: tmpDir,
+      resolveAuthoritativeAccount: () => 'mono@example.com'
+    });
+
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    const reset5h = new Date(nowMs + 4 * 3600 * 1000).toISOString();
+    const resetWk = new Date(nowMs + 6 * 86400 * 1000).toISOString();
+
+    quotaTracker.setLatestUserStatusForTesting({ userStatus: { email: 'mono@example.com' } });
+    quotaTracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.90, resetTime: reset5h },
+              { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.95, resetTime: resetWk }
+            ]
+          }
+        ]
+      }
+    });
+
+    // Entry has 10M historical Gemini tokens in accountGroupTotals, even though recentAccountSteps only has 1M
+    const entry1: CacheEntry = {
+      sig: 's1',
+      inTok: 10_000_000,
+      outTok: 0,
+      cacheRead: 0,
+      thinkTok: 0,
+      ttft: 1,
+      stream: 1,
+      reqCount: 2,
+      lastModified: nowMs,
+      dailyAccountStats: {
+        '2026-11-28': {
+          'mono@example.com': {
+            account: 'mono@example.com',
+            inTok: 10_000_000,
+            outTok: 0,
+            cacheRead: 0,
+            thinkTok: 0,
+            requests: 2,
+            cost: 10.0,
+            conversationIds: ['c1']
+          }
+        }
+      },
+      accountGroupTotals: {
+        'mono@example.com': {
+          gemini: { tokens: 10_000_000, cost: 10.0 },
+          other: { tokens: 5_000_000, cost: 20.0 }
+        }
+      },
+      recentAccountSteps: [
+        { ts: nowSec - 600, acc: 'mono@example.com', modelId: 'gemini-4-hydrogen', tokens: 1_000_000, cost: 1.0 }
+      ]
+    };
+
+    const summaryList = [
+      {
+        conversationId: 'c1',
+        title: 'Test',
+        stepCount: 2,
+        lastModifiedTime: new Date(nowMs).toISOString(),
+        projectId: 'p1',
+        agentName: '',
+        workspaceUris: '',
+        status: 'done',
+        parentConversationId: '',
+        nestingDepth: 0
+      }
+    ];
+
+    buildGlobalOverview({
+      summaries: summaryList,
+      sessionTree: buildSessionTreeIndex([]),
+      entries: new Map([['c1', entry1]]),
+      accountTracker,
+      quotaTracker,
+      homeDir: tmpDir
+    });
+
+    // Simulate old recent step aging out of recentAccountSteps while new Gemini step (+500k, +$0.50) arrives
+    // and quota drops 1% (0.90 -> 0.89). accountGroupTotals increases monotonically to 10.5M / $10.50.
+    const entry2: CacheEntry = {
+      ...entry1,
+      accountGroupTotals: {
+        'mono@example.com': {
+          gemini: { tokens: 10_500_000, cost: 10.5 },
+          other: { tokens: 5_000_000, cost: 20.0 }
+        }
+      },
+      recentAccountSteps: [
+        { ts: nowSec - 10, acc: 'mono@example.com', modelId: 'gemini-4-hydrogen', tokens: 500_000, cost: 0.5 }
+      ]
+    };
+
+    quotaTracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.89, resetTime: reset5h },
+              { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.95, resetTime: resetWk }
+            ]
+          }
+        ]
+      }
+    });
+
+    const ov2 = buildGlobalOverview({
+      summaries: summaryList,
+      sessionTree: buildSessionTreeIndex([]),
+      entries: new Map([['c1', entry2]]),
+      accountTracker,
+      quotaTracker,
+      homeDir: tmpDir
+    });
+
+    const acc = ov2.accountDistribution?.find((a) => a.account === 'mono@example.com');
+    expect(acc?.quotaCapacity?.status).toBe('calibrated');
+    expect(acc?.quotaCapacity?.fiveHourTokens).toBe(50_000_000);
+    expect(acc?.quotaCapacity?.fiveHourCost).toBe(50.0);
 
     accountTracker.close();
     try {

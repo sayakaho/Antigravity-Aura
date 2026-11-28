@@ -212,6 +212,7 @@ export interface QuotaWindowTransition {
   deltaCost?: number;
   measuredCapacityTokens: number;
   measuredCapacityCost?: number;
+  groupName?: string;
 }
 
 export interface AccountQuotaCapacity {
@@ -221,8 +222,11 @@ export interface AccountQuotaCapacity {
   sevenDayCost?: number;
   fiveHourUsed?: number;
   sevenDayUsed?: number;
+  fiveHourUsedCost?: number;
+  sevenDayUsedCost?: number;
   fiveHourFraction?: number;
   weeklyFraction?: number;
+  activeGroupId?: string;
   status: 'calibrated' | 'calibrating';
   userTier?: string;
   planName?: string;

@@ -49,7 +49,7 @@ import {
 
 export type { CacheEntry, TokenBreakdown, ModelBucket };
 
-const CACHE_FILE_NAME = 'aura_analytics_cache_v19.json';
+const CACHE_FILE_NAME = 'aura_analytics_cache_v20.json';
 
 function isLegacyCacheFile(fileName: string): boolean {
   return (

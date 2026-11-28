@@ -718,15 +718,37 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
   const nowMs = now.getTime();
   const nowSec = Math.floor(nowMs / 1000);
 
-  // Collect exact step-level samples (for precision window slicing & group filtering)
+  // Collect exact step-level samples (for precision window slicing & group filtering),
+  // monotonic all-time per-account group totals (for drift-free differential calibration),
   // and identify each account's most recently used modelId.
   const recentStepsByAccount = new Map<
     string,
     Array<{ ts: number; modelId: string; tokens: number; cost: number }>
   >();
+  const accountGroupTotalsByAccount = new Map<
+    string,
+    Record<string, { tokens: number; cost: number }>
+  >();
   const latestModelByAccount = new Map<string, { ts: number; modelId: string }>();
 
   for (const entry of entries.values()) {
+    if (entry.accountGroupTotals) {
+      for (const [acc, groups] of Object.entries(entry.accountGroupTotals)) {
+        let accGroups = accountGroupTotalsByAccount.get(acc);
+        if (!accGroups) {
+          accGroups = {};
+          accountGroupTotalsByAccount.set(acc, accGroups);
+        }
+        for (const [gKey, tot] of Object.entries(groups)) {
+          if (!accGroups[gKey]) {
+            accGroups[gKey] = { tokens: 0, cost: 0 };
+          }
+          accGroups[gKey].tokens += tot.tokens;
+          accGroups[gKey].cost += tot.cost;
+        }
+      }
+    }
+
     if (!entry.recentAccountSteps) continue;
     for (const st of entry.recentAccountSteps) {
       let arr = recentStepsByAccount.get(st.acc);
@@ -743,6 +765,24 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     }
   }
 
+  function resolveMonotonicGroupObservation(
+    accGroups: Record<string, { tokens: number; cost: number }>,
+    activeGroupId?: string
+  ): { tokens: number; cost: number } {
+    const matchesGemini = doesModelBelongToQuotaGroup('gemini-test', activeGroupId);
+    const matchesOther = doesModelBelongToQuotaGroup('claude-test', activeGroupId);
+    let tokens = 0;
+    let cost = 0;
+    for (const [bucket, tot] of Object.entries(accGroups)) {
+      if (bucket === 'gemini' && !matchesGemini) continue;
+      if (bucket === 'other' && !matchesOther) continue;
+      if (bucket === 'unknown' && activeGroupId && (!matchesGemini || !matchesOther)) continue;
+      tokens += tot.tokens;
+      cost += tot.cost;
+    }
+    return { tokens, cost };
+  }
+
   function parseHourKeyInterval(hourKey: string): { startMs: number; endMs: number } {
     const [datePart, timePart] = hourKey.split(' ');
     if (!datePart || !timePart) return { startMs: 0, endMs: 0 };
@@ -752,11 +792,25 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     return { startMs, endMs: startMs + 3600 * 1000 - 1 };
   }
 
+  function computeIntervalOverlapRatio(
+    startMs: number,
+    endMs: number,
+    windowStartMs: number,
+    windowEndMs: number
+  ): number {
+    const overlapStart = Math.max(startMs, windowStartMs);
+    const overlapEnd = Math.min(endMs, windowEndMs);
+    if (overlapEnd < overlapStart) return 0;
+    const span = endMs - startMs + 1;
+    if (span <= 0) return 0;
+    return Math.min(1, (overlapEnd - overlapStart + 1) / span);
+  }
+
   for (const [acc, item] of Object.entries(globalAccountMap)) {
     if (!item.isUntracked) {
       const shouldCalibrate = liveLsEmail
         ? acc.toLowerCase() === liveLsEmail.toLowerCase()
-        : acc === currentAccount;
+        : Boolean(currentAccount && acc.toLowerCase() === currentAccount.toLowerCase());
 
       if (shouldCalibrate) {
         const preferredModelId = latestModelByAccount.get(acc)?.modelId;
@@ -786,40 +840,35 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             }
           }
         } else {
-          // Fallback for environments without step-level samples (e.g. legacy caches or mock tests)
-          const active5HourKeys: string[] = [];
-          const activeWeeklyHourKeys: string[] = [];
-
+          // Fallback for environments without step-level samples (e.g. legacy caches or mock tests).
+          // Weight hourly buckets by their overlap with the exact rolling/discrete window to avoid full-hour overcounting.
+          let matchedAny5hHour = false;
           for (const hk of Object.keys(globalHourlyAccountStats)) {
+            const st = globalHourlyAccountStats[hk]?.[acc];
+            if (!st) continue;
             const { startMs, endMs } = parseHourKeyInterval(hk);
-            if (endMs >= windowStart5hMs && startMs <= nowMs) {
-              active5HourKeys.push(hk);
+            const ratio5h = computeIntervalOverlapRatio(startMs, endMs, windowStart5hMs, nowMs);
+            if (ratio5h > 0) {
+              matchedAny5hHour = true;
+              tokens5h += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio5h);
+              cost5h += (st.cost || 0) * ratio5h;
             }
-            if (endMs >= windowStartWeeklyMs && startMs <= nowMs) {
-              activeWeeklyHourKeys.push(hk);
+            const ratio7d = computeIntervalOverlapRatio(startMs, endMs, windowStartWeeklyMs, nowMs);
+            if (ratio7d > 0) {
+              tokens7d += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio7d);
+              cost7d += (st.cost || 0) * ratio7d;
             }
           }
 
-          if (active5HourKeys.length === 0) {
+          if (!matchedAny5hHour) {
             for (let i = 0; i < 5; i++) {
               const d = new Date(nowMs - i * 3600 * 1000);
-              active5HourKeys.push(formatLocalDateAndHourKeys(d).hourKey);
-            }
-          }
-
-          for (const hk of active5HourKeys) {
-            const st = globalHourlyAccountStats[hk]?.[acc];
-            if (st) {
-              tokens5h += st.inTok + st.outTok + st.cacheRead;
-              cost5h += st.cost || 0;
-            }
-          }
-
-          for (const hk of activeWeeklyHourKeys) {
-            const st = globalHourlyAccountStats[hk]?.[acc];
-            if (st) {
-              tokens7d += st.inTok + st.outTok + st.cacheRead;
-              cost7d += st.cost || 0;
+              const hk = formatLocalDateAndHourKeys(d).hourKey;
+              const st = globalHourlyAccountStats[hk]?.[acc];
+              if (st) {
+                tokens5h += st.inTok + st.outTok + st.cacheRead;
+                cost5h += st.cost || 0;
+              }
             }
           }
 
@@ -837,11 +886,16 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
           }
         }
 
-        // Compute group-scoped cumulative tokens/cost when recent step attribution is available,
-        // so differential ΔTokens / ΔQ only measures usage belonging to the active quota group.
+        // Prefer monotonic all-time per-group totals so differential baselines never shrink
+        // when 10-day recentAccountSteps roll over.
         let observationTokens = item.totalTokens;
         let observationCost = item.cost;
-        if (accountRecentSteps && accountRecentSteps.length > 0 && activeGroupId) {
+        const accGroupTotals = accountGroupTotalsByAccount.get(acc);
+        if (accGroupTotals) {
+          const resolved = resolveMonotonicGroupObservation(accGroupTotals, activeGroupId);
+          observationTokens = resolved.tokens;
+          observationCost = resolved.cost;
+        } else if (accountRecentSteps && accountRecentSteps.length > 0 && activeGroupId) {
           let groupRecentTokens = 0;
           let groupRecentCost = 0;
           for (const st of accountRecentSteps) {

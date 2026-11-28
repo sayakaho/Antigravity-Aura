@@ -18,7 +18,13 @@ import {
   extractToolInfo,
   openDb
 } from '../sqlite-proto';
-import type { AccountStepSample, CacheEntry, ModelBucket, TokenBreakdown } from './types';
+import type {
+  AccountStepSample,
+  CacheEntry,
+  GroupTokenCostTotal,
+  ModelBucket,
+  TokenBreakdown
+} from './types';
 
 export type { CacheEntry, ModelBucket, TokenBreakdown };
 
@@ -285,6 +291,7 @@ export function parseSessionCacheEntry(
     const hourlyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
     const dailyAccountStats: Record<string, Record<string, AccountDailyStat>> = {};
     const hourlyAccountStats: Record<string, Record<string, AccountHourlyStat>> = {};
+    const accountGroupTotals: Record<string, Record<string, GroupTokenCostTotal>> = {};
     const recentAccountSteps: AccountStepSample[] = [];
     const recentCutoffSec = Math.floor(Date.now() / 1000) - 10 * 86400;
 
@@ -457,12 +464,26 @@ export function parseSessionCacheEntry(
         1,
         stepCost
       );
+      const stepTokens = parsed.inTok + parsed.outTok + parsed.cacheRead;
+      const groupBucket =
+        modelKey === 'unknown'
+          ? 'unknown'
+          : modelKey.toLowerCase().includes('gemini')
+            ? 'gemini'
+            : 'other';
+      if (!accountGroupTotals[account]) accountGroupTotals[account] = {};
+      if (!accountGroupTotals[account][groupBucket]) {
+        accountGroupTotals[account][groupBucket] = { tokens: 0, cost: 0 };
+      }
+      accountGroupTotals[account][groupBucket].tokens += stepTokens;
+      accountGroupTotals[account][groupBucket].cost += stepCost;
+
       if (stepTs >= recentCutoffSec) {
         recentAccountSteps.push({
           ts: stepTs,
           acc: account,
           modelId: modelKey,
-          tokens: parsed.inTok + parsed.outTok + parsed.cacheRead,
+          tokens: stepTokens,
           cost: stepCost
         });
       }
@@ -488,6 +509,7 @@ export function parseSessionCacheEntry(
       hourlyModelStats,
       dailyAccountStats,
       hourlyAccountStats,
+      accountGroupTotals,
       recentAccountSteps,
       tools,
       dailyTools,

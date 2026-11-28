@@ -37,6 +37,11 @@ export interface AccountStepSample {
   cost: number;
 }
 
+export interface GroupTokenCostTotal {
+  tokens: number;
+  cost: number;
+}
+
 export interface CacheEntry {
   sig: string;
   source?: AccountClientSource;
@@ -67,6 +72,7 @@ export interface CacheEntry {
   validTurnCount?: number;
   dailyAccountStats?: Record<string, Record<string, AccountDailyStat>>;
   hourlyAccountStats?: Record<string, Record<string, AccountHourlyStat>>;
+  accountGroupTotals?: Record<string, Record<string, GroupTokenCostTotal>>;
   recentAccountSteps?: AccountStepSample[];
 }
 

@@ -1593,16 +1593,66 @@ export function renderAccountDistribution(
       let quotaHtml = '';
       if (a.quotaCapacity) {
         if (a.quotaCapacity.status === 'calibrated') {
+          const cap = a.quotaCapacity;
           const cost5h =
-            a.quotaCapacity.fiveHourCost ??
-            (a.quotaCapacity.fiveHourTokens
-              ? Math.round(((a.quotaCapacity.fiveHourTokens * 0.35) / 1_000_000) * 100) / 100
+            cap.fiveHourCost ??
+            (cap.fiveHourTokens
+              ? Math.round(((cap.fiveHourTokens * 0.35) / 1_000_000) * 100) / 100
               : undefined);
           const cost7d =
-            a.quotaCapacity.sevenDayCost ??
-            (a.quotaCapacity.sevenDayTokens
-              ? Math.round(((a.quotaCapacity.sevenDayTokens * 0.35) / 1_000_000) * 100) / 100
+            cap.sevenDayCost ??
+            (cap.sevenDayTokens
+              ? Math.round(((cap.sevenDayTokens * 0.35) / 1_000_000) * 100) / 100
               : undefined);
+
+          const buildWindowRowsHtml = (
+            usedTokens?: number,
+            usedCost?: number,
+            frac?: number,
+            capTokens?: number,
+            groupId?: string
+          ): string => {
+            const rows: string[] = [];
+            if (typeof frac === 'number') {
+              rows.push(`
+                <div class="tooltip-row">
+                  <span class="tooltip-label">Remaining Quota</span>
+                  <span class="tooltip-val">${(frac * 100).toFixed(1)}%</span>
+                </div>
+              `);
+            }
+            if (typeof usedTokens === 'number' || typeof usedCost === 'number') {
+              const costPart = typeof usedCost === 'number' ? `$${usedCost.toFixed(2)}` : '';
+              const tokPart =
+                typeof usedTokens === 'number' ? `${formatCompactNumber(usedTokens)} tok` : '';
+              const val = [costPart, tokPart].filter(Boolean).join(' · ');
+              if (val) {
+                rows.push(`
+                  <div class="tooltip-row">
+                    <span class="tooltip-label">Window Usage</span>
+                    <span class="tooltip-val">${val}</span>
+                  </div>
+                `);
+              }
+            }
+            if (typeof capTokens === 'number' && capTokens > 0) {
+              rows.push(`
+                <div class="tooltip-row">
+                  <span class="tooltip-label">Est. Token Capacity</span>
+                  <span class="tooltip-val">~${formatCompactNumber(capTokens)} tok</span>
+                </div>
+              `);
+            }
+            if (groupId) {
+              rows.push(`
+                <div class="tooltip-row">
+                  <span class="tooltip-label">Quota Group</span>
+                  <span class="tooltip-val">${escapeHtml(groupId)}</span>
+                </div>
+              `);
+            }
+            return rows.join('');
+          };
 
           const tip5hHtml = cost5h !== undefined
             ? `
@@ -1611,14 +1661,7 @@ export function renderAccountDistribution(
                   <span class="tooltip-title">5-Hour Rolling Budget</span>
                   <span class="tooltip-cost-tag">~$${cost5h.toFixed(2)}</span>
                 </div>
-                <div class="tooltip-row">
-                  <span class="tooltip-label">Cached Context Capacity</span>
-                  <span class="tooltip-val">~${Math.round(cost5h / 0.0000001 / 1_000_000)}M+ tok</span>
-                </div>
-                <div class="tooltip-row">
-                  <span class="tooltip-label">Raw Prompt Capacity</span>
-                  <span class="tooltip-val">~${Math.round(cost5h / 0.00000125 / 1_000_000)}M tok</span>
-                </div>
+                ${buildWindowRowsHtml(cap.fiveHourUsed, cap.fiveHourUsedCost, cap.fiveHourFraction, cap.fiveHourTokens, cap.activeGroupId)}
               </div>
             `
             : '';
@@ -1630,19 +1673,29 @@ export function renderAccountDistribution(
                   <span class="tooltip-title">7-Day Rolling Budget</span>
                   <span class="tooltip-cost-tag">~$${cost7d.toFixed(2)}</span>
                 </div>
+                ${buildWindowRowsHtml(cap.sevenDayUsed, cap.sevenDayUsedCost, cap.weeklyFraction, cap.sevenDayTokens, cap.activeGroupId) || `
                 <div class="tooltip-row">
                   <span class="tooltip-label">Rolling Cycle</span>
                   <span class="tooltip-val">7 Days (Weekly)</span>
-                </div>
+                </div>`}
               </div>
             `
             : '';
 
+          const rem5hSuffix =
+            typeof cap.fiveHourFraction === 'number'
+              ? ` · ${Math.round(cap.fiveHourFraction * 100)}%`
+              : '';
+          const rem7dSuffix =
+            typeof cap.weeklyFraction === 'number'
+              ? ` · ${Math.round(cap.weeklyFraction * 100)}%`
+              : '';
+
           const pill5h = cost5h !== undefined
-            ? `<span class="account-quota-pill" data-tooltip-html="${escapeHtml(tip5hHtml)}">5h <strong>~$${cost5h.toFixed(2)}</strong></span>`
+            ? `<span class="account-quota-pill" data-tooltip-html="${escapeHtml(tip5hHtml)}">5h <strong>~$${cost5h.toFixed(2)}</strong>${rem5hSuffix}</span>`
             : `<span class="account-quota-pill account-quota-calibrating">5h: Calibrating...</span>`;
           const pill7d = cost7d !== undefined
-            ? `<span class="account-quota-pill" data-tooltip-html="${escapeHtml(tip7dHtml)}">7d <strong>~$${cost7d.toFixed(2)}</strong></span>`
+            ? `<span class="account-quota-pill" data-tooltip-html="${escapeHtml(tip7dHtml)}">7d <strong>~$${cost7d.toFixed(2)}</strong>${rem7dSuffix}</span>`
             : `<span class="account-quota-pill account-quota-calibrating">7d: Calibrating...</span>`;
           quotaHtml = `
             <div class="account-quota-pills">
