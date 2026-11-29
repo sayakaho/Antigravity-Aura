@@ -262,6 +262,178 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     expect(sessVm!.showCacheOverlay).toBe(true);
     expect(sessVm!.bars).toHaveLength(1);
     expect(sessVm!.scatterSamples).toHaveLength(1);
+
+    // Empty range must not leak global all-time p50TokPerSec
+    const emptyYesterday = buildOverviewViewModel(
+      { ...overview, p50TokPerSec: 180 },
+      null,
+      { range: 'yesterday', now: fixedNow }
+    );
+    expect(emptyYesterday!.requests).toBe(0);
+    expect(emptyYesterday!.p50Tps).toBe(0);
+  });
+
+  test('buildOverviewViewModel computes All Time range, KPI deltas, and timeline model/account stacks', () => {
+    const overview = makeOverview();
+    const fixedNow = new Date('2026-11-09T12:00:00');
+    // Extend fixture with an earlier baseline day (2026-10-15) and prior-to-yesterday day (2026-11-07)
+    const extended: GlobalAnalyticsOverview = {
+      ...overview,
+      timeRangeSeries: [
+        {
+          date: '2026-10-15',
+          inputTok: 1000,
+          outTok: 500,
+          cacheRead: 2000,
+          thinkTok: 50,
+          requests: 2,
+          userTurns: 1,
+          effOutTok: 400,
+          effSec: 4,
+          ttftSum: 3.0,
+          ttftCount: 2,
+          turnDurSum: 6.0,
+          validTurnCount: 1
+        },
+        {
+          date: '2026-11-07',
+          inputTok: 2000,
+          outTok: 500,
+          cacheRead: 4000,
+          thinkTok: 50,
+          requests: 2,
+          userTurns: 1,
+          effOutTok: 500,
+          effSec: 5,
+          ttftSum: 6.0,
+          ttftCount: 2,
+          turnDurSum: 8.0,
+          validTurnCount: 1
+        },
+        ...overview.timeRangeSeries
+      ],
+      dailyModelStats: {
+        '2026-10-15': {
+          'claude-opus-4-6': {
+            modelId: 'claude-opus-4-6',
+            modelName: 'Claude Opus 4.6',
+            inTok: 1000,
+            outTok: 500,
+            cacheRead: 2000,
+            thinkTok: 50,
+            streamSec: 4,
+            ttftSec: 3.0,
+            effOutTok: 400,
+            effSec: 4,
+            requests: 2
+          }
+        },
+        '2026-11-07': {
+          'claude-opus-4-6': {
+            modelId: 'claude-opus-4-6',
+            modelName: 'Claude Opus 4.6',
+            inTok: 2000,
+            outTok: 500,
+            cacheRead: 4000,
+            thinkTok: 50,
+            streamSec: 5,
+            ttftSec: 6.0,
+            effOutTok: 500,
+            effSec: 5,
+            requests: 2
+          }
+        },
+        ...overview.dailyModelStats
+      },
+      dailyAccountStats: {
+        '2026-11-07': {
+          'day@example.com': {
+            account: 'day@example.com',
+            inTok: 2000,
+            outTok: 500,
+            cacheRead: 4000,
+            thinkTok: 50,
+            cost: 0.2,
+            requests: 2,
+            conversationIds: ['c0']
+          }
+        },
+        ...overview.dailyAccountStats
+      }
+    };
+
+    const allTime = buildOverviewViewModel(extended, null, { range: 'all-time', now: fixedNow });
+    expect(allTime).not.toBeNull();
+    expect(allTime!.timeCtx.startDate).toBe('2026-10-15');
+    expect(allTime!.timeCtx.endDate).toBe('2026-11-09');
+    expect(allTime!.requests).toBe(10);
+    expect(allTime!.deltas).toBeUndefined();
+    const firstBar = allTime!.bars[0];
+    const lastBar = allTime!.bars[allTime!.bars.length - 1];
+    expect(firstBar.models?.[0]?.key).toBe('claude-opus-4-6');
+    expect(lastBar.models?.[0]?.key).toBe('gemini-3.8-flash');
+    expect(lastBar.accounts?.[0]?.key).toBe('day@example.com');
+    expect(lastBar.cost).toBeGreaterThan(0);
+
+    // Daily Today vs Yesterday deltas (Today 5.0s TTFT vs Yesterday 1.0s => slower TTFT is negative)
+    const noHourly = {
+      ...extended,
+      hourlySeries: undefined,
+      hourlyModelStats: undefined,
+      hourlyAccountStats: undefined
+    };
+    const todaySingleDay = buildOverviewViewModel(noHourly, null, {
+      range: 'today',
+      now: fixedNow
+    });
+    expect(todaySingleDay!.deltas?.comparisonLabel).toBe('vs yesterday');
+    expect(todaySingleDay!.deltas?.requests).toMatchObject({
+      text: '+100%',
+      direction: 'up',
+      polarity: 'neutral'
+    });
+    expect(todaySingleDay!.deltas?.avgTtft).toMatchObject({
+      text: '+4.00s',
+      direction: 'up',
+      polarity: 'negative'
+    });
+    expect(todaySingleDay!.deltas?.avgTps).toMatchObject({
+      text: '+100%',
+      direction: 'up',
+      polarity: 'positive'
+    });
+
+    // Yesterday vs prior day: 1.0s TTFT vs 3.0s => faster TTFT is positive
+    const yesterdayDelta = buildOverviewViewModel(noHourly, null, {
+      range: 'yesterday',
+      now: fixedNow
+    });
+    expect(yesterdayDelta!.deltas?.comparisonLabel).toBe('vs prior day');
+    expect(yesterdayDelta!.deltas?.avgTtft).toMatchObject({
+      text: '-2.00s',
+      direction: 'down',
+      polarity: 'positive'
+    });
+  });
+
+  test('web app defaults to overview tab and caches overview view model', () => {
+    const webIndex = fs.readFileSync(path.join(SRC_ROOT, 'web', 'index.ts'), 'utf8');
+    expect(webIndex).toContain("this.activeTab = 'overview';");
+    expect(webIndex).toContain('visitedTabs.has(\'overview\')');
+
+    const overviewView = fs.readFileSync(path.join(SRC_ROOT, 'web', 'views', 'overview-view.ts'), 'utf8');
+    expect(overviewView).toContain('protected willUpdate(');
+    expect(overviewView).toContain('content-visibility: auto');
+    expect(overviewView).toContain("val: 'all-time'");
+    expect(overviewView).toContain('kpi-delta');
+
+    const timelineChart = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'timeline-chart.ts'),
+      'utf8'
+    );
+    expect(timelineChart).toContain('timeline-mode-change');
+    expect(timelineChart).toContain('Models');
+    expect(timelineChart).toContain('Accounts');
   });
 
   test('enforces clean dependency direction across web, panel, and shared/analytics', () => {

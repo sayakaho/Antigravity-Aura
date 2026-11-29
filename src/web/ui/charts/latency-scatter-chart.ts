@@ -58,7 +58,7 @@ export class AuraLatencyScatterChartElement extends ResponsiveSvgChartElement {
     if (!this.samples || this.samples.length === 0) {
       return html`
         <div class="chart-shell">
-          <h3 class="title">Latency vs. TTFT Distribution</h3>
+          <h2 class="title">Latency vs. TTFT Distribution</h2>
           <div class="svg-measure"><div class="empty">No turn latency samples in range.</div></div>
         </div>
       `;
@@ -69,7 +69,7 @@ export class AuraLatencyScatterChartElement extends ResponsiveSvgChartElement {
     if (valid.length === 0) {
       return html`
         <div class="chart-shell">
-          <h3 class="title">Latency vs. TTFT Distribution</h3>
+          <h2 class="title">Latency vs. TTFT Distribution</h2>
           <div class="svg-measure"><div class="empty">No valid latency samples in range.</div></div>
         </div>
       `;
@@ -116,19 +116,19 @@ export class AuraLatencyScatterChartElement extends ResponsiveSvgChartElement {
       <div class="chart-shell">
         <div class="header">
           <div>
-            <h3 class="title">Latency vs. TTFT Distribution</h3>
+            <h2 class="title">Latency vs. TTFT Distribution</h2>
             <div class="subtitle">
               X: TTFT (s) · Y: Total Duration (s) · Plotting ${inBounds.length} of ${valid.length} turns
             </div>
           </div>
           <div class="legend tabular-nums">
-            <span class="legend-item"><i class="dot" style="background:var(--md-sys-color-primary)"></i>Turns</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:var(--md-sys-color-primary)"></i>Turns</span>
             <span class="legend-item" style="color:#3B82F6;font-weight:600;">
-              <i class="dot" style="background:#3B82F6"></i>
+              <i class="dot" aria-hidden="true" style="background:#3B82F6"></i>
               P50 (${p50Ttft.toFixed(1)}s · ${p50Lat.toFixed(1)}s)
             </span>
             <span class="legend-item" style="color:#F59E0B;font-weight:600;">
-              <i class="dot" style="background:#F59E0B"></i>
+              <i class="dot" aria-hidden="true" style="background:#F59E0B"></i>
               P95 (${p95Ttft.toFixed(1)}s · ${p95Lat.toFixed(1)}s)
             </span>
           </div>
@@ -149,6 +149,8 @@ export class AuraLatencyScatterChartElement extends ResponsiveSvgChartElement {
             height="${height}"
             viewBox="0 0 ${svgW} ${height}"
             preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label="Latency versus TTFT scatter plot for ${inBounds.length} turns, P50 ${p50Lat.toFixed(1)}s, P95 ${p95Lat.toFixed(1)}s"
             style="cursor:crosshair"
           >
             ${[0.25, 0.5, 0.75, 1].map((f) => {

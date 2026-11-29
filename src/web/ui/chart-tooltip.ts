@@ -87,7 +87,7 @@ export class AuraChartTooltipElement extends LitElement {
         0 10px 28px rgba(0, 0, 0, 0.2),
         0 2px 6px rgba(0, 0, 0, 0.12);
       font-family: var(--aura-sans, sans-serif);
-      font-size: 11.5px;
+      font-size: 0.71875rem;
       line-height: 1.45;
       font-variant-numeric: tabular-nums;
       pointer-events: none;
@@ -156,7 +156,7 @@ export class AuraChartTooltipElement extends LitElement {
       display: flex;
       gap: 10px;
       flex-wrap: wrap;
-      font-size: 11px;
+      font-size: 0.6875rem;
     }
   `;
 

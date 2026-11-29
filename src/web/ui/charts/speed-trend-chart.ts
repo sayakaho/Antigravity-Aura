@@ -72,7 +72,7 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
     if (!this.series || this.series.length === 0) {
       return html`
         <div class="chart-shell">
-          <h3 class="title">${this.title}</h3>
+          <h2 class="title">${this.title}</h2>
           <div class="svg-measure"><div class="empty">No throughput samples in range.</div></div>
         </div>
       `;
@@ -126,14 +126,14 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
       <div class="chart-shell">
         <div class="header">
           <div>
-            <h3 class="title">${this.title}</h3>
+            <h2 class="title">${this.title}</h2>
             <div class="subtitle">Hover curve points to compare model generation speed (tok/s)</div>
           </div>
           <div class="legend">
             ${topModels.map(
               ([mId, meta]) => html`
                 <span class="legend-item">
-                  <i class="dot" style="background:${colorMap.get(mId)}"></i>
+                  <i class="dot" aria-hidden="true" style="background:${colorMap.get(mId)}"></i>
                   ${meta.modelName}
                 </span>
               `
@@ -155,6 +155,8 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
             height="${height}"
             viewBox="0 0 ${svgW} ${height}"
             preserveAspectRatio="xMidYMid meet"
+            role="img"
+            aria-label="${this.title} across ${this.series.length} intervals and ${topModels.length} models"
             style="cursor:crosshair"
           >
             ${[0.25, 0.5, 0.75, 1].map((f) => {

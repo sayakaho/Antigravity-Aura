@@ -1,8 +1,16 @@
 import { buildSessionOverviewSeries } from '../cache-health';
-import { canonicalizeTool, getModelPricingRates } from '../catalog';
-import { formatDateLabel } from '../format';
+import {
+  canonicalizeTool,
+  canonicalModelName,
+  getAccountColor,
+  getModelColor,
+  getModelPricingRates
+} from '../catalog';
+import { formatDateLabel, formatLocalDateKey } from '../format';
 import { computeBucketTps, computeStepTps, computeWeightedTps } from '../tps';
 import type {
+  AccountDailyStat,
+  AccountHourlyStat,
   AccountTokenStat,
   GlobalAnalyticsOverview,
   ModelDailyStat,
@@ -10,11 +18,41 @@ import type {
 } from '../../types';
 import {
   createTimeFilterContext,
+  generateContinuousDateList,
+  getComparisonWindow,
   type TimeFilterContext,
   type TimeRangeOption
 } from './time-range';
 
 export type OverviewScopeMode = 'follow' | 'all-time';
+export type OverviewDeltaDirection = 'up' | 'down' | 'flat';
+export type OverviewDeltaPolarity = 'positive' | 'negative' | 'neutral';
+
+export interface OverviewTimelineBucket {
+  key: string;
+  label: string;
+  color: string;
+  tokens: number;
+  requests: number;
+  cost: number;
+}
+
+export interface OverviewKpiDelta {
+  text: string;
+  direction: OverviewDeltaDirection;
+  polarity: OverviewDeltaPolarity;
+  ariaLabel: string;
+}
+
+export interface OverviewKpiDeltas {
+  comparisonLabel: string;
+  tokens?: OverviewKpiDelta;
+  cost?: OverviewKpiDelta;
+  cacheEff?: OverviewKpiDelta;
+  avgTps?: OverviewKpiDelta;
+  avgTtft?: OverviewKpiDelta;
+  requests?: OverviewKpiDelta;
+}
 
 export interface OverviewBarPoint {
   label: string;
@@ -24,6 +62,9 @@ export interface OverviewBarPoint {
   outTok: number;
   thinkTok: number;
   requests: number;
+  cost?: number;
+  models?: OverviewTimelineBucket[];
+  accounts?: OverviewTimelineBucket[];
   tps?: number;
   ttft?: number;
   cacheHitPct?: number | null;
@@ -101,6 +142,7 @@ export interface OverviewViewModel {
   avgTtft: number;
   avgDur: number;
   totalCost: number;
+  deltas?: OverviewKpiDeltas;
   bars: OverviewBarPoint[];
   showCacheOverlay: boolean;
   models: OverviewModelSummary[];
@@ -203,6 +245,290 @@ function accumulateModelSlots(
   return { models, speedSeries, totalCost };
 }
 
+const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DAY_MS = 86_400_000;
+
+function resolveAllTimeContext(overview: GlobalAnalyticsOverview, now = new Date()): TimeFilterContext {
+  const keys = new Set<string>();
+  for (const d of overview.timeRangeSeries || []) {
+    if (DATE_KEY_RE.test(d.date)) keys.add(d.date);
+  }
+  const statMaps = [
+    overview.dailyModelStats,
+    overview.dailyToolStats,
+    overview.dailySubagentStats,
+    overview.dailyProjectStats,
+    overview.dailyAccountStats
+  ];
+  for (const map of statMaps) {
+    if (!map) continue;
+    for (const dk of Object.keys(map)) {
+      if (DATE_KEY_RE.test(dk)) keys.add(dk);
+    }
+  }
+  const sorted = Array.from(keys).sort();
+  if (sorted.length === 0) {
+    const today = formatLocalDateKey(now);
+    return {
+      range: 'all-time',
+      customStart: '',
+      customEnd: '',
+      startDate: today,
+      endDate: today,
+      dates: [today],
+      now
+    };
+  }
+  const startDate = sorted[0];
+  const endDate = sorted[sorted.length - 1];
+  const spanDays =
+    Math.round((new Date(`${endDate}T00:00:00`).getTime() - new Date(`${startDate}T00:00:00`).getTime()) / DAY_MS) + 1;
+  const dates = spanDays <= 731 ? generateContinuousDateList(startDate, endDate) : sorted;
+  return {
+    range: 'all-time',
+    customStart: '',
+    customEnd: '',
+    startDate,
+    endDate,
+    dates,
+    now
+  };
+}
+
+interface WindowAggregateSummary {
+  totalTokens: number;
+  rawPrompt: number;
+  cacheEff: number;
+  avgTps: number;
+  avgTtft: number;
+  ttftCount: number;
+  requests: number;
+  totalCost: number;
+}
+
+function summarizeDailyDates(
+  overview: GlobalAnalyticsOverview,
+  dateKeys: string[]
+): WindowAggregateSummary {
+  const dayMap = new Map((overview.timeRangeSeries || []).map((d) => [d.date, d]));
+  let inTok = 0;
+  let outTok = 0;
+  let cacheRead = 0;
+  let requests = 0;
+  let effOut = 0;
+  let effSec = 0;
+  let ttftSum = 0;
+  let ttftCount = 0;
+  let totalCost = 0;
+
+  for (const dk of dateKeys) {
+    const d = dayMap.get(dk);
+    if (d) {
+      inTok += d.inputTok;
+      outTok += d.outTok;
+      cacheRead += d.cacheRead;
+      requests += d.requests;
+      effOut += d.effOutTok || 0;
+      effSec += d.effSec || 0;
+      ttftSum += d.ttftSum || 0;
+      ttftCount += d.ttftCount || 0;
+    }
+    const dayModels = overview.dailyModelStats?.[dk];
+    if (dayModels) {
+      for (const [mId, st] of Object.entries(dayModels)) {
+        totalCost += estimateModelCost(mId, st.modelName || mId, st.inTok, st.outTok, st.cacheRead);
+      }
+    }
+  }
+
+  // Fallback to hourly series when a single-day fixture only populates hourly buckets
+  if (requests === 0 && dateKeys.length === 1 && overview.hourlySeries?.length) {
+    const targetDate = dateKeys[0];
+    for (const h of overview.hourlySeries) {
+      if (!h.hourKey.startsWith(targetDate)) continue;
+      inTok += h.inputTok;
+      outTok += h.outTok;
+      cacheRead += h.cacheRead;
+      requests += h.requests;
+      effOut += h.effOutTok || 0;
+      effSec += h.effSec || 0;
+      ttftSum += h.ttftSum || 0;
+      ttftCount += h.ttftCount || 0;
+    }
+    if (overview.hourlyModelStats) {
+      totalCost = 0;
+      for (const [hk, hourModels] of Object.entries(overview.hourlyModelStats)) {
+        if (!hk.startsWith(targetDate)) continue;
+        for (const [mId, st] of Object.entries(hourModels)) {
+          totalCost += estimateModelCost(mId, st.modelName || mId, st.inTok, st.outTok, st.cacheRead);
+        }
+      }
+    }
+  }
+
+  const rawPrompt = inTok + cacheRead;
+  return {
+    totalTokens: inTok + outTok + cacheRead,
+    rawPrompt,
+    cacheEff: rawPrompt > 0 ? Math.round((cacheRead / rawPrompt) * 1000) / 10 : 0,
+    avgTps: computeWeightedTps(effOut, effSec),
+    avgTtft: ttftCount > 0 ? Math.round((ttftSum / ttftCount) * 100) / 100 : 0,
+    ttftCount,
+    requests,
+    totalCost
+  };
+}
+
+function buildPctDelta(
+  curr: number,
+  prev: number,
+  metricLabel: string,
+  comparisonLabel: string,
+  higherIsBetter: boolean | null
+): OverviewKpiDelta | undefined {
+  if (prev <= 0) return undefined;
+  const rawPct = ((curr - prev) / prev) * 100;
+  if (Math.abs(rawPct) < 0.05) {
+    return {
+      text: '0%',
+      direction: 'flat',
+      polarity: 'neutral',
+      ariaLabel: `${metricLabel} unchanged ${comparisonLabel}`
+    };
+  }
+  const absPct = Math.abs(rawPct);
+  const rounded = absPct >= 10 ? Math.round(absPct) : Math.round(absPct * 10) / 10;
+  const direction: OverviewDeltaDirection = rawPct > 0 ? 'up' : 'down';
+  const polarity: OverviewDeltaPolarity =
+    higherIsBetter === null
+      ? 'neutral'
+      : (rawPct > 0) === higherIsBetter
+        ? 'positive'
+        : 'negative';
+  return {
+    text: `${rawPct > 0 ? '+' : '-'}${rounded}%`,
+    direction,
+    polarity,
+    ariaLabel: `${metricLabel} ${direction} ${rounded}% ${comparisonLabel}`
+  };
+}
+
+function computeKpiDeltas(
+  overview: GlobalAnalyticsOverview,
+  timeCtx: TimeFilterContext,
+  currTotals: WindowAggregateSummary
+): OverviewKpiDeltas | undefined {
+  const win = getComparisonWindow(timeCtx);
+  if (!win) return undefined;
+
+  const prev = summarizeDailyDates(overview, win.previousDates);
+  const curr =
+    timeCtx.range === 'this-week' || timeCtx.range === 'this-month'
+      ? summarizeDailyDates(overview, win.currentDates)
+      : currTotals;
+  if (prev.requests <= 0 || curr.requests <= 0) return undefined;
+
+  let cacheEff: OverviewKpiDelta | undefined;
+  if (curr.rawPrompt > 0 && prev.rawPrompt > 0) {
+    const diffPp = Math.round((curr.cacheEff - prev.cacheEff) * 10) / 10;
+    const direction: OverviewDeltaDirection = diffPp > 0 ? 'up' : diffPp < 0 ? 'down' : 'flat';
+    const polarity: OverviewDeltaPolarity =
+      diffPp > 0 ? 'positive' : diffPp < 0 ? 'negative' : 'neutral';
+    cacheEff = {
+      text: diffPp === 0 ? '0.0pp' : `${diffPp > 0 ? '+' : ''}${diffPp.toFixed(1)}pp`,
+      direction,
+      polarity,
+      ariaLabel:
+        diffPp === 0
+          ? `Cache efficiency unchanged ${win.label}`
+          : `Cache efficiency ${direction} ${Math.abs(diffPp).toFixed(1)} percentage points ${win.label}`
+    };
+  }
+
+  let avgTtft: OverviewKpiDelta | undefined;
+  if (curr.ttftCount > 0 && prev.ttftCount > 0) {
+    const diffSec = Math.round((curr.avgTtft - prev.avgTtft) * 100) / 100;
+    const direction: OverviewDeltaDirection = diffSec > 0 ? 'up' : diffSec < 0 ? 'down' : 'flat';
+    // Faster TTFT (negative diff) is healthy
+    const polarity: OverviewDeltaPolarity =
+      diffSec < 0 ? 'positive' : diffSec > 0 ? 'negative' : 'neutral';
+    avgTtft = {
+      text: diffSec === 0 ? '0.00s' : `${diffSec > 0 ? '+' : ''}${diffSec.toFixed(2)}s`,
+      direction,
+      polarity,
+      ariaLabel:
+        diffSec === 0
+          ? `Average TTFT unchanged ${win.label}`
+          : `Average TTFT ${diffSec < 0 ? 'faster' : 'slower'} by ${Math.abs(diffSec).toFixed(2)} seconds ${win.label}`
+    };
+  }
+
+  return {
+    comparisonLabel: win.label,
+    tokens: buildPctDelta(curr.totalTokens, prev.totalTokens, 'Total tokens', win.label, null),
+    cost: buildPctDelta(curr.totalCost, prev.totalCost, 'Estimated cost', win.label, null),
+    cacheEff,
+    avgTps:
+      curr.avgTps > 0 && prev.avgTps > 0
+        ? buildPctDelta(curr.avgTps, prev.avgTps, 'Throughput', win.label, true)
+        : undefined,
+    avgTtft,
+    requests: buildPctDelta(curr.requests, prev.requests, 'Requests', win.label, null)
+  };
+}
+
+function buildSlotDimensions(
+  modelBucket: Record<string, ModelDailyStat> | undefined,
+  accountBucket: Record<string, AccountDailyStat | AccountHourlyStat> | undefined,
+  modelColorMap: Map<string, { label: string; color: string }>,
+  accountColorMap: Map<string, string>
+): {
+  cost: number;
+  models: OverviewTimelineBucket[];
+  accounts: OverviewTimelineBucket[];
+} {
+  let slotCost = 0;
+  const models: OverviewTimelineBucket[] = [];
+  if (modelBucket) {
+    for (const [mId, st] of Object.entries(modelBucket)) {
+      const tokens = st.inTok + st.outTok + st.cacheRead;
+      const cost = estimateModelCost(mId, st.modelName || mId, st.inTok, st.outTok, st.cacheRead);
+      slotCost += cost;
+      if (tokens <= 0 && st.requests <= 0 && cost <= 0) continue;
+      const meta = modelColorMap.get(mId);
+      models.push({
+        key: mId,
+        label: meta?.label || st.modelName || canonicalModelName(mId),
+        color: meta?.color || getModelColor(mId, models.length),
+        tokens,
+        requests: st.requests,
+        cost
+      });
+    }
+    models.sort((a, b) => b.tokens - a.tokens);
+  }
+
+  const accounts: OverviewTimelineBucket[] = [];
+  if (accountBucket) {
+    for (const [acc, st] of Object.entries(accountBucket)) {
+      const tokens = st.inTok + st.outTok + st.cacheRead;
+      const cost = st.cost || 0;
+      if (tokens <= 0 && st.requests <= 0 && cost <= 0) continue;
+      accounts.push({
+        key: acc,
+        label: acc,
+        color: accountColorMap.get(acc) || getAccountColor(accounts.length),
+        tokens,
+        requests: st.requests,
+        cost
+      });
+    }
+    accounts.sort((a, b) => b.tokens - a.tokens);
+  }
+
+  return { cost: slotCost, models, accounts };
+}
+
 /**
  * Pure domain transformer building a unified Overview view-model from raw telemetry payloads.
  */
@@ -215,12 +541,15 @@ export function buildOverviewViewModel(
 
   const projectScope = options.projectScope ?? 'follow';
   const accountScope = options.accountScope ?? 'follow';
-  const timeCtx = createTimeFilterContext(
-    options.range,
-    options.customStart ?? '',
-    options.customEnd ?? '',
-    options.now
-  );
+  const timeCtx =
+    options.range === 'all-time'
+      ? resolveAllTimeContext(overview, options.now)
+      : createTimeFilterContext(
+          options.range,
+          options.customStart ?? '',
+          options.customEnd ?? '',
+          options.now
+        );
   const dateSet = new Set(timeCtx.dates);
 
   if (options.range === 'session') {
@@ -547,6 +876,87 @@ export function buildOverviewViewModel(
         })();
 
   const rawPrompt = inTok + cacheRead;
+  const totalTokens = inTok + outTok + cacheRead;
+  const cacheEff = rawPrompt > 0 ? Math.round((cacheRead / rawPrompt) * 1000) / 10 : 0;
+  const avgTps = computeWeightedTps(effOut, effSec);
+  const avgTtft = ttftCount > 0 ? Math.round((ttftSum / ttftCount) * 100) / 100 : 0;
+
+  // Build deterministic model and account color maps aligned with Overview donut cards
+  const modelColorMap = new Map<string, { label: string; color: string }>();
+  const usedModelColors = new Set<string>();
+  models
+    .filter((m) => m.totalTokens > 0)
+    .forEach((m, idx) => {
+      modelColorMap.set(m.modelId, {
+        label: m.modelName,
+        color: getModelColor(m.modelId, idx, usedModelColors)
+      });
+    });
+
+  // Always derive timeline account colors from the active range accounts so colors match Follow-Range donut
+  const accountColorMap = new Map<string, string>();
+  const timelineAccounts = (() => {
+    const map = new Map<string, number>();
+    const keys = isHourly ? hourlyKeys : timeCtx.dates;
+    const src = isHourly ? overview.hourlyAccountStats : overview.dailyAccountStats;
+    for (const k of keys) {
+      const bucket = src?.[k];
+      if (!bucket) continue;
+      for (const [acc, st] of Object.entries(bucket)) {
+        map.set(acc, (map.get(acc) || 0) + (st.cost || 0) * 1_000_000 + st.inTok + st.outTok + st.cacheRead);
+      }
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([acc]) => acc);
+  })();
+  const colorOrderAccounts =
+    accountScope === 'follow' ? accounts.map((a) => a.account) : timelineAccounts;
+  colorOrderAccounts.forEach((acc, idx) => {
+    accountColorMap.set(acc, getAccountColor(idx));
+  });
+
+  if (isHourly) {
+    hourlyKeys.forEach((hk, idx) => {
+      const dim = buildSlotDimensions(
+        overview.hourlyModelStats?.[hk],
+        overview.hourlyAccountStats?.[hk],
+        modelColorMap,
+        accountColorMap
+      );
+      if (bars[idx]) {
+        bars[idx].cost = dim.cost;
+        bars[idx].models = dim.models;
+        bars[idx].accounts = dim.accounts;
+      }
+    });
+  } else {
+    timeCtx.dates.forEach((dk, idx) => {
+      const dim = buildSlotDimensions(
+        overview.dailyModelStats?.[dk],
+        overview.dailyAccountStats?.[dk],
+        modelColorMap,
+        accountColorMap
+      );
+      if (bars[idx]) {
+        bars[idx].cost = dim.cost;
+        bars[idx].models = dim.models;
+        bars[idx].accounts = dim.accounts;
+      }
+    });
+  }
+
+  const deltas = computeKpiDeltas(overview, timeCtx, {
+    totalTokens,
+    rawPrompt,
+    cacheEff,
+    avgTps,
+    avgTtft,
+    ttftCount,
+    requests,
+    totalCost
+  });
+
   return {
     timeCtx,
     tokens: {
@@ -554,16 +964,17 @@ export function buildOverviewViewModel(
       output: outTok,
       cacheRead,
       thinking: thinkTok,
-      total: inTok + outTok + cacheRead
+      total: totalTokens
     },
     requests,
     turns,
-    cacheEff: rawPrompt > 0 ? Math.round((cacheRead / rawPrompt) * 1000) / 10 : 0,
-    avgTps: computeWeightedTps(effOut, effSec),
-    p50Tps: overview.p50TokPerSec || computeWeightedTps(effOut, effSec),
-    avgTtft: ttftCount > 0 ? Math.round((ttftSum / ttftCount) * 100) / 100 : 0,
+    cacheEff,
+    avgTps,
+    p50Tps: requests > 0 ? overview.p50TokPerSec || avgTps : 0,
+    avgTtft,
     avgDur: durCount > 0 ? Math.round((durSum / durCount) * 100) / 100 : 0,
     totalCost,
+    deltas,
     bars,
     showCacheOverlay: false,
     models,

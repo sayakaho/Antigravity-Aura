@@ -452,6 +452,7 @@ export class AuraWebAppElement extends LitElement {
       padding: 3px;
       background: var(--md-sys-color-surface-container-highest);
       border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
+      cursor: pointer;
       flex-shrink: 0;
     }
     .mobile-brand img {
@@ -461,7 +462,7 @@ export class AuraWebAppElement extends LitElement {
       display: block;
     }
     .page-title {
-      font-size: 22px;
+      font-size: 1.375rem;
       font-weight: 800;
       margin: 0;
       letter-spacing: -0.025em;
@@ -491,6 +492,20 @@ export class AuraWebAppElement extends LitElement {
     .view-host {
       flex: 1;
       min-width: 0;
+      position: relative;
+    }
+    .spa-view.inactive {
+      display: none;
+    }
+    @supports (content-visibility: hidden) {
+      .spa-view.inactive {
+        display: block;
+        content-visibility: hidden;
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        visibility: hidden;
+      }
     }
     .mobile-nav {
       display: none;
@@ -523,6 +538,7 @@ export class AuraWebAppElement extends LitElement {
   `;
 
   private readonly client = new AuraWebDataClient();
+  private readonly visitedTabs = new Set<WebTab>();
   private mediaQuery: MediaQueryList | null = null;
   private onMediaChange = () => this.syncRootThemeSurface();
 
@@ -538,7 +554,7 @@ export class AuraWebAppElement extends LitElement {
 
   constructor() {
     super();
-    this.activeTab = 'requests';
+    this.activeTab = 'overview';
     this.railExpanded = false;
     this.mode = 'live';
     this.standalone = false;
@@ -563,6 +579,7 @@ export class AuraWebAppElement extends LitElement {
         this.scheme = savedScheme;
       }
     } catch {}
+    this.visitedTabs.add(this.activeTab);
   }
 
   connectedCallback(): void {
@@ -571,6 +588,7 @@ export class AuraWebAppElement extends LitElement {
       this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
       this.mediaQuery.addEventListener('change', this.onMediaChange);
     }
+    this.syncDocumentTitle();
     void this.bootstrap();
   }
 
@@ -611,25 +629,38 @@ export class AuraWebAppElement extends LitElement {
     });
   }
 
+  private syncDocumentTitle() {
+    if (typeof document !== 'undefined') {
+      document.title = `${this.getPageHeading()} · Aura Web Console`;
+    }
+  }
+
   private async bootstrap() {
     this.loading = true;
     try {
       this.mode = await this.client.detectMode();
       this.standalone = this.client.getRuntimeInfo().standalone;
-      const [overview, sessionData] = await Promise.all([
-        this.client.getOverview(false),
-        this.client.getSessionDetails(undefined, false),
-        this.client.getPricing(false)
-      ]);
-      this.overview = overview;
-      this.sessionData = sessionData;
+      const overviewPromise = this.client.getOverview(false).then((overview) => {
+        this.overview = overview;
+        if (this.activeTab === 'overview') {
+          this.loading = false;
+        }
+        return overview;
+      });
+      const sessionPromise = this.client.getSessionDetails(undefined, false).then((sessionData) => {
+        this.sessionData = sessionData;
+        return sessionData;
+      });
+      await Promise.allSettled([overviewPromise, sessionPromise, this.client.getPricing(false)]);
     } finally {
       this.loading = false;
     }
   }
 
   private switchTab(tab: WebTab) {
+    this.visitedTabs.add(tab);
     this.activeTab = tab;
+    this.syncDocumentTitle();
     try {
       localStorage.setItem('aura.web.tab', tab);
     } catch {}
@@ -963,9 +994,14 @@ export class AuraWebAppElement extends LitElement {
           <main class="content-col">
             <header class="top-bar">
               <div class="title-group">
-                <div class="mobile-brand" @click=${() => this.switchTab('overview')}>
-                  <img src="./logo.png" alt="Aura Logo" />
-                </div>
+                <button
+                  type="button"
+                  class="mobile-brand"
+                  aria-label="Aura Telemetry Console · Go to Overview"
+                  @click=${() => this.switchTab('overview')}
+                >
+                  <img src="./logo.png" alt="" />
+                </button>
                 <h1 class="page-title">${this.getPageHeading()}</h1>
                 <span class="mobile-mode-pill ${this.mode}">
                   <span class="dot-indicator ${this.mode}" style="width:6px;height:6px;box-shadow:none;"></span>
@@ -1009,33 +1045,62 @@ export class AuraWebAppElement extends LitElement {
               @theme-change=${(e: CustomEvent<{ seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }>) =>
                 this.handleThemeChange(e.detail)}
             >
-              ${this.activeTab === 'overview'
+              ${this.visitedTabs.has('overview')
                 ? html`
-                    <aura-overview-view
-                      .client=${this.client}
-                      .overview=${this.overview}
-                      .sessionData=${this.sessionData}
-                      .loading=${this.loading}
-                    ></aura-overview-view>
+                    <div
+                      class="spa-view ${this.activeTab === 'overview' ? 'active' : 'inactive'}"
+                      aria-hidden="${this.activeTab === 'overview' ? 'false' : 'true'}"
+                      ?inert=${this.activeTab !== 'overview'}
+                    >
+                      <aura-overview-view
+                        .client=${this.client}
+                        .overview=${this.overview}
+                        .sessionData=${this.sessionData}
+                        .loading=${this.loading}
+                        @switch-tab=${(e: CustomEvent<WebTab>) => this.switchTab(e.detail)}
+                      ></aura-overview-view>
+                    </div>
                   `
                 : null}
 
-              ${this.activeTab === 'requests'
-                ? html`<aura-requests-view .client=${this.client}></aura-requests-view>`
-                : null}
-
-              ${this.activeTab === 'sessions'
-                ? html`<aura-sessions-view .client=${this.client}></aura-sessions-view>`
-                : null}
-
-              ${this.activeTab === 'preferences'
+              ${this.visitedTabs.has('requests')
                 ? html`
-                    <aura-preferences-view
-                      .client=${this.client}
-                      .mode=${this.mode}
-                      .seedColor=${this.seedColor}
-                      .scheme=${this.scheme}
-                    ></aura-preferences-view>
+                    <div
+                      class="spa-view ${this.activeTab === 'requests' ? 'active' : 'inactive'}"
+                      aria-hidden="${this.activeTab === 'requests' ? 'false' : 'true'}"
+                      ?inert=${this.activeTab !== 'requests'}
+                    >
+                      <aura-requests-view .client=${this.client}></aura-requests-view>
+                    </div>
+                  `
+                : null}
+
+              ${this.visitedTabs.has('sessions')
+                ? html`
+                    <div
+                      class="spa-view ${this.activeTab === 'sessions' ? 'active' : 'inactive'}"
+                      aria-hidden="${this.activeTab === 'sessions' ? 'false' : 'true'}"
+                      ?inert=${this.activeTab !== 'sessions'}
+                    >
+                      <aura-sessions-view .client=${this.client}></aura-sessions-view>
+                    </div>
+                  `
+                : null}
+
+              ${this.visitedTabs.has('preferences')
+                ? html`
+                    <div
+                      class="spa-view ${this.activeTab === 'preferences' ? 'active' : 'inactive'}"
+                      aria-hidden="${this.activeTab === 'preferences' ? 'false' : 'true'}"
+                      ?inert=${this.activeTab !== 'preferences'}
+                    >
+                      <aura-preferences-view
+                        .client=${this.client}
+                        .mode=${this.mode}
+                        .seedColor=${this.seedColor}
+                        .scheme=${this.scheme}
+                      ></aura-preferences-view>
+                    </div>
                   `
                 : null}
             </section>

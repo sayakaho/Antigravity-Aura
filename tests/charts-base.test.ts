@@ -4,7 +4,9 @@ import {
   computePercentile,
   createTimeFilterContext,
   generateContinuousDateList,
+  getComparisonWindow,
   getRangeBounds,
+  getRangeDisplayTitle,
   isTimeFilterContext,
   resolveTimeFilterContext
 } from '../src/shared/analytics';
@@ -75,5 +77,19 @@ describe('Chart helpers, escaping & time range bounds', () => {
     const resolvedFromOption = resolveTimeFilterContext('today', '', '', fixedNow);
     expect(isTimeFilterContext(resolvedFromOption)).toBe(true);
     expect(resolvedFromOption.dates).toEqual(['2026-11-09']);
+
+    // getComparisonWindow computes elapsed and symmetric comparison bounds
+    expect(getRangeDisplayTitle('all-time')).toBe('All Time');
+    expect(getComparisonWindow(createTimeFilterContext('all-time', '', '', fixedNow))).toBeNull();
+    const todayComp = getComparisonWindow(resolvedFromOption);
+    expect(todayComp).toEqual({
+      currentDates: ['2026-11-09'],
+      previousDates: ['2026-11-08'],
+      label: 'vs yesterday'
+    });
+    const sevenComp = getComparisonWindow(ctx);
+    expect(sevenComp?.label).toBe('vs prev 7d');
+    expect(sevenComp?.previousDates[0]).toBe('2026-10-27');
+    expect(sevenComp?.previousDates[6]).toBe('2026-11-02');
   });
 });

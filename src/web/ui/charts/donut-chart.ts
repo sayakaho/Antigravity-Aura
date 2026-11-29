@@ -35,7 +35,16 @@ export class AuraDonutChartElement extends LitElement {
     circle.seg {
       fill: none;
       cursor: pointer;
-      transition: opacity 150ms ease, stroke-width 180ms var(--aura-spring, ease);
+      transition: opacity 150ms ease;
+    }
+    circle.seg:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary, #9b4528);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      circle.seg {
+        transition: opacity 150ms ease, stroke-width 180ms var(--aura-spring, ease);
+      }
     }
     .center-readout {
       position: absolute;
@@ -46,10 +55,10 @@ export class AuraDonutChartElement extends LitElement {
       justify-content: center;
       pointer-events: none;
       text-align: center;
-      padding: 18px;
+      padding: 1.125rem;
     }
     .center-val {
-      font-size: 18px;
+      font-size: 1.125rem;
       font-weight: 800;
       line-height: 1.15;
       color: var(--md-sys-color-on-surface);
@@ -60,10 +69,10 @@ export class AuraDonutChartElement extends LitElement {
       white-space: nowrap;
     }
     .center-lbl {
-      font-size: 11px;
+      font-size: 0.6875rem;
       font-weight: 600;
       color: var(--md-sys-color-on-surface-variant);
-      margin-top: 2px;
+      margin-top: 0.125rem;
       max-width: 100%;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -209,7 +218,13 @@ export class AuraDonutChartElement extends LitElement {
         style="width:${sz}px;height:${sz}px;"
         @mouseleave=${() => this.emitHover('')}
       >
-        <svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}">
+        <svg
+          width="${sz}"
+          height="${sz}"
+          viewBox="0 0 ${sz} ${sz}"
+          role="img"
+          aria-label="${this.centerLabel}: ${this.centerValue} across ${segments.length} segments"
+        >
           <circle
             cx="${cx}"
             cy="${cx}"
@@ -226,6 +241,9 @@ export class AuraDonutChartElement extends LitElement {
               return svg`
                 <circle
                   class="seg"
+                  tabindex="0"
+                  role="button"
+                  aria-label="${seg.label}: ${seg.pct.toFixed(1)}% (${formatFullNumber(seg.value)})"
                   cx="${cx}"
                   cy="${cx}"
                   r="${r}"
@@ -236,14 +254,28 @@ export class AuraDonutChartElement extends LitElement {
                   stroke-linecap="butt"
                   opacity="${dimmed ? '0.32' : '1'}"
                   @mouseenter=${() => this.onSliceEnter(seg, cx, r, strokeW, circ)}
+                  @focus=${() => this.onSliceEnter(seg, cx, r, strokeW, circ)}
+                  @blur=${() => this.emitHover('')}
                   @click=${() => this.emitSelect(seg)}
+                  @keydown=${(e: KeyboardEvent) => {
+                    if (e.key === 'Enter') {
+                      this.emitSelect(seg);
+                    } else if (e.key === ' ') {
+                      e.preventDefault();
+                    }
+                  }}
+                  @keyup=${(e: KeyboardEvent) => {
+                    if (e.key === ' ') {
+                      this.emitSelect(seg);
+                    }
+                  }}
                 />
               `;
             })}
           </g>
         </svg>
 
-        <div class="center-readout tabular-nums">
+        <div class="center-readout tabular-nums" aria-hidden="true">
           <div class="center-val" style="${activeSlice ? `color:${activeSlice.color}` : ''}">${readoutVal}</div>
           <div class="center-lbl">${readoutLbl}</div>
         </div>
@@ -252,7 +284,7 @@ export class AuraDonutChartElement extends LitElement {
           ${hoveredSlice
             ? html`
                 <div class="tip-head">
-                  <span class="tip-k"><i class="dot" style="background:${hoveredSlice.color}"></i>${hoveredSlice.label}</span>
+                  <span class="tip-k"><i class="dot" aria-hidden="true" style="background:${hoveredSlice.color}"></i>${hoveredSlice.label}</span>
                   <span class="tip-v">${hoveredSlice.pct.toFixed(1)}%</span>
                 </div>
                 <div class="tip-row">

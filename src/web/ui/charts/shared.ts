@@ -76,44 +76,48 @@ export const SHARED_CHART_STYLES = css`
     background: var(--md-sys-color-surface-container-low, #f7f2fa);
     border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
     border-radius: var(--aura-shape-xl, 28px);
-    padding: 18px 22px;
+    padding: 1.125rem 1.375rem;
     position: relative;
+    contain: layout style paint;
   }
   .header {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    gap: 12px;
-    margin-bottom: 12px;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
     flex-wrap: wrap;
   }
   .title {
-    font-size: 15.5px;
+    font-size: 0.96875rem;
     font-weight: 700;
+    line-height: 1.3;
     color: var(--md-sys-color-on-surface);
     margin: 0;
     letter-spacing: -0.01em;
   }
   .subtitle {
-    font-size: 12px;
+    font-size: 0.75rem;
+    line-height: 1.35;
     color: var(--md-sys-color-on-surface-variant);
-    margin-top: 2px;
+    margin-top: 0.125rem;
   }
   .legend {
     display: flex;
-    gap: 12px;
+    gap: 0.75rem;
     flex-wrap: wrap;
-    font-size: 11.5px;
+    font-size: 0.71875rem;
+    line-height: 1.35;
     color: var(--md-sys-color-on-surface-variant);
   }
   .legend-item {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 0.375rem;
   }
   .dot {
-    width: 8px;
-    height: 8px;
+    width: 0.5rem;
+    height: 0.5rem;
     border-radius: 9999px;
     display: inline-block;
     flex-shrink: 0;
@@ -122,7 +126,19 @@ export const SHARED_CHART_STYLES = css`
     width: 100%;
     position: relative;
   }
+  .svg-plot-row {
+    display: flex;
+    align-items: flex-start;
+    width: 100%;
+    min-width: 0;
+  }
+  .y-axis-pin {
+    flex-shrink: 0;
+    display: block;
+  }
   .svg-scroll {
+    flex: 1 1 auto;
+    min-width: 0;
     width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
@@ -166,28 +182,28 @@ export const SHARED_CHART_STYLES = css`
     white-space: nowrap;
   }
   .tip-foot {
-    margin-top: 6px;
-    padding-top: 5px;
+    margin-top: 0.375rem;
+    padding-top: 0.3125rem;
     border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
     display: flex;
-    gap: 10px;
+    gap: 0.625rem;
     flex-wrap: wrap;
-    font-size: 11px;
+    font-size: 0.6875rem;
     color: var(--md-sys-color-on-surface-variant);
   }
   .hint-foot {
-    margin-top: 8px;
-    font-size: 11.5px;
+    margin-top: 0.5rem;
+    font-size: 0.71875rem;
     color: var(--md-sys-color-on-surface-variant);
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 0.5rem;
   }
   .empty {
-    padding: 36px 16px;
+    padding: 2.25rem 1rem;
     text-align: center;
     color: var(--md-sys-color-on-surface-variant);
-    font-size: 13px;
+    font-size: 0.8125rem;
   }
 `;

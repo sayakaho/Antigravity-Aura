@@ -65,6 +65,12 @@ export function resolveCanonicalModelId(rawId: string, modelName?: string): stri
   return 'unknown';
 }
 
+export const ACCOUNT_PALETTE = ['#D97757', '#3B82F6', '#10B981', '#8B5CF6', '#F59E0B', '#EC4899'];
+
+export function getAccountColor(index: number): string {
+  return ACCOUNT_PALETTE[Math.max(0, index) % ACCOUNT_PALETTE.length];
+}
+
 const MODEL_PALETTE = [
   '#00A67E',
   '#8B5CF6',

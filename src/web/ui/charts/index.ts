@@ -9,7 +9,13 @@ export { AuraLatencyScatterChartElement } from './latency-scatter-chart';
 export { AuraRequestTrendChartElement } from './request-trend-chart';
 export { AuraSpeedTrendChartElement } from './speed-trend-chart';
 export { AuraTimelineChartElement } from './timeline-chart';
-export type { DonutSliceItem, TimelineBarItem } from './types';
+export type {
+  DonutSliceItem,
+  TimelineBarItem,
+  TimelineDimensionEntry,
+  TimelineMetricMode,
+  TimelineStackMode
+} from './types';
 
 if (!customElements.get('aura-timeline-chart')) {
   customElements.define('aura-timeline-chart', AuraTimelineChartElement);
