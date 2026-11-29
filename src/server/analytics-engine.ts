@@ -12,11 +12,16 @@ import {
   type SessionTreeIndex
 } from '../shared/session';
 import { buildSessionSpeedTimeline, computeStepTps, computeWeightedTps } from '../shared/tps';
+import { AntigravityHarnessAdapter } from '../harness/adapters/antigravity';
+import { HarnessAdapterRegistry } from '../harness/registry';
+import type { HarnessAdapter, HarnessSessionEntry, HarnessWatchEvent } from '../harness/types';
 import type {
   AccountClientSource,
   AccountTokenStat,
   ConversationSummary,
   GlobalAnalyticsOverview,
+  HarnessDescriptor,
+  HarnessId,
   OfflineSnapshotManifest,
   RequestDetailResponse,
   RequestsQueryParams,
@@ -28,17 +33,8 @@ import type {
   TimedSpeedSample
 } from '../types';
 import {
-  extractGenMetadataStep,
-  extractTimestampFromStepMeta,
-  extractToolInfo,
-  getDbSignature,
-  openDb
-} from './sqlite-proto';
-import {
-  parseSessionCacheEntry,
-  extractTimedSamplesFromRows,
-  parseEpochSecFromIso,
-  getFileMtimeSec
+  buildCacheEntryFromPayload,
+  extractTimedSamplesFromPayload
 } from './analytics/session-loader';
 import type {
   AnalyticsCache,
@@ -47,9 +43,7 @@ import type {
   ModelBucket
 } from './analytics/types';
 import {
-  buildGlobalOverview,
-  accumulateDailyProjectStat,
-  accumulateDailySubagentStat
+  buildGlobalOverview
 } from './analytics/aggregator';
 import { RequestIndexStore } from './analytics/request-index';
 
@@ -65,17 +59,17 @@ function isLegacyCacheFile(fileName: string): boolean {
   );
 }
 
-const SESSION_DB_FILE_RE = /^([0-9a-f-]{36})\.db(?:-(?:wal|journal))?$/i;
-const SUMMARIES_DB_FILE_RE = /^conversation_summaries\.db(?:-(?:wal|journal))?$/i;
 const MAX_SESSION_DETAILS_CACHE_SIZE = 20;
 
 export interface GlobalAnalyticsEngineOptions {
   cliBaseDir?: string;
+  adapters?: HarnessAdapter[];
+  extraAdapters?: HarnessAdapter[];
 }
 
 export class GlobalAnalyticsEngine {
   private readonly baseDir: string;
-  private readonly cliBaseDir: string | null;
+  private readonly registry: HarnessAdapterRegistry;
   private readonly cachePath: string;
   private readonly accountTracker: AccountTracker;
   private readonly quotaTracker: QuotaTracker;
@@ -93,9 +87,10 @@ export class GlobalAnalyticsEngine {
   private lastKnownSummariesSig: string | null = null;
   private summariesCache: {
     sig: string;
+    entries: HarnessSessionEntry[];
     summaries: ConversationSummary[];
     tree: SessionTreeIndex;
-    sourceByConvId: Map<string, AccountClientSource>;
+    adapterByConvId: Map<string, HarnessAdapter>;
   } | null = null;
   private overviewCache: {
     revision: number;
@@ -104,9 +99,7 @@ export class GlobalAnalyticsEngine {
   } | null = null;
   private revision = 1;
   private isWatching = false;
-  private readonly extraWatchers: fs.FSWatcher[] = [];
-  private baseWatcher: fs.FSWatcher | null = null;
-  private convWatcher: fs.FSWatcher | null = null;
+  private stopWatchers: (() => void) | null = null;
   private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingWatchDirty = false;
   private pendingSummariesCheck = false;
@@ -123,7 +116,7 @@ export class GlobalAnalyticsEngine {
     options?: GlobalAnalyticsEngineOptions
   ) {
     this.baseDir = baseDir;
-    this.cliBaseDir =
+    const cliBaseDir =
       options?.cliBaseDir && options.cliBaseDir !== baseDir ? options.cliBaseDir : null;
     this.cachePath = path.join(baseDir, CACHE_FILE_NAME);
     this.accountTracker =
@@ -139,49 +132,61 @@ export class GlobalAnalyticsEngine {
       new QuotaTracker({
         storageDir: baseDir
       });
+
+    if (options?.adapters && options.adapters.length > 0) {
+      this.registry = new HarnessAdapterRegistry(options.adapters);
+    } else {
+      const defaultAdapters: HarnessAdapter[] = [
+        new AntigravityHarnessAdapter({ id: 'app', baseDir })
+      ];
+      if (cliBaseDir) {
+        defaultAdapters.push(
+          new AntigravityHarnessAdapter({ id: 'cli', baseDir: cliBaseDir })
+        );
+      }
+      if (options?.extraAdapters) {
+        defaultAdapters.push(...options.extraAdapters);
+      }
+      this.registry = new HarnessAdapterRegistry(defaultAdapters);
+    }
+
     this.requestIndex = new RequestIndexStore(baseDir);
     this.pruneObsoleteCaches();
     this.cache = this.loadCache();
   }
 
-  private getSourceBaseDirs(): Array<{ source: AccountClientSource; dir: string }> {
-    const dirs: Array<{ source: AccountClientSource; dir: string }> = [
-      { source: 'app', dir: this.baseDir }
-    ];
-    if (this.cliBaseDir) {
-      dirs.push({ source: 'cli', dir: this.cliBaseDir });
-    }
-    return dirs;
+  public getRegistry(): HarnessAdapterRegistry {
+    return this.registry;
   }
 
-  private getConvDbPath(convId: string, source: AccountClientSource): string {
-    const dir = source === 'cli' && this.cliBaseDir ? this.cliBaseDir : this.baseDir;
-    return path.join(dir, 'conversations', `${convId}.db`);
+  public getHarnessDescriptors(): HarnessDescriptor[] {
+    return this.registry.listDescriptors();
   }
 
-  private resolveConversationSourceAndPath(
+  private resolveAdapterForSession(
     convId: string,
-    sourceMap?: Map<string, AccountClientSource>
-  ): {
-    source: AccountClientSource;
-    dbPath: string;
-  } {
-    const mappedSource = (sourceMap ?? this.summariesCache?.sourceByConvId)?.get(convId);
-    if (mappedSource) {
-      const mappedPath = this.getConvDbPath(convId, mappedSource);
-      if (fs.existsSync(mappedPath)) {
-        return { source: mappedSource, dbPath: mappedPath };
+    preferredSource?: HarnessId,
+    adapterMap?: Map<string, HarnessAdapter>
+  ): HarnessAdapter | undefined {
+    if (preferredSource) {
+      const explicit = this.registry.get(preferredSource);
+      if (explicit && explicit.getSessionSignature(convId)) {
+        return explicit;
       }
     }
-    const appPath = this.getConvDbPath(convId, 'app');
-    if (fs.existsSync(appPath) || !this.cliBaseDir) {
-      return { source: 'app', dbPath: appPath };
+    const mapped = (adapterMap ?? this.summariesCache?.adapterByConvId)?.get(convId);
+    if (mapped && mapped.getSessionSignature(convId)) {
+      return mapped;
     }
-    const cliPath = this.getConvDbPath(convId, 'cli');
-    if (fs.existsSync(cliPath)) {
-      return { source: 'cli', dbPath: cliPath };
+    for (const adapter of this.registry.listAdapters()) {
+      if (adapter.getSessionSignature(convId)) {
+        return adapter;
+      }
     }
-    return { source: 'app', dbPath: appPath };
+    if (preferredSource) {
+      return this.registry.get(preferredSource) ?? mapped ?? this.registry.listAdapters()[0];
+    }
+    return mapped ?? this.registry.listAdapters()[0];
   }
 
   public getAccountTracker(): AccountTracker {
@@ -199,66 +204,16 @@ export class GlobalAnalyticsEngine {
   public startWatching(debounceMs = 400): void {
     if (this.isWatching) return;
     this.isWatching = true;
-
-    for (const { source, dir } of this.getSourceBaseDirs()) {
-      try {
-        if (fs.existsSync(dir)) {
-          const w = fs.watch(dir, (_eventType, filename) => {
-            if (!filename) {
-              this.pendingSummariesCheck = true;
-              this.scheduleWatchFlush(debounceMs);
-              return;
-            }
-            if (SUMMARIES_DB_FILE_RE.test(filename)) {
-              this.pendingSummariesCheck = true;
-              this.scheduleWatchFlush(debounceMs);
-              return;
-            }
-            if (filename === 'conversations') {
-              this.ensureConvWatcherForDir(dir, debounceMs, source === 'app');
-              this.pendingSummariesCheck = true;
-              this.scheduleWatchFlush(debounceMs);
-            }
-          });
-          if (source === 'app') {
-            this.baseWatcher = w;
-          } else {
-            this.extraWatchers.push(w);
-          }
-        }
-      } catch {
-        // Degrade cleanly if filesystem watching fails
+    this.stopWatchers = this.registry.watchAll((event: HarnessWatchEvent) => {
+      if (event.kind === 'summaries') {
+        this.pendingSummariesCheck = true;
+      } else if (event.sessionId) {
+        this.pendingConvIds.add(event.sessionId);
+      } else {
+        this.pendingWatchDirty = true;
       }
-      this.ensureConvWatcherForDir(dir, debounceMs, source === 'app');
-    }
-  }
-
-  private ensureConvWatcherForDir(dir: string, debounceMs = 400, isPrimary = true): void {
-    if (isPrimary && this.convWatcher) return;
-    const convDir = path.join(dir, 'conversations');
-    try {
-      if (fs.existsSync(convDir)) {
-        const w = fs.watch(convDir, (_eventType, filename) => {
-          if (!filename) {
-            this.pendingWatchDirty = true;
-            this.scheduleWatchFlush(debounceMs);
-            return;
-          }
-          const m = SESSION_DB_FILE_RE.exec(filename);
-          if (m) {
-            this.pendingConvIds.add(m[1]);
-            this.scheduleWatchFlush(debounceMs);
-          }
-        });
-        if (isPrimary) {
-          this.convWatcher = w;
-        } else {
-          this.extraWatchers.push(w);
-        }
-      }
-    } catch {
-      // Degrade cleanly if conversation watching fails
-    }
+      this.scheduleWatchFlush(debounceMs);
+    }, debounceMs);
   }
 
   private scheduleWatchFlush(debounceMs = 400): void {
@@ -271,9 +226,7 @@ export class GlobalAnalyticsEngine {
   }
 
   private computeMergedSummariesSig(): string {
-    return this.getSourceBaseDirs()
-      .map(({ source, dir }) => `${source}:${getDbSignature(path.join(dir, 'conversation_summaries.db')) ?? 'missing'}`)
-      .join('|');
+    return this.registry.getMergedSummariesSignature();
   }
 
   private flushWatchChanges(): void {
@@ -291,8 +244,8 @@ export class GlobalAnalyticsEngine {
     }
 
     for (const convId of this.pendingConvIds) {
-      const { dbPath } = this.resolveConversationSourceAndPath(convId);
-      const sig = getDbSignature(dbPath);
+      const adapter = this.resolveAdapterForSession(convId);
+      const sig = adapter ? adapter.getSessionSignature(convId) : null;
       const prevSig = this.lastKnownSessionSigs.get(convId);
       if (sig !== prevSig) {
         mutated = true;
@@ -342,25 +295,11 @@ export class GlobalAnalyticsEngine {
       clearTimeout(this.watchDebounceTimer);
       this.watchDebounceTimer = null;
     }
-    if (this.baseWatcher) {
+    if (this.stopWatchers) {
       try {
-        this.baseWatcher.close();
+        this.stopWatchers();
       } catch {}
-      this.baseWatcher = null;
-    }
-    if (this.convWatcher) {
-      try {
-        this.convWatcher.close();
-      } catch {}
-      this.convWatcher = null;
-    }
-    while (this.extraWatchers.length > 0) {
-      const w = this.extraWatchers.pop();
-      if (w) {
-        try {
-          w.close();
-        } catch {}
-      }
+      this.stopWatchers = null;
     }
     this.pendingConvIds.clear();
     this.requestIndex.close();
@@ -463,94 +402,36 @@ export class GlobalAnalyticsEngine {
   }
 
   private getSummariesWithTree(): {
+    entries: HarnessSessionEntry[];
     summaries: ConversationSummary[];
     tree: SessionTreeIndex;
     sig: string | null;
-    sourceByConvId: Map<string, AccountClientSource>;
+    adapterByConvId: Map<string, HarnessAdapter>;
   } {
     const mergedSig = this.computeMergedSummariesSig();
     if (this.summariesCache && this.summariesCache.sig === mergedSig) {
       return this.summariesCache;
     }
 
-    const summaryById = new Map<string, ConversationSummary>();
-    const sourceByConvId = new Map<string, AccountClientSource>();
-    let hasAnySourceDb = false;
+    const { entries, adapterByConvId } = this.registry.collectAllSessions();
+    const hasAnySource = entries.length > 0 || this.registry.listAdapters().some((a) => Boolean(a.getSummariesSignature()));
 
-    for (const { source, dir } of this.getSourceBaseDirs()) {
-      const dbPath = path.join(dir, 'conversation_summaries.db');
-      const sig = getDbSignature(dbPath);
-      if (!sig) continue;
-      const db = openDb(dbPath);
-      if (!db) continue;
-
-      hasAnySourceDb = true;
-      try {
-        const rows = db
-          .prepare(
-            `
-            SELECT conversation_id, title, step_count, last_modified_time, project_id, agent_name, workspace_uris, status, parent_conversation_id, nesting_depth
-            FROM conversation_summaries
-            ORDER BY last_modified_time DESC
-          `
-          )
-          .all();
-        for (const r of rows || []) {
-          const conversationId = String(r.conversation_id || '');
-          if (!conversationId) continue;
-          const summary: ConversationSummary = {
-            conversationId,
-            title: String(r.title || ''),
-            stepCount: Number(r.step_count || 0),
-            lastModifiedTime: String(r.last_modified_time || ''),
-            projectId: String(r.project_id || ''),
-            agentName: String(r.agent_name || ''),
-            workspaceUris: String(r.workspace_uris || ''),
-            status: String(r.status || ''),
-            parentConversationId: String(r.parent_conversation_id || ''),
-            nestingDepth: Number(r.nesting_depth || 0)
-          };
-          const existing = summaryById.get(conversationId);
-          if (!existing) {
-            summaryById.set(conversationId, summary);
-            sourceByConvId.set(conversationId, source);
-          } else {
-            const existingSource = sourceByConvId.get(conversationId) || 'app';
-            const existingHasDb = fs.existsSync(this.getConvDbPath(conversationId, existingSource));
-            const newHasDb = fs.existsSync(this.getConvDbPath(conversationId, source));
-            if (summary.stepCount > existing.stepCount) {
-              summaryById.set(conversationId, summary);
-            }
-            if ((!existingHasDb && newHasDb) || (existingHasDb === newHasDb && summary.stepCount > existing.stepCount)) {
-              sourceByConvId.set(conversationId, source);
-            }
-          }
-        }
-      } catch {
-      } finally {
-        try {
-          db.close();
-        } catch {}
-      }
-    }
-
-    if (!hasAnySourceDb) {
+    if (!hasAnySource) {
       if (this.summariesCache) return this.summariesCache;
       this.summariesCache = null;
       this.lastKnownSummariesSig = null;
       return {
+        entries: [],
         summaries: [],
         tree: buildSessionTreeIndex([]),
         sig: null,
-        sourceByConvId
+        adapterByConvId
       };
     }
 
-    const summaries = Array.from(summaryById.values()).sort((a, b) =>
-      b.lastModifiedTime.localeCompare(a.lastModifiedTime)
-    );
+    const summaries = entries.map((e) => e.summary);
     const tree = buildSessionTreeIndex(summaries);
-    this.summariesCache = { sig: mergedSig, summaries, tree, sourceByConvId };
+    this.summariesCache = { sig: mergedSig, entries, summaries, tree, adapterByConvId };
     this.lastKnownSummariesSig = mergedSig;
     return this.summariesCache;
   }
@@ -562,46 +443,51 @@ export class GlobalAnalyticsEngine {
   public getSummaryById(
     convId: string
   ): Pick<ConversationSummary, 'projectId' | 'workspaceUris'> | null {
-    for (const { dir } of this.getSourceBaseDirs()) {
-      const dbPath = path.join(dir, 'conversation_summaries.db');
-      if (!fs.existsSync(dbPath)) continue;
-
-      const db = openDb(dbPath);
-      if (!db) continue;
-
-      try {
-        const row = db
-          .prepare(
-            `
-            SELECT project_id, workspace_uris
-            FROM conversation_summaries
-            WHERE conversation_id = ?
-            LIMIT 1
-          `
-          )
-          .get(convId);
-        if (row) {
-          return {
-            projectId: String(row.project_id || ''),
-            workspaceUris: String(row.workspace_uris || '')
-          };
-        }
-      } catch {
-      } finally {
-        try {
-          db.close();
-        } catch {}
-      }
+    for (const adapter of this.registry.listAdapters()) {
+      const found = adapter.getSummaryById(convId);
+      if (found) return found;
     }
     return null;
   }
 
+  private buildOrLoadCacheEntry(
+    convId: string,
+    adapter: HarnessAdapter,
+    sig: string,
+    summary?: ConversationSummary
+  ): CacheEntry | null {
+    const source = adapter.descriptor.id;
+    const existing = this.cache.sessions[convId];
+    if (existing && existing.sig === sig && (existing.source || 'app') === source) {
+      return existing;
+    }
+    let parsed: CacheEntry | null = null;
+    if (adapter.loadSessionCacheEntry) {
+      parsed = adapter.loadSessionCacheEntry(convId, sig, summary);
+    } else {
+      const payload = adapter.loadSessionPayload(convId, summary);
+      if (payload) {
+        parsed = buildCacheEntryFromPayload(
+          payload,
+          sig,
+          this.accountTracker,
+          summary?.lastModifiedTime,
+          source
+        );
+      }
+    }
+    if (!parsed) return null;
+    this.cache.sessions[convId] = parsed;
+    return parsed;
+  }
+
   public getGlobalOverview(force = false): GlobalAnalyticsOverview {
     const {
+      entries: sessionEntries,
       summaries,
       tree: sessionTree,
       sig: summariesSig,
-      sourceByConvId
+      adapterByConvId
     } = this.getSummariesWithTree();
 
     if (
@@ -618,25 +504,18 @@ export class GlobalAnalyticsEngine {
     let cacheUpdated = false;
     const entriesMap = new Map<string, CacheEntry>();
 
-    for (const s of summaries) {
-      const convId = s.conversationId;
-      const { source, dbPath } = this.resolveConversationSourceAndPath(convId, sourceByConvId);
-      const sig = getDbSignature(dbPath);
+    for (const item of sessionEntries) {
+      const convId = item.conversationId;
+      const adapter = this.resolveAdapterForSession(convId, item.source, adapterByConvId);
+      if (!adapter) continue;
+      const sig = item.signature ?? adapter.getSessionSignature(convId);
       if (!sig) continue;
       this.recordObservedSessionSignature(convId, sig);
 
-      let entry = this.cache.sessions[convId];
-      if (!entry || entry.sig !== sig || (entry.source || 'app') !== source) {
-        const parsedEntry = parseSessionCacheEntry(
-          dbPath,
-          sig,
-          this.accountTracker,
-          s.lastModifiedTime,
-          source
-        );
-        if (!parsedEntry) continue;
-        entry = parsedEntry;
-        this.cache.sessions[convId] = entry;
+      const prevEntry = this.cache.sessions[convId];
+      const entry = this.buildOrLoadCacheEntry(convId, adapter, sig, item.summary);
+      if (!entry) continue;
+      if (entry !== prevEntry) {
         cacheUpdated = true;
       }
       entriesMap.set(convId, entry);
@@ -665,9 +544,9 @@ export class GlobalAnalyticsEngine {
 
   private getOrReadSubagentTimedSamples(
     subId: string,
-    subDbPath: string,
+    adapter: HarnessAdapter,
     sig: string,
-    lastModifiedTime?: string
+    summary?: ConversationSummary
   ): TimedSpeedSample[] {
     const cached = this.timedSamplesCache.get(subId);
     if (cached && cached.sig === sig) {
@@ -676,45 +555,31 @@ export class GlobalAnalyticsEngine {
       return cached.samples;
     }
 
-    const db = openDb(subDbPath);
-    if (!db) return [];
-
-    const fallbackTsSec =
-      parseEpochSecFromIso(lastModifiedTime) || getFileMtimeSec(subDbPath);
-
-    try {
-      const stepTimeMap = new Map<number, number>();
-      try {
-        const stepRows = db.prepare('SELECT idx, metadata FROM steps').all();
-        for (const sr of stepRows || []) {
-          const ts = extractTimestampFromStepMeta(sr.metadata);
-          if (ts) stepTimeMap.set(Number(sr.idx), ts);
-        }
-      } catch {}
-
-      const rows = db.prepare('SELECT data FROM gen_metadata ORDER BY idx ASC').all();
-      const samples = extractTimedSamplesFromRows(rows, stepTimeMap, fallbackTsSec);
-
-      if (this.timedSamplesCache.size >= 500) {
-        const oldestKey = this.timedSamplesCache.keys().next().value;
-        if (oldestKey) this.timedSamplesCache.delete(oldestKey);
+    let samples: TimedSpeedSample[] = [];
+    if (adapter.loadTimedSamples) {
+      samples = adapter.loadTimedSamples(subId, summary);
+    } else {
+      const payload = adapter.loadSessionPayload(subId, summary);
+      if (payload) {
+        samples = extractTimedSamplesFromPayload(payload);
       }
-      this.timedSamplesCache.set(subId, { sig, samples });
-      return samples;
-    } catch {
-      return [];
-    } finally {
-      try {
-        db.close();
-      } catch {}
     }
+
+    if (this.timedSamplesCache.size >= 500) {
+      const oldestKey = this.timedSamplesCache.keys().next().value;
+      if (oldestKey) this.timedSamplesCache.delete(oldestKey);
+    }
+    this.timedSamplesCache.set(subId, { sig, samples });
+    return samples;
   }
 
   public getSessionDetails(convId: string, force = false): SessionAnalyticsData | null {
-    if (!convId || !/^[0-9a-f-]{36}$/i.test(convId)) return null;
-    const { tree: sessionTree, sourceByConvId } = this.getSummariesWithTree();
-    const { source: convSource, dbPath } = this.resolveConversationSourceAndPath(convId);
-    const mainSig = getDbSignature(dbPath);
+    if (!convId || /[\0/\\]/.test(convId)) return null;
+    const { tree: sessionTree, adapterByConvId } = this.getSummariesWithTree();
+    const adapter = this.resolveAdapterForSession(convId, undefined, adapterByConvId);
+    if (!adapter) return null;
+    const convSource = adapter.descriptor.id;
+    const mainSig = adapter.getSessionSignature(convId);
     if (!mainSig) {
       this.sessionDetailsCache.delete(convId);
       this.lastKnownSessionSigs.delete(convId);
@@ -724,8 +589,8 @@ export class GlobalAnalyticsEngine {
     const descendantIds = sessionTree.collectDescendantIds(convId);
     const subSigParts: string[] = [];
     for (const subId of descendantIds) {
-      const { dbPath: subDbPath } = this.resolveConversationSourceAndPath(subId, sourceByConvId);
-      const subSig = getDbSignature(subDbPath);
+      const subAdapter = this.resolveAdapterForSession(subId, undefined, adapterByConvId);
+      const subSig = subAdapter ? subAdapter.getSessionSignature(subId) : null;
       subSigParts.push(`${subId}:${subSig ?? 'missing'}`);
     }
     const compositeSig = `${convSource}|${mainSig}|${subSigParts.join(',')}`;
@@ -739,503 +604,442 @@ export class GlobalAnalyticsEngine {
       }
     }
 
-    const db = openDb(dbPath);
-    if (!db) return null;
+    const mainSummaryMeta = sessionTree.summaryById.get(convId);
+    const payload = adapter.loadSessionPayload(convId, mainSummaryMeta);
+    if (!payload) return null;
 
-    try {
-      const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-      const mainSummaryMeta = sessionTree.summaryById.get(convId);
-      if ((!rows || rows.length === 0) && descendantIds.length === 0) {
-        this.sessionDetailsCache.delete(convId);
-        return null;
+    if (payload.steps.length === 0 && descendantIds.length === 0) {
+      this.sessionDetailsCache.delete(convId);
+      return null;
+    }
+    this.recordObservedSessionSignature(convId, mainSig);
+
+    const sessionToolsMap: Record<string, number> = {};
+    for (const te of payload.toolEvents) {
+      sessionToolsMap[te.rawName] = (sessionToolsMap[te.rawName] || 0) + 1;
+    }
+    const sessionTurns = payload.sessionTurns;
+    const fallbackTsSec = Math.floor((payload.lastModifiedMs ?? Date.now()) / 1000);
+
+    let mainIn = 0;
+    let mainOut = 0;
+    let mainCache = 0;
+    let totalIn = 0;
+    let totalOut = 0;
+    let totalCache = 0;
+    let totalThink = 0;
+    let ttftSum = 0;
+    let validCount = 0;
+    let sessionEffOut = 0;
+    let sessionEffSec = 0;
+    const sessionTpsList: number[] = [];
+    let sessionTurnDurSum = 0;
+    let sessionValidTurnCount = 0;
+    const sessionModelsMap: Record<string, ModelBucket> = {};
+    const allSpeedSamples: TimedSpeedSample[] = [];
+    const sessionAccountMap: Record<string, AccountTokenStat> = {};
+    const activeAccounts = this.accountTracker.getActiveAccounts();
+    const resolveActiveClientsFor = (acc: string): AccountClientSource[] => {
+      const clients: AccountClientSource[] = [];
+      if (activeAccounts.app === acc) clients.push('app');
+      if (activeAccounts.cli === acc) clients.push('cli');
+      return clients;
+    };
+
+    const steps = payload.steps.map((parsed) => {
+      mainIn += parsed.inTok;
+      mainOut += parsed.outTok;
+      mainCache += parsed.cacheRead;
+      totalIn += parsed.inTok;
+      totalOut += parsed.outTok;
+      totalCache += parsed.cacheRead;
+      totalThink += parsed.thinkTok;
+
+      if (parsed.ttftSec > 0) {
+        ttftSum += parsed.ttftSec;
+        validCount++;
       }
-      this.recordObservedSessionSignature(convId, mainSig);
 
-      const mainFallbackTsSec =
-        parseEpochSecFromIso(mainSummaryMeta?.lastModifiedTime) || getFileMtimeSec(dbPath);
+      const tpsRes = computeStepTps(parsed.outTok, parsed.ttftSec, parsed.streamSec, parsed.totDur);
+      const stepEffOut = parsed.outTok > 0 && tpsRes.effectiveSec > 0 ? parsed.outTok : 0;
+      const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
+      const hasValidTps = stepEffSec > 0 && tpsRes.displayTps > 0;
+      const roundedTps = hasValidTps ? Math.round(tpsRes.displayTps) : 0;
 
-      const mainStepTimeMap = new Map<number, number>();
-      const sessionToolsMap: Record<string, number> = {};
-      let sessionTurns = 0;
-      try {
-        const stepRows = db
-          .prepare('SELECT idx, step_type, metadata FROM steps')
-          .all();
-        for (const sr of stepRows || []) {
-          if (sr.step_type === 14) {
-            sessionTurns += 1;
-          }
-          const ts = extractTimestampFromStepMeta(sr.metadata);
-          if (ts) mainStepTimeMap.set(Number(sr.idx), ts);
-        }
-
-        const toolRows = db
-          .prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL')
-          .all();
-        for (const tr of toolRows || []) {
-          const t = extractToolInfo(tr.step_payload);
-          if (t) sessionToolsMap[t] = (sessionToolsMap[t] || 0) + 1;
-        }
-      } catch {
-        try {
-          const turnRow = db
-            .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 14')
-            .get();
-          sessionTurns = Number(turnRow?.cnt ?? 0);
-        } catch {}
-        try {
-          const toolRows = db.prepare('SELECT step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL').all();
-          for (const tr of toolRows || []) {
-            const t = extractToolInfo(tr.step_payload);
-            if (t) sessionToolsMap[t] = (sessionToolsMap[t] || 0) + 1;
-          }
-        } catch {}
+      if (parsed.outTok > 0 && tpsRes.totDur > 0) {
+        sessionTurnDurSum += tpsRes.totDur;
+        sessionValidTurnCount++;
+      }
+      if (hasValidTps) {
+        sessionEffOut += stepEffOut;
+        sessionEffSec += stepEffSec;
+        sessionTpsList.push(roundedTps);
       }
 
-      let mainIn = 0;
-      let mainOut = 0;
-      let mainCache = 0;
-      let totalIn = 0;
-      let totalOut = 0;
-      let totalCache = 0;
-      let totalThink = 0;
-      let ttftSum = 0;
-      let validCount = 0;
-      let sessionEffOut = 0;
-      let sessionEffSec = 0;
-      const sessionTpsList: number[] = [];
-      let sessionTurnDurSum = 0;
-      let sessionValidTurnCount = 0;
-      const sessionModelsMap: Record<string, ModelBucket> = {};
-      const allSpeedSamples: TimedSpeedSample[] = [];
-      const sessionAccountMap: Record<string, AccountTokenStat> = {};
-      const activeAccounts = this.accountTracker.getActiveAccounts();
-      const resolveActiveClientsFor = (acc: string): AccountClientSource[] => {
-        const clients: AccountClientSource[] = [];
-        if (activeAccounts.app === acc) clients.push('app');
-        if (activeAccounts.cli === acc) clients.push('cli');
-        return clients;
-      };
+      const resolvedTs = parsed.ts > 1_000_000_000 ? parsed.ts : fallbackTsSec;
+      const modelKey = resolveCanonicalModelId(parsed.modelId, parsed.modelName);
 
-      const steps = (rows || []).map((r) => {
-        const parsed = extractGenMetadataStep(r.data);
-        mainIn += parsed.inTok;
-        mainOut += parsed.outTok;
-        mainCache += parsed.cacheRead;
-        totalIn += parsed.inTok;
-        totalOut += parsed.outTok;
-        totalCache += parsed.cacheRead;
-        totalThink += parsed.thinkTok;
-
-        if (parsed.ttftSec > 0) {
-          ttftSum += parsed.ttftSec;
-          validCount++;
-        }
-
-        const tpsRes = computeStepTps(parsed.outTok, parsed.ttftSec, parsed.streamSec, parsed.totDur);
-        const stepEffOut = parsed.outTok > 0 && tpsRes.effectiveSec > 0 ? parsed.outTok : 0;
-        const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
-        const hasValidTps = stepEffSec > 0 && tpsRes.displayTps > 0;
-        const roundedTps = hasValidTps ? Math.round(tpsRes.displayTps) : 0;
-
-        if (parsed.outTok > 0 && tpsRes.totDur > 0) {
-          sessionTurnDurSum += tpsRes.totDur;
-          sessionValidTurnCount++;
-        }
-        if (hasValidTps) {
-          sessionEffOut += stepEffOut;
-          sessionEffSec += stepEffSec;
-          sessionTpsList.push(roundedTps);
-        }
-
-        const stepTs = parsed.stepIdx !== null ? mainStepTimeMap.get(parsed.stepIdx) : undefined;
-        const resolvedTs = stepTs && stepTs > 1_000_000_000 ? stepTs : mainFallbackTsSec;
-        const modelKey = resolveCanonicalModelId(parsed.rawModelId, parsed.modelName);
-
-        if (
-          stepEffOut > 0 &&
-          stepEffSec > 0 &&
-          tpsRes.displayTps > 0 &&
-          resolvedTs &&
-          resolvedTs > 1_000_000_000 &&
-          modelKey !== 'unknown' &&
-          !parsed.modelName.toLowerCase().includes('unknown')
-        ) {
-          allSpeedSamples.push({
-            ts: resolvedTs,
-            modelId: modelKey,
-            modelName: parsed.modelName,
-            effOutTok: stepEffOut,
-            effSec: stepEffSec
-          });
-        }
-
-        if (!sessionModelsMap[modelKey]) {
-          sessionModelsMap[modelKey] = {
-            modelId: modelKey,
-            modelName: parsed.modelName,
-            inTok: 0,
-            outTok: 0,
-            cacheRead: 0,
-            thinkTok: 0,
-            streamSec: 0,
-            ttftSec: 0,
-            effOutTok: 0,
-            effSec: 0,
-            count: 0
-          };
-        }
-        const mb = sessionModelsMap[modelKey];
-        mb.inTok += parsed.inTok;
-        mb.outTok += parsed.outTok;
-        mb.cacheRead += parsed.cacheRead;
-        mb.thinkTok += parsed.thinkTok;
-        mb.streamSec += parsed.streamSec;
-        mb.ttftSec += parsed.ttftSec;
-        mb.effOutTok += stepEffOut;
-        mb.effSec += stepEffSec;
-        mb.count += 1;
-
-        const effectiveStepTs =
-          stepTs && stepTs > 1_000_000_000 ? stepTs : mainFallbackTsSec;
-        const stepAccount = this.accountTracker.matchAccountForTimestamp(
-          effectiveStepTs,
-          convSource
-        );
-        if (!sessionAccountMap[stepAccount]) {
-          const isUntracked = stepAccount.toLowerCase() === 'untracked' || isUntrackedAccount(stepAccount);
-          const activeClients = isUntracked ? [] : resolveActiveClientsFor(stepAccount);
-          sessionAccountMap[stepAccount] = {
-            account: stepAccount,
-            totalTokens: 0,
-            inputTok: 0,
-            outTok: 0,
-            cacheRead: 0,
-            thinkTok: 0,
-            requests: 0,
-            conversationCount: 1,
-            isCurrent: !isUntracked && activeClients.length > 0,
-            ...(activeClients.length > 0 ? { activeClients } : {}),
-            isUntracked: stepAccount.toLowerCase() === 'untracked'
-          };
-        }
-        const accItem = sessionAccountMap[stepAccount];
-        const stepModelRates = getModelPricingRates(modelKey, parsed.modelName);
-        const stepCost =
-          (parsed.inTok * stepModelRates.inputRate +
-            parsed.outTok * stepModelRates.outputRate +
-            parsed.cacheRead * stepModelRates.cacheRate) /
-          1_000_000;
-        accItem.cost = (accItem.cost || 0) + stepCost;
-        accItem.inputTok += parsed.inTok;
-        accItem.outTok += parsed.outTok;
-        accItem.cacheRead += parsed.cacheRead;
-        accItem.thinkTok += parsed.thinkTok;
-        accItem.totalTokens += parsed.inTok + parsed.outTok + parsed.cacheRead;
-        accItem.requests += 1;
-
-        return {
-          idx: Number(parsed.stepIdx !== null ? parsed.stepIdx : 0),
-          stepIdx: parsed.stepIdx !== null ? parsed.stepIdx : 0,
-          inTok: parsed.inTok,
-          outTok: parsed.outTok,
-          cacheRead: parsed.cacheRead,
-          thinkTok: parsed.thinkTok,
-          respTok: parsed.respTok,
-          ctx: parsed.ctx,
-          ttft: parsed.ttftSec,
-          ttftSec: parsed.ttftSec,
-          stream: parsed.streamSec,
-          streamSec: parsed.streamSec,
-          totDur: parsed.totDur,
-          tokPerSec: Math.round(tpsRes.displayTps),
+      if (
+        stepEffOut > 0 &&
+        stepEffSec > 0 &&
+        tpsRes.displayTps > 0 &&
+        resolvedTs &&
+        resolvedTs > 1_000_000_000 &&
+        modelKey !== 'unknown' &&
+        !parsed.modelName.toLowerCase().includes('unknown')
+      ) {
+        allSpeedSamples.push({
+          ts: resolvedTs,
           modelId: modelKey,
           modelName: parsed.modelName,
-          account: stepAccount
+          effOutTok: stepEffOut,
+          effSec: stepEffSec
+        });
+      }
+
+      if (!sessionModelsMap[modelKey]) {
+        sessionModelsMap[modelKey] = {
+          modelId: modelKey,
+          modelName: parsed.modelName,
+          inTok: 0,
+          outTok: 0,
+          cacheRead: 0,
+          thinkTok: 0,
+          streamSec: 0,
+          ttftSec: 0,
+          effOutTok: 0,
+          effSec: 0,
+          count: 0
         };
-      });
+      }
+      const mb = sessionModelsMap[modelKey];
+      mb.inTok += parsed.inTok;
+      mb.outTok += parsed.outTok;
+      mb.cacheRead += parsed.cacheRead;
+      mb.thinkTok += parsed.thinkTok;
+      mb.streamSec += parsed.streamSec;
+      mb.ttftSec += parsed.ttftSec;
+      mb.effOutTok += stepEffOut;
+      mb.effSec += stepEffSec;
+      mb.count += 1;
 
-      const subagentItemsMap = new Map<string, SubagentStatItem>();
-      let subagentTokens = 0;
-      let subagentRequests = 0;
-      const processedSubConvIds = new Set<string>();
-      let subagentCacheUpdated = false;
+      const stepAccount =
+        parsed.account ||
+        (convSource === 'app' || convSource === 'cli'
+          ? this.accountTracker.matchAccountForTimestamp(resolvedTs, convSource)
+          : 'untracked');
+      if (!sessionAccountMap[stepAccount]) {
+        const isUntracked = stepAccount.toLowerCase() === 'untracked' || isUntrackedAccount(stepAccount);
+        const activeClients = isUntracked ? [] : resolveActiveClientsFor(stepAccount);
+        sessionAccountMap[stepAccount] = {
+          account: stepAccount,
+          totalTokens: 0,
+          inputTok: 0,
+          outTok: 0,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 0,
+          conversationCount: 1,
+          isCurrent: !isUntracked && activeClients.length > 0,
+          ...(activeClients.length > 0 ? { activeClients } : {}),
+          isUntracked: stepAccount.toLowerCase() === 'untracked'
+        };
+      }
+      const accItem = sessionAccountMap[stepAccount];
+      const stepModelRates = getModelPricingRates(modelKey, parsed.modelName);
+      const stepCost =
+        (parsed.inTok * stepModelRates.inputRate +
+          parsed.outTok * stepModelRates.outputRate +
+          parsed.cacheRead * stepModelRates.cacheRate) /
+        1_000_000;
+      accItem.cost = (accItem.cost || 0) + stepCost;
+      accItem.inputTok += parsed.inTok;
+      accItem.outTok += parsed.outTok;
+      accItem.cacheRead += parsed.cacheRead;
+      accItem.thinkTok += parsed.thinkTok;
+      accItem.totalTokens += parsed.inTok + parsed.outTok + parsed.cacheRead;
+      accItem.requests += 1;
 
-      for (const subId of descendantIds) {
-        if (processedSubConvIds.has(subId)) continue;
-        processedSubConvIds.add(subId);
+      return {
+        idx: parsed.stepIdx,
+        stepIdx: parsed.stepIdx,
+        inTok: parsed.inTok,
+        outTok: parsed.outTok,
+        cacheRead: parsed.cacheRead,
+        thinkTok: parsed.thinkTok,
+        respTok: parsed.respTok,
+        ctx: parsed.ctx,
+        ttft: parsed.ttftSec,
+        ttftSec: parsed.ttftSec,
+        stream: parsed.streamSec,
+        streamSec: parsed.streamSec,
+        totDur: parsed.totDur,
+        tokPerSec: Math.round(tpsRes.displayTps),
+        modelId: modelKey,
+        modelName: parsed.modelName,
+        account: stepAccount
+      };
+    });
 
-        const subMeta = sessionTree.summaryById.get(subId);
-        const { source: subSource, dbPath: subDbPath } = this.resolveConversationSourceAndPath(
-          subId,
-          sourceByConvId
-        );
-        const subSig = getDbSignature(subDbPath);
-        if (!subSig) continue;
-        this.recordObservedSessionSignature(subId, subSig);
+    const subagentItemsMap = new Map<string, SubagentStatItem>();
+    let subagentTokens = 0;
+    let subagentRequests = 0;
+    const processedSubConvIds = new Set<string>();
+    let subagentCacheUpdated = false;
 
-        const subSamples = this.getOrReadSubagentTimedSamples(
-          subId,
-          subDbPath,
-          subSig,
-          subMeta?.lastModifiedTime
-        );
-        if (subSamples.length > 0) {
-          allSpeedSamples.push(...subSamples);
+    for (const subId of descendantIds) {
+      if (processedSubConvIds.has(subId)) continue;
+      processedSubConvIds.add(subId);
+
+      const subMeta = sessionTree.summaryById.get(subId);
+      const subAdapter = this.resolveAdapterForSession(subId, undefined, adapterByConvId);
+      if (!subAdapter) continue;
+      const subSig = subAdapter.getSessionSignature(subId);
+      if (!subSig) continue;
+      this.recordObservedSessionSignature(subId, subSig);
+
+      const subSamples = this.getOrReadSubagentTimedSamples(subId, subAdapter, subSig, subMeta);
+      if (subSamples.length > 0) {
+        allSpeedSamples.push(...subSamples);
+      }
+
+      const prevSubEntry = this.cache.sessions[subId];
+      const entry = this.buildOrLoadCacheEntry(subId, subAdapter, subSig, subMeta);
+      if (!entry) continue;
+      if (entry !== prevSubEntry) {
+        subagentCacheUpdated = true;
+      }
+
+      const agentName = resolveSubagentAgentName(subMeta?.agentName);
+      let statItem = subagentItemsMap.get(agentName);
+      if (!statItem) {
+        statItem = {
+          agentName,
+          runs: 0,
+          totalTokens: 0,
+          inputTok: 0,
+          outTok: 0,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 0
+        };
+        subagentItemsMap.set(agentName, statItem);
+      }
+
+      statItem.runs += 1;
+      statItem.inputTok += entry.inTok;
+      statItem.outTok += entry.outTok;
+      statItem.cacheRead += entry.cacheRead;
+      statItem.thinkTok += entry.thinkTok;
+      const entryTokens = entry.inTok + entry.outTok + entry.cacheRead;
+      statItem.totalTokens += entryTokens;
+      statItem.requests += entry.reqCount;
+
+      subagentTokens += entryTokens;
+      subagentRequests += entry.reqCount;
+      totalIn += entry.inTok;
+      totalOut += entry.outTok;
+      totalCache += entry.cacheRead;
+      totalThink += entry.thinkTok;
+
+      if (entry.models) {
+        for (const [mKey, mb] of Object.entries(entry.models)) {
+          if (!sessionModelsMap[mKey]) {
+            sessionModelsMap[mKey] = {
+              modelId: mb.modelId,
+              modelName: mb.modelName,
+              inTok: 0,
+              outTok: 0,
+              cacheRead: 0,
+              thinkTok: 0,
+              streamSec: 0,
+              ttftSec: 0,
+              effOutTok: 0,
+              effSec: 0,
+              count: 0
+            };
+          }
+          const sm = sessionModelsMap[mKey];
+          sm.inTok += mb.inTok;
+          sm.outTok += mb.outTok;
+          sm.cacheRead += mb.cacheRead;
+          sm.thinkTok += mb.thinkTok;
+          sm.streamSec += mb.streamSec;
+          sm.ttftSec += mb.ttftSec;
+          sm.effOutTok += mb.effOutTok;
+          sm.effSec += mb.effSec;
+          sm.count += mb.count;
         }
+      }
 
-        let entry = this.cache.sessions[subId];
-        if (!entry || entry.sig !== subSig || (entry.source || 'app') !== subSource) {
-          const parsedEntry = parseSessionCacheEntry(
-            subDbPath,
-            subSig,
-            this.accountTracker,
-            subMeta?.lastModifiedTime,
-            subSource
-          );
-          if (!parsedEntry) continue;
-          entry = parsedEntry;
-          this.cache.sessions[subId] = entry;
-          subagentCacheUpdated = true;
+      if (entry.tools) {
+        for (const [tName, cnt] of Object.entries(entry.tools)) {
+          sessionToolsMap[tName] = (sessionToolsMap[tName] || 0) + cnt;
         }
+      }
 
-        const agentName = resolveSubagentAgentName(subMeta?.agentName);
-        let statItem = subagentItemsMap.get(agentName);
-        if (!statItem) {
-          statItem = {
-            agentName,
-            runs: 0,
-            totalTokens: 0,
-            inputTok: 0,
-            outTok: 0,
-            cacheRead: 0,
-            thinkTok: 0,
-            requests: 0
-          };
-          subagentItemsMap.set(agentName, statItem);
-        }
-
-        statItem.runs += 1;
-        statItem.inputTok += entry.inTok;
-        statItem.outTok += entry.outTok;
-        statItem.cacheRead += entry.cacheRead;
-        statItem.thinkTok += entry.thinkTok;
-        const entryTokens = entry.inTok + entry.outTok + entry.cacheRead;
-        statItem.totalTokens += entryTokens;
-        statItem.requests += entry.reqCount;
-
-        subagentTokens += entryTokens;
-        subagentRequests += entry.reqCount;
-        totalIn += entry.inTok;
-        totalOut += entry.outTok;
-        totalCache += entry.cacheRead;
-        totalThink += entry.thinkTok;
-
-        if (entry.models) {
-          for (const [mKey, mb] of Object.entries(entry.models)) {
-            if (!sessionModelsMap[mKey]) {
-              sessionModelsMap[mKey] = {
-                modelId: mb.modelId,
-                modelName: mb.modelName,
-                inTok: 0,
+      if (entry.dailyAccountStats) {
+        for (const dayAcc of Object.values(entry.dailyAccountStats)) {
+          for (const [accKey, st] of Object.entries(dayAcc)) {
+            if (!sessionAccountMap[accKey]) {
+              const isUntracked = accKey.toLowerCase() === 'untracked' || isUntrackedAccount(accKey);
+              const activeClients = isUntracked ? [] : resolveActiveClientsFor(accKey);
+              sessionAccountMap[accKey] = {
+                account: accKey,
+                totalTokens: 0,
+                cost: 0,
+                inputTok: 0,
                 outTok: 0,
                 cacheRead: 0,
                 thinkTok: 0,
-                streamSec: 0,
-                ttftSec: 0,
-                effOutTok: 0,
-                effSec: 0,
-                count: 0
+                requests: 0,
+                conversationCount: 1,
+                isCurrent: !isUntracked && activeClients.length > 0,
+                ...(activeClients.length > 0 ? { activeClients } : {}),
+                isUntracked: accKey.toLowerCase() === 'untracked'
               };
             }
-            const sm = sessionModelsMap[mKey];
-            sm.inTok += mb.inTok;
-            sm.outTok += mb.outTok;
-            sm.cacheRead += mb.cacheRead;
-            sm.thinkTok += mb.thinkTok;
-            sm.streamSec += mb.streamSec;
-            sm.ttftSec += mb.ttftSec;
-            sm.effOutTok += mb.effOutTok;
-            sm.effSec += mb.effSec;
-            sm.count += mb.count;
-          }
-        }
-
-        if (entry.tools) {
-          for (const [tName, cnt] of Object.entries(entry.tools)) {
-            sessionToolsMap[tName] = (sessionToolsMap[tName] || 0) + cnt;
-          }
-        }
-
-        if (entry.dailyAccountStats) {
-          for (const dayAcc of Object.values(entry.dailyAccountStats)) {
-            for (const [accKey, st] of Object.entries(dayAcc)) {
-              if (!sessionAccountMap[accKey]) {
-                const isUntracked = accKey.toLowerCase() === 'untracked' || isUntrackedAccount(accKey);
-                const activeClients = isUntracked ? [] : resolveActiveClientsFor(accKey);
-                sessionAccountMap[accKey] = {
-                  account: accKey,
-                  totalTokens: 0,
-                  cost: 0,
-                  inputTok: 0,
-                  outTok: 0,
-                  cacheRead: 0,
-                  thinkTok: 0,
-                  requests: 0,
-                  conversationCount: 1,
-                  isCurrent: !isUntracked && activeClients.length > 0,
-                  ...(activeClients.length > 0 ? { activeClients } : {}),
-                  isUntracked: accKey.toLowerCase() === 'untracked'
-                };
-              }
-              const item = sessionAccountMap[accKey];
-              item.inputTok += st.inTok;
-              item.outTok += st.outTok;
-              item.cacheRead += st.cacheRead;
-              item.thinkTok += st.thinkTok;
-              item.totalTokens += st.inTok + st.outTok + st.cacheRead;
-              item.cost = (item.cost || 0) + (st.cost || 0);
-              item.requests += st.requests;
-            }
+            const item = sessionAccountMap[accKey];
+            item.inputTok += st.inTok;
+            item.outTok += st.outTok;
+            item.cacheRead += st.cacheRead;
+            item.thinkTok += st.thinkTok;
+            item.totalTokens += st.inTok + st.outTok + st.cacheRead;
+            item.cost = (item.cost || 0) + (st.cost || 0);
+            item.requests += st.requests;
           }
         }
       }
-
-      if (subagentCacheUpdated) {
-        this.scheduleSaveCache();
-      }
-
-      const totalRaw = totalIn + totalCache;
-      const efficiency = totalRaw > 0 ? Math.round((totalCache / totalRaw) * 1000) / 10 : 0;
-      const avgTtft = validCount > 0 ? Math.round((ttftSum / validCount) * 100) / 100 : 0;
-      const avgTokPerSec = computeWeightedTps(sessionEffOut, sessionEffSec);
-
-      const sessionModels = Object.values(sessionModelsMap)
-        .filter(
-          (m) =>
-            (m.inTok + m.outTok + m.cacheRead > 0 || m.count > 0) &&
-            m.modelId !== 'unknown' &&
-            !m.modelName.toLowerCase().includes('unknown')
-        )
-        .map((m) => ({
-          modelId: m.modelId,
-          modelName: m.modelName,
-          totalTokens: m.inTok + m.outTok + m.cacheRead,
-          inputTok: m.inTok,
-          outTok: m.outTok,
-          cacheRead: m.cacheRead,
-          thinkTok: m.thinkTok,
-          requests: m.count,
-          avgTps: computeWeightedTps(m.effOutTok, m.effSec),
-          avgTtft: m.count > 0 ? Math.round((m.ttftSec / m.count) * 100) / 100 : 0
-        }))
-        .sort((a, b) => b.totalTokens - a.totalTokens);
-
-      const totalToolCount = Object.values(sessionToolsMap).reduce((a, b) => a + b, 0);
-      const sessionTools = Object.entries(sessionToolsMap)
-        .map(([rawName, count]) => {
-          const info = canonicalizeTool(rawName);
-          return {
-            rawName,
-            name: info.name,
-            category: info.category,
-            color: info.color,
-            count,
-            percentage: totalToolCount > 0 ? Math.round((count / totalToolCount) * 1000) / 10 : 0
-          };
-        })
-        .sort((a, b) => b.count - a.count);
-
-      let p50Rate = avgTokPerSec;
-      if (sessionTpsList.length > 0) {
-        sessionTpsList.sort((a, b) => a - b);
-        p50Rate = sessionTpsList[Math.floor(sessionTpsList.length * 0.5)];
-      }
-
-      const avgTurnLatency =
-        sessionValidTurnCount > 0
-          ? Math.round((sessionTurnDurSum / sessionValidTurnCount) * 100) / 100
-          : 0;
-
-      const summaryMeta = mainSummaryMeta ?? this.getSummaryById(convId);
-      const project = summaryMeta
-        ? resolveSummaryProjectInfo(summaryMeta, os.homedir())
-        : undefined;
-      const speedTimeline = buildSessionSpeedTimeline(allSpeedSamples);
-
-      const subagentItems = Array.from(subagentItemsMap.values()).sort(
-        (a, b) =>
-          b.totalTokens - a.totalTokens ||
-          b.runs - a.runs ||
-          a.agentName.localeCompare(b.agentName)
-      );
-
-      const subagentsBreakdown: SubagentBreakdownSummary | undefined =
-        subagentItems.length > 0 || descendantIds.length > 0
-          ? {
-              mainTokens: mainIn + mainOut + mainCache,
-              subagentTokens,
-              mainRequests: steps.length,
-              subagentRequests,
-              totalRuns: descendantIds.length,
-              items: subagentItems
-            }
-          : undefined;
-
-      const accountDistribution = Object.values(sessionAccountMap).sort((a, b) => {
-        if (a.isUntracked && !b.isUntracked) return 1;
-        if (!a.isUntracked && b.isUntracked) return -1;
-        const costDiff = (b.cost || 0) - (a.cost || 0);
-        if (Math.abs(costDiff) > 0.0001) return costDiff;
-        return b.totalTokens - a.totalTokens || b.requests - a.requests;
-      });
-
-      const data: SessionAnalyticsData = {
-        cascadeId: convId,
-        project,
-        totalTokens: {
-          input: totalIn,
-          output: totalOut,
-          cacheRead: totalCache,
-          thinking: totalThink,
-          total: totalIn + totalOut + totalCache
-        },
-        totalRequests: steps.length + subagentRequests,
-        sessionTurns,
-        cacheEfficiency: efficiency,
-        avgTtft,
-        avgTokPerSec,
-        p50TokPerSec: p50Rate,
-        e2eTokPerSec: p50Rate,
-        avgTurnLatency,
-        models: sessionModels,
-        tools: sessionTools,
-        accounts: accountDistribution,
-        steps,
-        speedTimeline,
-        subagents: subagentsBreakdown
-      };
-
-      this.setSessionDetailsCache(convId, { compositeSig, data });
-      return data;
-    } catch {
-      return null;
-    } finally {
-      try {
-        db.close();
-      } catch {}
     }
+
+    if (subagentCacheUpdated) {
+      this.scheduleSaveCache();
+    }
+
+    const totalRaw = totalIn + totalCache;
+    const efficiency = totalRaw > 0 ? Math.round((totalCache / totalRaw) * 1000) / 10 : 0;
+    const avgTtft = validCount > 0 ? Math.round((ttftSum / validCount) * 100) / 100 : 0;
+    const avgTokPerSec = computeWeightedTps(sessionEffOut, sessionEffSec);
+
+    const sessionModels = Object.values(sessionModelsMap)
+      .filter(
+        (m) =>
+          (m.inTok + m.outTok + m.cacheRead > 0 || m.count > 0) &&
+          m.modelId !== 'unknown' &&
+          !m.modelName.toLowerCase().includes('unknown')
+      )
+      .map((m) => ({
+        modelId: m.modelId,
+        modelName: m.modelName,
+        totalTokens: m.inTok + m.outTok + m.cacheRead,
+        inputTok: m.inTok,
+        outTok: m.outTok,
+        cacheRead: m.cacheRead,
+        thinkTok: m.thinkTok,
+        requests: m.count,
+        avgTps: computeWeightedTps(m.effOutTok, m.effSec),
+        avgTtft: m.count > 0 ? Math.round((m.ttftSec / m.count) * 100) / 100 : 0
+      }))
+      .sort((a, b) => b.totalTokens - a.totalTokens);
+
+    const totalToolCount = Object.values(sessionToolsMap).reduce((a, b) => a + b, 0);
+    const sessionTools = Object.entries(sessionToolsMap)
+      .map(([rawName, count]) => {
+        const info = canonicalizeTool(rawName);
+        return {
+          rawName,
+          name: info.name,
+          category: info.category,
+          color: info.color,
+          count,
+          percentage: totalToolCount > 0 ? Math.round((count / totalToolCount) * 1000) / 10 : 0
+        };
+      })
+      .sort((a, b) => b.count - a.count);
+
+    let p50Rate = avgTokPerSec;
+    if (sessionTpsList.length > 0) {
+      sessionTpsList.sort((a, b) => a - b);
+      p50Rate = sessionTpsList[Math.floor(sessionTpsList.length * 0.5)];
+    }
+
+    const avgTurnLatency =
+      sessionValidTurnCount > 0
+        ? Math.round((sessionTurnDurSum / sessionValidTurnCount) * 100) / 100
+        : 0;
+
+    const summaryMeta = mainSummaryMeta ?? this.getSummaryById(convId);
+    const project = summaryMeta
+      ? resolveSummaryProjectInfo(summaryMeta, os.homedir())
+      : undefined;
+    const speedTimeline = buildSessionSpeedTimeline(allSpeedSamples);
+
+    const subagentItems = Array.from(subagentItemsMap.values()).sort(
+      (a, b) =>
+        b.totalTokens - a.totalTokens ||
+        b.runs - a.runs ||
+        a.agentName.localeCompare(b.agentName)
+    );
+
+    const subagentsBreakdown: SubagentBreakdownSummary | undefined =
+      subagentItems.length > 0 || descendantIds.length > 0
+        ? {
+            mainTokens: mainIn + mainOut + mainCache,
+            subagentTokens,
+            mainRequests: steps.length,
+            subagentRequests,
+            totalRuns: descendantIds.length,
+            items: subagentItems
+          }
+        : undefined;
+
+    const accountDistribution = Object.values(sessionAccountMap).sort((a, b) => {
+      if (a.isUntracked && !b.isUntracked) return 1;
+      if (!a.isUntracked && b.isUntracked) return -1;
+      const costDiff = (b.cost || 0) - (a.cost || 0);
+      if (Math.abs(costDiff) > 0.0001) return costDiff;
+      return b.totalTokens - a.totalTokens || b.requests - a.requests;
+    });
+
+    const data: SessionAnalyticsData = {
+      cascadeId: convId,
+      project,
+      totalTokens: {
+        input: totalIn,
+        output: totalOut,
+        cacheRead: totalCache,
+        thinking: totalThink,
+        total: totalIn + totalOut + totalCache
+      },
+      totalRequests: steps.length + subagentRequests,
+      sessionTurns,
+      cacheEfficiency: efficiency,
+      avgTtft,
+      avgTokPerSec,
+      p50TokPerSec: p50Rate,
+      e2eTokPerSec: p50Rate,
+      avgTurnLatency,
+      models: sessionModels,
+      tools: sessionTools,
+      accounts: accountDistribution,
+      steps,
+      speedTimeline,
+      subagents: subagentsBreakdown
+    };
+
+    this.setSessionDetailsCache(convId, { compositeSig, data });
+    return data;
   }
 
   public syncRequestIndex(force = false): boolean {
-    const { summaries, tree, sig, sourceByConvId } = this.getSummariesWithTree();
+    const { entries, tree, sig, adapterByConvId } = this.getSummariesWithTree();
     const syncKey = `${this.revision}|${sig ?? 'missing'}`;
     return this.requestIndex.sync(
       {
-        summaries,
+        entries,
         sessionTree: tree,
-        resolveConversationSourceAndPath: (convId) =>
-          this.resolveConversationSourceAndPath(convId, sourceByConvId),
+        resolveAdapter: (convId, source) =>
+          this.resolveAdapterForSession(convId, source, adapterByConvId),
         accountTracker: this.accountTracker,
         homeDir: os.homedir(),
         syncKey
@@ -1254,11 +1058,11 @@ export class GlobalAnalyticsEngine {
     genSeq: number,
     force = false
   ): RequestDetailResponse | null {
-    if (!conversationId || !/^[0-9a-f-]{36}$/i.test(conversationId)) return null;
+    if (!conversationId || /[\0/\\]/.test(conversationId)) return null;
     if (!Number.isInteger(genSeq) || genSeq < 0) return null;
     this.syncRequestIndex(force);
-    return this.requestIndex.getRequestDetail(conversationId, genSeq, (convId) =>
-      this.resolveConversationSourceAndPath(convId)
+    return this.requestIndex.getRequestDetail(conversationId, genSeq, (convId, source) =>
+      this.resolveAdapterForSession(convId, source)
     );
   }
 
@@ -1266,7 +1070,7 @@ export class GlobalAnalyticsEngine {
     params: {
       search?: string;
       projectKey?: string;
-      source?: AccountClientSource;
+      source?: HarnessId;
       includeSubagents?: boolean;
       page?: number;
       pageSize?: number;

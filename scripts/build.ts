@@ -1,20 +1,29 @@
 /**
- * Aura Dashboard · Universal Plugin Distribution Build System (Bun)
+ * Aura Dashboard · Multi-Target Distribution Build System (Bun)
  *
- * Compiles TypeScript entrypoints (`src/panel/index.ts`, `src/injection/index.ts`, `src/server/index.ts`)
- * and packages static assets into a clean Antigravity Plugin distribution inside `dist/`.
+ * Produces decoupled build artifacts under `dist/`:
+ *  1. `dist/server/`             - Self-contained fixed-port Aura Server, multi-harness backend & `web/` UI
+ *  2. `dist/plugins/<harness>/`  - Harness-specific plugin bundles & generated configs
+ *                                  (antigravity, claude-code, codex, opencode, ...)
  */
 
 import { build } from 'bun';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  getHarnessPluginTarget,
+  HARNESS_PLUGIN_TARGETS,
+  listHarnessPluginTargetIds,
+  writeGeneratedConfigFiles
+} from '../src/harness-targets/targets';
+import type { HarnessPluginTarget, PluginBuildMetadata } from '../src/harness-targets/types';
 import type { EmbeddedAssets } from '../src/types';
 
 const ROOT_DIR = path.resolve(import.meta.dir, '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const SIDECAR_DIST_DIR = path.join(DIST_DIR, 'sidecars', 'dashboard');
-const USER_DIST_DIR = path.join(SIDECAR_DIST_DIR, 'user');
+const SERVER_DIST_DIR = path.join(DIST_DIR, 'server');
+const WEB_DIST_DIR = path.join(SERVER_DIST_DIR, 'web');
 
 function ensureDir(dirPath: string): void {
   if (!fs.existsSync(dirPath)) {
@@ -23,7 +32,7 @@ function ensureDir(dirPath: string): void {
 }
 
 /**
- * 清理 dist/ 内部产物但保留 dist 目录本身，避免破坏 ~/.gemini/config/plugins/aura-dashboard 软链接。
+ * Cleans directory contents while keeping the directory inode intact so plugin symlinks never break.
  */
 function cleanDirContents(dirPath: string): void {
   ensureDir(dirPath);
@@ -52,63 +61,136 @@ function copyDirRecursive(src: string, dest: string): void {
   }
 }
 
-function readPackageVersion(): string {
-  try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8')) as {
-      version?: string;
-    };
-    return pkg.version || '0.1.0';
-  } catch {
-    return '0.1.0';
-  }
+function readBuildMetadata(): PluginBuildMetadata {
+  const pkgPath = path.join(ROOT_DIR, 'package.json');
+  const pluginPath = path.join(ROOT_DIR, 'plugin.json');
+  const pkg = fs.existsSync(pkgPath)
+    ? (JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as Record<string, any>)
+    : {};
+  const plugin = fs.existsSync(pluginPath)
+    ? (JSON.parse(fs.readFileSync(pluginPath, 'utf8')) as Record<string, any>)
+    : {};
+
+  return {
+    name: String(plugin.name || pkg.name || 'aura-dashboard'),
+    displayName: String(plugin.displayName || 'Aura Dashboard'),
+    version: String(pkg.version || plugin.version || '0.1.0'),
+    description: String(
+      plugin.description ||
+        pkg.description ||
+        'AI harness performance analytics and interface suite'
+    ),
+    homepage: plugin.homepage || pkg.homepage,
+    repository:
+      typeof plugin.repository === 'string'
+        ? plugin.repository
+        : typeof pkg.repository?.url === 'string'
+          ? pkg.repository.url.replace(/^git\+/, '').replace(/\.git$/, '')
+          : undefined,
+    author: plugin.author || pkg.author,
+    keywords: Array.isArray(pkg.keywords) ? pkg.keywords : undefined,
+    suggestedPrompts: Array.isArray(plugin.suggestedPrompts)
+      ? plugin.suggestedPrompts
+      : undefined
+  };
 }
 
-export async function runBuild(isDev = false): Promise<void> {
-  const startTime = Date.now();
-  const version = readPackageVersion();
-  const cacheBustToken = `${version}-${startTime}`;
-  const shouldMinify = !isDev;
-  console.log(
-    `[Aura Build] Starting single-bundle Antigravity plugin build (v${version}, ${isDev ? 'dev' : 'prod'})...`
-  );
+export interface BuildTargetSelection {
+  web: boolean;
+  server: boolean;
+  plugins: HarnessPluginTarget[];
+  webPort: number;
+  embedServer: boolean;
+}
 
-  // 1. Clean dist contents while preserving root dist/ directory
-  cleanDirContents(DIST_DIR);
-  ensureDir(SIDECAR_DIST_DIR);
-  ensureDir(USER_DIST_DIR);
+export function parseBuildArgs(argv: string[]): {
+  watch: boolean;
+  selection: BuildTargetSelection;
+} {
+  let watch = false;
+  let webPort = 51980;
+  let embedServer = false;
+  const rawTargets: string[] = [];
 
-  // 2. Compile Panel Webview Client in-memory (Browser IIFE)
-  const clientRes = await build({
-    entrypoints: [path.join(SRC_DIR, 'panel', 'index.ts')],
-    minify: shouldMinify,
-    sourcemap: 'none',
-    target: 'browser',
-    format: 'iife'
-  });
-  if (!clientRes.success || clientRes.outputs.length === 0) {
-    throw new Error(`Client build failed:\n${clientRes.logs.map(String).join('\n')}`);
+  for (const arg of argv) {
+    if (arg === '--watch') {
+      watch = true;
+    } else if (arg === '--embed-server') {
+      embedServer = true;
+    } else if (arg.startsWith('--target=')) {
+      rawTargets.push(arg.slice('--target='.length).trim());
+    } else if (arg.startsWith('--web-port=')) {
+      const p = Number(arg.slice('--web-port='.length));
+      if (Number.isInteger(p) && p > 0) webPort = p;
+    }
   }
-  const panelJs = await clientRes.outputs[0].text();
 
-  // 3. Compile Injection Runtime Engine in-memory (Browser IIFE)
-  const runtimeRes = await build({
-    entrypoints: [path.join(SRC_DIR, 'injection', 'index.ts')],
-    minify: shouldMinify,
-    sourcemap: 'none',
-    target: 'browser',
-    format: 'iife'
-  });
-  if (!runtimeRes.success || runtimeRes.outputs.length === 0) {
-    throw new Error(`Injection runtime build failed:\n${runtimeRes.logs.map(String).join('\n')}`);
+  if (rawTargets.length === 0 || rawTargets.includes('all')) {
+    return {
+      watch,
+      selection: {
+        web: true,
+        server: true,
+        plugins: [...HARNESS_PLUGIN_TARGETS],
+        webPort,
+        embedServer
+      }
+    };
   }
-  const coreRuntimeJs = await runtimeRes.outputs[0].text();
 
-  // 4. Collect read-only panel + injection + web console assets for inline embedding (Bundle & flatten @import)
-  const rawHtml = fs.readFileSync(path.join(SRC_DIR, 'panel', 'index.html'), 'utf8');
-  const panelHtml = rawHtml.replace(/__AURA_VERSION__/g, cacheBustToken);
+  let buildWeb = false;
+  let buildServer = false;
+  const pluginMap = new Map<string, HarnessPluginTarget>();
+
+  for (const token of rawTargets) {
+    for (const part of token.split(',').map((s) => s.trim()).filter(Boolean)) {
+      if (part === 'web') {
+        buildWeb = true;
+      } else if (part === 'server') {
+        buildServer = true;
+        buildWeb = true;
+      } else if (part === 'plugins') {
+        buildWeb = true;
+        buildServer = true;
+        for (const t of HARNESS_PLUGIN_TARGETS) {
+          pluginMap.set(t.id, t);
+        }
+      } else if (part.startsWith('plugin:')) {
+        const id = part.slice('plugin:'.length);
+        const found = getHarnessPluginTarget(id);
+        if (!found) {
+          throw new Error(
+            `Unknown harness plugin target "${id}". Available: ${listHarnessPluginTargetIds().join(', ')}`
+          );
+        }
+        if (found.includeSidecarRuntime) {
+          buildWeb = true;
+          buildServer = true;
+        }
+        pluginMap.set(found.id, found);
+      } else {
+        throw new Error(`Unknown build target "${part}".`);
+      }
+    }
+  }
+
+  return {
+    watch,
+    selection: {
+      web: buildWeb,
+      server: buildServer,
+      plugins: Array.from(pluginMap.values()),
+      webPort,
+      embedServer
+    }
+  };
+}
+
+async function buildWebTarget(shouldMinify: boolean): Promise<void> {
+  cleanDirContents(WEB_DIST_DIR);
+
   const webHtml = fs.readFileSync(path.join(SRC_DIR, 'web', 'index.html'), 'utf8');
-
-  const [webClientRes, panelCssRes, themeCssRes, webCssRes] = await Promise.all([
+  const [webClientRes, webCssRes] = await Promise.all([
     build({
       entrypoints: [path.join(SRC_DIR, 'web', 'index.ts')],
       minify: shouldMinify,
@@ -116,14 +198,6 @@ export async function runBuild(isDev = false): Promise<void> {
       target: 'browser',
       format: 'iife',
       conditions: ['production', 'browser', 'module', 'import', 'default']
-    }),
-    build({
-      entrypoints: [path.join(SRC_DIR, 'panel', 'styles.css')],
-      minify: shouldMinify
-    }),
-    build({
-      entrypoints: [path.join(SRC_DIR, 'injection', 'theme.css')],
-      minify: shouldMinify
     }),
     build({
       entrypoints: [path.join(SRC_DIR, 'web', 'styles.css')],
@@ -134,44 +208,127 @@ export async function runBuild(isDev = false): Promise<void> {
   if (!webClientRes.success || webClientRes.outputs.length === 0) {
     throw new Error(`Web console client build failed:\n${webClientRes.logs.map(String).join('\n')}`);
   }
+  if (!webCssRes.success || webCssRes.outputs.length === 0) {
+    throw new Error(`Web console CSS bundling failed:\n${webCssRes.logs.map(String).join('\n')}`);
+  }
+
+  const webJs = await webClientRes.outputs[0].text();
+  const webCss = await webCssRes.outputs[0].text();
+
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'index.html'), webHtml, 'utf8');
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.js'), webJs, 'utf8');
+  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.css'), webCss, 'utf8');
+  copyFileSafe(path.join(ROOT_DIR, 'assets', 'logo.webp'), path.join(WEB_DIST_DIR, 'logo.webp'));
+}
+
+async function buildServerTarget(
+  meta: PluginBuildMetadata,
+  shouldMinify: boolean
+): Promise<void> {
+  cleanDirContents(SERVER_DIST_DIR);
+
+  const serverRes = await build({
+    entrypoints: [path.join(SRC_DIR, 'server', 'web-standalone.ts')],
+    outdir: SERVER_DIST_DIR,
+    naming: 'cli.mjs',
+    minify: shouldMinify,
+    sourcemap: 'none',
+    target: 'node',
+    format: 'esm',
+    external: ['node:sqlite'],
+    define: {
+      __AURA_VERSION__: JSON.stringify(meta.version)
+    }
+  });
+  if (!serverRes.success) {
+    throw new Error(`Standalone server build failed:\n${serverRes.logs.map(String).join('\n')}`);
+  }
+
+  const serverPkg = {
+    name: 'aura-server',
+    version: meta.version,
+    description: 'Standalone Aura analytics backend and fixed-port Web Console server',
+    type: 'module',
+    bin: {
+      'aura-server': './cli.mjs'
+    }
+  };
+  fs.writeFileSync(
+    path.join(SERVER_DIST_DIR, 'package.json'),
+    JSON.stringify(serverPkg, null, 2) + '\n',
+    'utf8'
+  );
+
+  const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  copyFileSafe(wasmSrcPath, path.join(SERVER_DIST_DIR, 'sql-wasm.wasm'));
+}
+
+async function buildAntigravitySidecarRuntime(
+  pluginDir: string,
+  meta: PluginBuildMetadata,
+  selection: BuildTargetSelection,
+  isDev: boolean,
+  shouldMinify: boolean
+): Promise<void> {
+  const sidecarDir = path.join(pluginDir, 'sidecars', 'dashboard');
+  const userDir = path.join(sidecarDir, 'user');
+  ensureDir(sidecarDir);
+  ensureDir(userDir);
+
+  const cacheBustToken = `${meta.version}-${Date.now()}`;
+  const rawHtml = fs.readFileSync(path.join(SRC_DIR, 'panel', 'index.html'), 'utf8');
+  const panelHtml = rawHtml.replace(/__AURA_VERSION__/g, cacheBustToken);
+
+  const [clientRes, runtimeRes, panelCssRes, themeCssRes] = await Promise.all([
+    build({
+      entrypoints: [path.join(SRC_DIR, 'panel', 'index.ts')],
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'browser',
+      format: 'iife'
+    }),
+    build({
+      entrypoints: [path.join(SRC_DIR, 'injection', 'index.ts')],
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'browser',
+      format: 'iife'
+    }),
+    build({
+      entrypoints: [path.join(SRC_DIR, 'panel', 'styles.css')],
+      minify: shouldMinify
+    }),
+    build({
+      entrypoints: [path.join(SRC_DIR, 'injection', 'theme.css')],
+      minify: shouldMinify
+    })
+  ]);
+
+  if (!clientRes.success || clientRes.outputs.length === 0) {
+    throw new Error(`Client build failed:\n${clientRes.logs.map(String).join('\n')}`);
+  }
+  if (!runtimeRes.success || runtimeRes.outputs.length === 0) {
+    throw new Error(`Injection runtime build failed:\n${runtimeRes.logs.map(String).join('\n')}`);
+  }
   if (!panelCssRes.success || panelCssRes.outputs.length === 0) {
     throw new Error(`Panel CSS bundling failed:\n${panelCssRes.logs.map(String).join('\n')}`);
   }
   if (!themeCssRes.success || themeCssRes.outputs.length === 0) {
     throw new Error(`Theme CSS bundling failed:\n${themeCssRes.logs.map(String).join('\n')}`);
   }
-  if (!webCssRes.success || webCssRes.outputs.length === 0) {
-    throw new Error(`Web console CSS bundling failed:\n${webCssRes.logs.map(String).join('\n')}`);
-  }
-
-  const webJs = await webClientRes.outputs[0].text();
-  const panelCss = await panelCssRes.outputs[0].text();
-  const coreThemeCss = await themeCssRes.outputs[0].text();
-  const webCss = await webCssRes.outputs[0].text();
-
-  const WEB_DIST_DIR = path.join(SIDECAR_DIST_DIR, 'web');
-  ensureDir(WEB_DIST_DIR);
-  fs.writeFileSync(path.join(WEB_DIST_DIR, 'index.html'), webHtml, 'utf8');
-  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.js'), webJs, 'utf8');
-  fs.writeFileSync(path.join(WEB_DIST_DIR, 'web.css'), webCss, 'utf8');
 
   const embeddedAssets: EmbeddedAssets = {
     panelHtml,
-    panelCss,
-    panelJs,
-    coreThemeCss,
-    coreRuntimeJs,
-    coreI18n: {},
-    webHtml,
-    webCss,
-    webJs
+    panelCss: await panelCssRes.outputs[0].text(),
+    panelJs: await clientRes.outputs[0].text(),
+    coreThemeCss: await themeCssRes.outputs[0].text(),
+    coreRuntimeJs: await runtimeRes.outputs[0].text(),
+    coreI18n: {}
   };
 
-  // 5. Compile Single-File Sidecar Server with Embedded Assets (Node ESM)
-  console.log('[Aura Build] Compiling self-contained sidecar bundle (src/server/index.ts -> main.mjs)...');
   const serverRes = await build({
     entrypoints: [path.join(SRC_DIR, 'server', 'index.ts')],
-    outdir: SIDECAR_DIST_DIR,
+    outdir: sidecarDir,
     naming: 'main.mjs',
     minify: shouldMinify,
     sourcemap: 'none',
@@ -179,7 +336,7 @@ export async function runBuild(isDev = false): Promise<void> {
     format: 'esm',
     external: ['sidecar_sdk', 'node:sqlite'],
     define: {
-      __AURA_VERSION__: JSON.stringify(version),
+      __AURA_VERSION__: JSON.stringify(meta.version),
       __AURA_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets)
     }
   });
@@ -187,58 +344,93 @@ export async function runBuild(isDev = false): Promise<void> {
     throw new Error(`Sidecar server build failed:\n${serverRes.logs.map(String).join('\n')}`);
   }
 
-  // 6. Copy SQLite WASM fallback binary for non-native Node/Bun environments
   const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
-  if (fs.existsSync(wasmSrcPath)) {
-    copyFileSafe(wasmSrcPath, path.join(SIDECAR_DIST_DIR, 'sql-wasm.wasm'));
+  copyFileSafe(wasmSrcPath, path.join(sidecarDir, 'sql-wasm.wasm'));
+  copyDirRecursive(path.join(SRC_DIR, 'presets'), userDir);
+
+  if (selection.embedServer) {
+    copyDirRecursive(SERVER_DIST_DIR, path.join(sidecarDir, 'web-server'));
   }
 
-  // 7. Copy ONLY Editable User Customization Seed Templates (`user/*`)
-  copyDirRecursive(path.join(SRC_DIR, 'presets'), USER_DIST_DIR);
-
-  // 8. Assemble Sidecar Package & Manifest (cross-platform; host injects sidecar_sdk ESM loader)
-  fs.writeFileSync(
-    path.join(SIDECAR_DIST_DIR, 'package.json'),
-    JSON.stringify({ type: 'module' }, null, 2) + '\n',
-    'utf8'
-  );
-
-  const sidecarManifest = {
-    command: 'node',
-    args: ['main.mjs'],
-    restart_policy: 'always',
-    display_name: 'Aura Dashboard',
-    description: 'Antigravity global performance analytics, real-time telemetry and system preferences',
-    has_web_ui: true,
-    ui_config: {
-      display_name: 'Aura Dashboard',
-      views: [
-        {
-          path: '/',
-          entrypoint: 'SIDECAR_UI_ENTRYPOINT_AUX_PANE',
-          title: 'Aura Dashboard'
-        }
-      ]
-    }
-  };
-  fs.writeFileSync(
-    path.join(SIDECAR_DIST_DIR, 'sidecar.json'),
-    JSON.stringify(sidecarManifest, null, 2) + '\n',
-    'utf8'
-  );
-
-  // 9. Assemble Strict /plugin Root Metadata & Capabilities (no bloated previews or redundant SKILL.md)
-  copyFileSafe(path.join(ROOT_DIR, 'plugin.json'), path.join(DIST_DIR, 'plugin.json'));
-  copyFileSafe(path.join(ROOT_DIR, 'README.md'), path.join(DIST_DIR, 'README.md'));
-  copyFileSafe(path.join(ROOT_DIR, 'LICENSE'), path.join(DIST_DIR, 'LICENSE'));
-  copyFileSafe(path.join(ROOT_DIR, 'assets', 'logo.png'), path.join(DIST_DIR, 'assets', 'logo.png'));
-  copyDirRecursive(path.join(ROOT_DIR, 'skills'), path.join(DIST_DIR, 'skills'));
-
-  const elapsed = Date.now() - startTime;
-  console.log(`[Aura Build] Plugin distribution assembled into dist/ (${elapsed}ms)`);
+  if (isDev) {
+    console.log(`[Aura Build] Antigravity sidecar runtime assembled (${sidecarDir})`);
+  }
 }
 
-function startWatchMode(): void {
+async function buildPluginTarget(
+  target: HarnessPluginTarget,
+  meta: PluginBuildMetadata,
+  selection: BuildTargetSelection,
+  isDev: boolean,
+  shouldMinify: boolean
+): Promise<void> {
+  const pluginDir = path.join(DIST_DIR, target.outputSubdir);
+  cleanDirContents(pluginDir);
+
+  const generatedFiles = target.generateConfigs(meta, { webPort: selection.webPort });
+  writeGeneratedConfigFiles(pluginDir, generatedFiles);
+
+  if (target.includeSkills) {
+    copyDirRecursive(path.join(ROOT_DIR, 'skills'), path.join(pluginDir, 'skills'));
+  }
+
+  copyFileSafe(path.join(ROOT_DIR, 'LICENSE'), path.join(pluginDir, 'LICENSE'));
+
+  if (target.id === 'antigravity') {
+    copyFileSafe(path.join(ROOT_DIR, 'README.md'), path.join(pluginDir, 'README.md'));
+    copyFileSafe(path.join(ROOT_DIR, 'assets', 'logo.webp'), path.join(pluginDir, 'assets', 'logo.webp'));
+  }
+
+  if (target.includeSidecarRuntime) {
+    await buildAntigravitySidecarRuntime(pluginDir, meta, selection, isDev, shouldMinify);
+  }
+}
+
+export async function runBuild(
+  isDev = false,
+  selection: BuildTargetSelection = {
+    web: true,
+    server: true,
+    plugins: [...HARNESS_PLUGIN_TARGETS],
+    webPort: 51980,
+    embedServer: false
+  }
+): Promise<void> {
+  const startTime = Date.now();
+  const meta = readBuildMetadata();
+  const shouldMinify = !isDev;
+  ensureDir(DIST_DIR);
+
+  const targetSummary = [
+    selection.server ? 'server' : null,
+    selection.web ? 'web' : null,
+    ...selection.plugins.map((p) => `plugin:${p.id}`)
+  ]
+    .filter(Boolean)
+    .join(', ');
+
+  console.log(
+    `[Aura Build] Starting multi-target build (v${meta.version}, ${isDev ? 'dev' : 'prod'}) [${targetSummary}]...`
+  );
+
+  // Build server before web because buildServerTarget cleans dist/server/ while web outputs into dist/server/web/
+  if (selection.server) {
+    await buildServerTarget(meta, shouldMinify);
+  }
+
+  if (selection.web) {
+    await buildWebTarget(shouldMinify);
+  }
+
+  for (const pluginTarget of selection.plugins) {
+    await buildPluginTarget(pluginTarget, meta, selection, isDev, shouldMinify);
+  }
+
+  const elapsed = Date.now() - startTime;
+  console.log(`[Aura Build] Build completed into dist/ (${elapsed}ms)`);
+}
+
+function startWatchMode(selection: BuildTargetSelection): void {
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   let building = false;
   let pendingRebuild = false;
@@ -250,7 +442,7 @@ function startWatchMode(): void {
     }
     building = true;
     try {
-      await runBuild(true);
+      await runBuild(true, selection);
     } catch (err) {
       console.error('[Aura Build] Rebuild error:', err);
     } finally {
@@ -275,14 +467,14 @@ function startWatchMode(): void {
 }
 
 if (import.meta.main) {
-  const watchMode = process.argv.includes('--watch');
+  const { watch, selection } = parseBuildArgs(process.argv.slice(2));
   try {
-    await runBuild(watchMode);
+    await runBuild(watch, selection);
   } catch (err) {
     console.error('[Aura Build] Fatal error:', err);
-    if (!watchMode) process.exit(1);
+    if (!watch) process.exit(1);
   }
-  if (watchMode) {
-    startWatchMode();
+  if (watch) {
+    startWatchMode(selection);
   }
 }

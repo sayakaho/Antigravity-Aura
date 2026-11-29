@@ -1,12 +1,14 @@
 import type { ModelPricingSnapshot } from '../shared/pricing';
+import { formatHarnessLabel } from '../shared/harness';
 import { ModelPricingRegistry } from '../shared/pricing';
 import { computeWeightedTps } from '../shared/tps';
 import type {
-  AccountClientSource,
   AccountTimelineEntry,
   AuraConfig,
   DeepPartial,
   GlobalAnalyticsOverview,
+  HarnessDescriptor,
+  HarnessId,
   OfflineSnapshotManifest,
   PanelConfigDTO,
   RequestDetailResponse,
@@ -48,6 +50,7 @@ export interface WebRuntimeInfo {
   mode: RuntimeMode;
   standalone: boolean;
   hasWriteToken: boolean;
+  harnesses: HarnessDescriptor[];
   offlineManifest: OfflineSnapshotManifest | null;
   offlineIndexPath: string;
   offlineFileUrl: string;
@@ -82,6 +85,7 @@ export class AuraWebDataClient {
   private mode: RuntimeMode = 'live';
   private standalone = false;
   private token: string | null = null;
+  private harnesses: HarnessDescriptor[] = [];
   private offlineLoaded = false;
   private offlineManifest: OfflineSnapshotManifest | null = null;
   private readonly loadedChunks = new Map<number, RequestRecordItem[]>();
@@ -107,6 +111,7 @@ export class AuraWebDataClient {
       mode: this.mode,
       standalone: this.standalone,
       hasWriteToken: Boolean(this.token) || this.standalone,
+      harnesses: this.harnesses,
       offlineManifest: this.offlineManifest,
       offlineIndexPath: this.webInfo.offlineIndexPath,
       offlineFileUrl: this.webInfo.offlineFileUrl,
@@ -127,6 +132,7 @@ export class AuraWebDataClient {
         const status = (await res.json()) as SidecarStatusResponse & { standalone?: boolean };
         this.mode = 'live';
         this.standalone = Boolean(status.standalone);
+        this.harnesses = Array.isArray(status.harnesses) ? status.harnesses : [];
         void this.refreshWebInfo();
         return 'live';
       }
@@ -462,13 +468,16 @@ export class AuraWebDataClient {
         degradedCount: 0
       },
       chartSeries: [],
-      facets: { models: [], accounts: [], projects: [] }
+      facets: { models: [], accounts: [], projects: [], sources: [] }
     };
   }
 
   private async queryRequestsOffline(params: RequestsQueryParams): Promise<RequestsQueryResponse> {
     const allLoaded = await this.collectOfflineRecords(params);
-    const matchesDimension = (r: RequestRecordItem, exclude?: 'model' | 'account' | 'project') => {
+    const matchesDimension = (
+      r: RequestRecordItem,
+      exclude?: 'model' | 'account' | 'project' | 'source'
+    ) => {
       if (params.startTs && r.ts < params.startTs) return false;
       if (params.endTs && r.ts > params.endTs) return false;
       if (exclude !== 'model' && params.modelId && params.modelId !== 'all' && r.modelId !== params.modelId)
@@ -483,7 +492,8 @@ export class AuraWebDataClient {
       )
         return false;
       if (params.conversationId && r.conversationId !== params.conversationId) return false;
-      if (params.source && r.source !== params.source) return false;
+      if (exclude !== 'source' && params.source && params.source !== 'all' && r.source !== params.source)
+        return false;
       if (params.cacheTier) {
         if (params.cacheTier === 'issues') {
           if (r.cacheTier !== 'degraded' && r.cacheTier !== 'break') return false;
@@ -506,6 +516,7 @@ export class AuraWebDataClient {
     const modelCounts = new Map<string, { modelId: string; modelName: string; count: number }>();
     const accountCounts = new Map<string, number>();
     const projectCounts = new Map<string, { projectKey: string; projectName: string; count: number }>();
+    const sourceCounts = new Map<string, number>();
     for (const r of allLoaded) {
       if (matchesDimension(r, 'model')) {
         const cur = modelCounts.get(r.modelId) || {
@@ -528,6 +539,9 @@ export class AuraWebDataClient {
         cur.count++;
         projectCounts.set(r.projectKey, cur);
       }
+      if (matchesDimension(r, 'source')) {
+        sourceCounts.set(r.source, (sourceCounts.get(r.source) || 0) + 1);
+      }
     }
 
     const facets: RequestsFacetOptions = {
@@ -535,7 +549,14 @@ export class AuraWebDataClient {
       accounts: Array.from(accountCounts.entries())
         .map(([account, count]) => ({ account, count }))
         .sort((a, b) => b.count - a.count),
-      projects: Array.from(projectCounts.values()).sort((a, b) => b.count - a.count)
+      projects: Array.from(projectCounts.values()).sort((a, b) => b.count - a.count),
+      sources: Array.from(sourceCounts.entries())
+        .map(([source, count]) => ({
+          source,
+          label: formatHarnessLabel(source),
+          count
+        }))
+        .sort((a, b) => b.count - a.count)
     };
 
     let sumIn = 0;
@@ -810,7 +831,7 @@ export class AuraWebDataClient {
   public async querySessions(params: {
     search?: string;
     projectKey?: string;
-    source?: AccountClientSource;
+    source?: HarnessId;
     includeSubagents?: boolean;
     page?: number;
     pageSize?: number;

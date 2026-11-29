@@ -33,7 +33,11 @@ import {
   SHARED_ACCOUNT_STORAGE_DIR,
   USER_DIR
 } from './paths';
-import { materializeWebOfflineBundle, registerWebAndRequestRoutes } from './web-routes';
+import {
+  materializeWebOfflineBundle,
+  openDirectoryInFileManager,
+  registerWebAndRequestRoutes
+} from './web-routes';
 
 const isRealSidecarRuntime = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
 
@@ -201,14 +205,14 @@ app.api(
 );
 
 app.api(
-  '/logo.png',
+  '/logo.webp',
   () => {
-    const logoPath = path.join(ASSETS_DIR, 'logo.png');
+    const logoPath = path.join(ASSETS_DIR, 'logo.webp');
     if (!fs.existsSync(logoPath)) {
-      return new Response(new Uint8Array(), { contentType: 'image/png', status: 404 });
+      return new Response(new Uint8Array(), { contentType: 'image/webp', status: 404 });
     }
     return new Response(fs.readFileSync(logoPath), {
-      contentType: 'image/png'
+      contentType: 'image/webp'
     });
   },
   'GET'
@@ -348,6 +352,7 @@ app.api(
       metrics: cdpManager.getLatestMetrics(),
       activeCascadeId: cdpManager.getLastActiveCascadeId(),
       analyticsRevision: analyticsEngine.getRevision(),
+      harnesses: analyticsEngine.getHarnessDescriptors(),
       hostHealState: {
         mode: hostHealResult.mode,
         status: hostHealResult.status,
@@ -451,48 +456,6 @@ app.api(
   'POST'
 );
 
-async function openDirectoryInFileManager(rawPath: string): Promise<string> {
-  const resolved = path.resolve(rawPath);
-  if (!fs.existsSync(resolved)) {
-    throw new Error(`Directory does not exist: ${resolved}`);
-  }
-  const st = fs.statSync(resolved);
-  if (!st.isDirectory()) {
-    throw new Error(`Path is not a directory: ${resolved}`);
-  }
-
-  const cmd =
-    process.platform === 'darwin'
-      ? 'open'
-      : process.platform === 'win32'
-        ? 'explorer'
-        : 'xdg-open';
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const child = spawn(cmd, [resolved], {
-      detached: true,
-      stdio: 'ignore',
-      shell: false
-    });
-    child.once('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
-    child.once('spawn', () => {
-      child.unref();
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    });
-  });
-
-  return resolved;
-}
-
 app.api('/api/open-directory', async (data: unknown) => {
   let payload: unknown = data;
   if (typeof data === 'string') {
@@ -528,12 +491,102 @@ app.api('/api/open-directory', async (data: unknown) => {
   }
 });
 
+function resolveFixedWebPort(): number {
+  const parsed = Number(process.env.AURA_WEB_PORT || 51980);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 51980;
+}
+
+async function isWebServerAlive(baseUrl: string): Promise<boolean> {
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 500);
+    const res = await fetch(`${baseUrl}/api/status`, { signal: ctrl.signal });
+    clearTimeout(timer);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+let pendingWebEnsure: Promise<string | null> | null = null;
+
+async function ensureStandaloneWebServerReady(): Promise<string | null> {
+  if (pendingWebEnsure) return pendingWebEnsure;
+
+  pendingWebEnsure = (async () => {
+    const webPort = resolveFixedWebPort();
+    const baseUrl = `http://127.0.0.1:${webPort}`;
+    if (await isWebServerAlive(baseUrl)) {
+      return baseUrl;
+    }
+
+    const candidates: Array<{ runtime: string; entryPath: string; args: string[] }> = [
+      {
+        runtime: process.execPath,
+        entryPath: path.join(HERE, 'web-server', 'cli.mjs'),
+        args: [path.join(HERE, 'web-server', 'cli.mjs'), `--port=${webPort}`]
+      },
+      {
+        runtime: process.execPath,
+        entryPath: path.resolve(HERE, '../../../server/cli.mjs'),
+        args: [path.resolve(HERE, '../../../server/cli.mjs'), `--port=${webPort}`]
+      },
+      {
+        runtime: process.execPath,
+        entryPath: path.resolve(HERE, '../../dist/server/cli.mjs'),
+        args: [path.resolve(HERE, '../../dist/server/cli.mjs'), `--port=${webPort}`]
+      },
+      {
+        runtime: 'bun',
+        entryPath: path.join(HERE, 'web-standalone.ts'),
+        args: ['run', path.join(HERE, 'web-standalone.ts'), `--port=${webPort}`]
+      }
+    ];
+
+    const entry = candidates.find((c) => fs.existsSync(c.entryPath));
+    if (!entry) {
+      return null;
+    }
+
+    try {
+      const childEnv: Record<string, string | undefined> = { ...process.env, AURA_WEB_PORT: String(webPort) };
+      delete childEnv.ANTIGRAVITY_SIDECAR_WEB_PORT;
+      delete childEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+
+      const child = spawn(entry.runtime, entry.args, {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+        env: childEnv
+      });
+      child.unref();
+    } catch {
+      return null;
+    }
+
+    for (let i = 0; i < 25; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      if (await isWebServerAlive(baseUrl)) {
+        return baseUrl;
+      }
+    }
+    return null;
+  })().finally(() => {
+    pendingWebEnsure = null;
+  });
+
+  return pendingWebEnsure;
+}
+
 registerWebAndRequestRoutes(app, {
   analyticsEngine,
   accountTracker,
   userDir: USER_DIR,
   ResponseCtor: Response,
-  getPort: () => Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT || 51980)
+  getPort: () => resolveFixedWebPort(),
+  getWebBaseUrl: () => `http://127.0.0.1:${resolveFixedWebPort()}`,
+  ensureWebServerReady: ensureStandaloneWebServerReady,
+  serveStaticWeb: false
 });
 
 let syncTimer: ReturnType<typeof setTimeout> | null = null;

@@ -274,8 +274,8 @@ export class AuraPreferencesViewElement extends LitElement {
         ? html`
             <div class="banner">
               ${this.mode === 'offline'
-                ? 'Offline Snapshot Mode: viewing exported static data. Run `bun run web` or open Antigravity to query live databases.'
-                : 'Read-only Live Mode: open this Web Console from the IDE Dashboard button (with Sidecar token) to mutate host settings or switch accounts.'}
+                ? 'Offline Snapshot Mode: viewing exported static data. Run `bun run web` or start the Aura server to query live databases.'
+                : 'Standalone Web Console Mode: host-specific theme & account mutations are managed inside the Antigravity IDE side panel.'}
             </div>
           `
         : null}

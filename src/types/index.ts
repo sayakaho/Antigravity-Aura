@@ -168,6 +168,19 @@ export interface ToolStatItem {
 
 export type AccountClientSource = 'app' | 'cli';
 export type AccountSwitchTarget = AccountClientSource | 'both';
+export type HarnessId = string;
+
+export interface HarnessDescriptor {
+  id: HarnessId;
+  displayName: string;
+  shortLabel?: string;
+  kind: 'ide' | 'cli' | 'agent' | 'other';
+  available: boolean;
+  dataDir?: string;
+  supportsAccountTracking?: boolean;
+  supportsSubagents?: boolean;
+  supportsContextBreakdown?: boolean;
+}
 
 export interface AccountTimelineEntry {
   account: string;
@@ -559,6 +572,7 @@ export interface EmbeddedAssets {
 
 export interface SidecarStatusResponse {
   connected: boolean;
+  standalone?: boolean;
   targetCount: number;
   cdpPort: number | null;
   patchVersion: string;
@@ -568,6 +582,7 @@ export interface SidecarStatusResponse {
   metrics: LiveMetricsPayload | null;
   activeCascadeId?: string;
   analyticsRevision?: number;
+  harnesses?: HarnessDescriptor[];
   hostHealState?: {
     mode?: 'relaunch';
     status?: 'ready' | 'relaunched' | 'cooldown' | 'skipped' | 'error';
@@ -610,7 +625,7 @@ export interface RequestRecordItem {
   parentConversationId: string;
   isSubagent: boolean;
   agentName: string;
-  source: AccountClientSource;
+  source: HarnessId;
   projectKey: string;
   projectName: string;
   stepIdx: number;
@@ -662,7 +677,7 @@ export interface RequestsQueryParams {
   account?: string;
   projectKey?: string;
   conversationId?: string;
-  source?: AccountClientSource;
+  source?: HarnessId;
   cacheTier?: 'neutral' | 'healthy' | 'degraded' | 'break' | 'issues';
   minTtft?: number;
   minTotDur?: number;
@@ -706,6 +721,7 @@ export interface RequestsFacetOptions {
   models: Array<{ modelId: string; modelName: string; count: number }>;
   accounts: Array<{ account: string; count: number }>;
   projects: Array<{ projectKey: string; projectName: string; count: number }>;
+  sources?: Array<{ source: HarnessId; label?: string; count: number }>;
 }
 
 export interface RequestsQueryResponse {
@@ -771,7 +787,7 @@ export interface SessionListItem {
   parentConversationId: string;
   isSubagent: boolean;
   agentName: string;
-  source: AccountClientSource;
+  source: HarnessId;
   projectKey: string;
   projectName: string;
   lastModifiedTime: string;
@@ -797,6 +813,7 @@ export interface SessionsQueryResponse {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  sources?: Array<{ source: HarnessId; label?: string; count: number }>;
 }
 
 export interface OfflineSnapshotManifest {

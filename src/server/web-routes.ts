@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type {
-  AccountClientSource,
+  HarnessId,
   OfflineSnapshotManifest,
   RequestSortBy,
   RequestSortDir,
@@ -32,6 +32,8 @@ export interface WebRoutesDeps {
   userDir: string;
   ResponseCtor: WebRouteResponseCtor;
   getPort: () => number;
+  getWebBaseUrl?: () => string;
+  ensureWebServerReady?: () => Promise<string | null>;
 }
 
 const VALID_SORT_BY = new Set<RequestSortBy>([
@@ -71,8 +73,8 @@ export function parseRequestsQueryParams(data?: Record<string, unknown>): Reques
   const rawSortDir = parseOptionalStr(data?.sortDir)?.toLowerCase();
   const sortDir: RequestSortDir = rawSortDir === 'asc' ? 'asc' : 'desc';
   const rawSource = parseOptionalStr(data?.source);
-  const source: AccountClientSource | undefined =
-    rawSource === 'app' || rawSource === 'cli' ? rawSource : undefined;
+  const source: HarnessId | undefined =
+    rawSource && rawSource !== 'all' ? rawSource : undefined;
   const rawCacheTier = parseOptionalStr(data?.cacheTier);
   const cacheTier =
     rawCacheTier && VALID_CACHE_TIERS.has(rawCacheTier)
@@ -107,7 +109,10 @@ export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css')
   }
   const candidates = [
     path.join(HERE, 'web', assetName),
-    path.resolve(HERE, '../../dist/sidecars/dashboard/web', assetName)
+    path.join(HERE, 'web-server', 'web', assetName),
+    path.resolve(HERE, '../../../server/web', assetName),
+    path.resolve(HERE, '../../dist/server/web', assetName),
+    path.resolve(HERE, '../web', assetName)
   ];
   for (const p of candidates) {
     if (fs.existsSync(p)) {
@@ -115,6 +120,23 @@ export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css')
     }
   }
   return '';
+}
+
+export function resolveWebLogoPath(): string | null {
+  const candidates = [
+    path.join(HERE, 'web', 'logo.webp'),
+    path.join(HERE, 'web-server', 'web', 'logo.webp'),
+    path.resolve(HERE, '../../../server/web', 'logo.webp'),
+    path.resolve(HERE, '../../dist/server/web', 'logo.webp'),
+    path.resolve(HERE, '../web', 'logo.webp'),
+    path.join(ASSETS_DIR, 'logo.webp')
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return p;
+    }
+  }
+  return null;
 }
 
 export function materializeWebOfflineBundle(opts: {
@@ -140,9 +162,9 @@ export function materializeWebOfflineBundle(opts: {
   if (webJs) fs.writeFileSync(path.join(webDir, 'web.js'), webJs, 'utf8');
   if (webCss) fs.writeFileSync(path.join(webDir, 'web.css'), webCss, 'utf8');
 
-  const logoSrc = path.join(ASSETS_DIR, 'logo.png');
-  if (fs.existsSync(logoSrc)) {
-    fs.copyFileSync(logoSrc, path.join(webDir, 'logo.png'));
+  const logoSrc = resolveWebLogoPath();
+  if (logoSrc) {
+    fs.copyFileSync(logoSrc, path.join(webDir, 'logo.webp'));
   }
 
   const accountsData = {
@@ -197,66 +219,155 @@ export function readOfflineManifestSafe(userDir: string): OfflineSnapshotManifes
   }
 }
 
-export function registerWebAndRequestRoutes(app: WebRouteAppLike, deps: WebRoutesDeps): void {
-  const { ResponseCtor, analyticsEngine, accountTracker, userDir, getPort } = deps;
+export async function openDirectoryInFileManager(rawPath: string): Promise<string> {
+  const resolved = path.resolve(rawPath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Directory does not exist: ${resolved}`);
+  }
+  const st = fs.statSync(resolved);
+  if (!st.isDirectory()) {
+    throw new Error(`Path is not a directory: ${resolved}`);
+  }
 
-  app.api(
-    '/web',
-    (data?: Record<string, unknown>) => {
-      const token =
-        typeof data?.token === 'string' && data.token ? `?token=${encodeURIComponent(data.token)}` : '';
-      return new ResponseCtor('', {
-        status: 302,
-        contentType: 'text/plain',
-        headers: { Location: `/web/${token}` }
-      });
-    },
-    'GET'
-  );
+  const cmd =
+    process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'explorer'
+        : 'xdg-open';
 
-  app.page('/web/', () => {
-    const html = readWebAssetText('index.html');
-    if (!html) {
-      return new ResponseCtor('Web console assets not built yet. Run `bun run build`.', {
-        status: 503,
-        contentType: 'text/plain'
-      });
-    }
-    return new ResponseCtor(html, {
-      contentType: 'text/html; charset=utf-8',
-      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const child = spawn(cmd, [resolved], {
+      detached: true,
+      stdio: 'ignore',
+      shell: false
+    });
+    child.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('spawn', () => {
+      child.unref();
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
     });
   });
 
-  app.api(
-    '/web/web.js',
-    () =>
-      new ResponseCtor(readWebAssetText('web.js'), {
-        contentType: 'application/javascript; charset=utf-8',
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-      }),
-    'GET'
-  );
+  return resolved;
+}
 
-  app.api(
-    '/web/web.css',
-    () =>
-      new ResponseCtor(readWebAssetText('web.css'), {
-        contentType: 'text/css; charset=utf-8',
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-      }),
-    'GET'
-  );
+export function registerWebAndRequestRoutes(
+  app: WebRouteAppLike,
+  deps: WebRoutesDeps & { serveStaticWeb?: boolean }
+): void {
+  const {
+    ResponseCtor,
+    analyticsEngine,
+    accountTracker,
+    userDir,
+    getPort,
+    getWebBaseUrl,
+    ensureWebServerReady,
+    serveStaticWeb = true
+  } = deps;
 
-  app.api(
-    '/web/logo.png',
-    () => {
-      const logoPath = path.join(ASSETS_DIR, 'logo.png');
-      if (!fs.existsSync(logoPath)) {
-        return new ResponseCtor(new Uint8Array(), { contentType: 'image/png', status: 404 });
+  const resolveWebOriginUrl = (): string => {
+    if (getWebBaseUrl) return getWebBaseUrl().replace(/\/$/, '');
+    return `http://127.0.0.1:${getPort()}`;
+  };
+
+  if (serveStaticWeb) {
+    app.api(
+      '/web',
+      () =>
+        new ResponseCtor('', {
+          status: 302,
+          contentType: 'text/plain',
+          headers: { Location: '/web/' }
+        }),
+      'GET'
+    );
+
+    app.page('/web/', () => {
+      const html = readWebAssetText('index.html');
+      if (!html) {
+        return new ResponseCtor('Web console assets not built yet. Run `bun run build`.', {
+          status: 503,
+          contentType: 'text/plain'
+        });
       }
-      return new ResponseCtor(fs.readFileSync(logoPath), { contentType: 'image/png' });
-    },
+      return new ResponseCtor(html, {
+        contentType: 'text/html; charset=utf-8',
+        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+      });
+    });
+
+    app.api(
+      '/web/web.js',
+      () =>
+        new ResponseCtor(readWebAssetText('web.js'), {
+          contentType: 'application/javascript; charset=utf-8',
+          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+        }),
+      'GET'
+    );
+
+    app.api(
+      '/web/web.css',
+      () =>
+        new ResponseCtor(readWebAssetText('web.css'), {
+          contentType: 'text/css; charset=utf-8',
+          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+        }),
+      'GET'
+    );
+
+    app.api(
+      '/web/logo.webp',
+      () => {
+        const logoPath = resolveWebLogoPath();
+        if (!logoPath) {
+          return new ResponseCtor(new Uint8Array(), { contentType: 'image/webp', status: 404 });
+        }
+        return new ResponseCtor(fs.readFileSync(logoPath), { contentType: 'image/webp' });
+      },
+      'GET'
+    );
+  } else {
+    app.api(
+      '/web',
+      async () => {
+        const readyUrl = ensureWebServerReady ? await ensureWebServerReady() : null;
+        const target = `${readyUrl || resolveWebOriginUrl()}/web/`;
+        return new ResponseCtor('', {
+          status: 302,
+          contentType: 'text/plain',
+          headers: { Location: target }
+        });
+      },
+      'GET'
+    );
+    app.page('/web/', () => {
+      const target = `${resolveWebOriginUrl()}/web/`;
+      return new ResponseCtor('', {
+        status: 302,
+        contentType: 'text/plain',
+        headers: { Location: target }
+      });
+    });
+  }
+
+  app.api(
+    '/api/harnesses',
+    () => ({
+      ok: true,
+      data: analyticsEngine.getHarnessDescriptors()
+    }),
     'GET'
   );
 
@@ -312,7 +423,7 @@ export function registerWebAndRequestRoutes(app: WebRouteAppLike, deps: WebRoute
           {
             search: parseOptionalStr(data?.search),
             projectKey: parseOptionalStr(data?.projectKey),
-            source: rawSource === 'app' || rawSource === 'cli' ? rawSource : undefined,
+            source: rawSource && rawSource !== 'all' ? rawSource : undefined,
             includeSubagents:
               data?.includeSubagents === true ||
               data?.includeSubagents === '1' ||
@@ -333,12 +444,12 @@ export function registerWebAndRequestRoutes(app: WebRouteAppLike, deps: WebRoute
   app.api(
     '/api/web/info',
     () => {
-      const port = getPort();
+      const webOrigin = resolveWebOriginUrl();
       const offlineIndexPath = path.join(userDir, 'web', 'index.html');
       return {
         ok: true,
         data: {
-          webUrl: `http://127.0.0.1:${port}/web/`,
+          webUrl: `${webOrigin}/web/`,
           offlineIndexPath,
           offlineFileUrl: pathToFileURL(offlineIndexPath).href,
           snapshotManifest: readOfflineManifestSafe(userDir)
@@ -367,14 +478,10 @@ export function registerWebAndRequestRoutes(app: WebRouteAppLike, deps: WebRoute
 
   app.api(
     '/api/web/open',
-    async (data?: Record<string, unknown>) => {
+    async () => {
       try {
-        const port = getPort();
-        const rawToken =
-          (typeof data?.token === 'string' && data.token.trim()) ||
-          process.env.ANTIGRAVITY_SIDECAR_UI_TOKEN ||
-          '';
-        const targetUrl = `http://127.0.0.1:${port}/web/${rawToken ? `?token=${encodeURIComponent(rawToken)}` : ''}`;
+        const readyOrigin = ensureWebServerReady ? await ensureWebServerReady() : null;
+        const targetUrl = `${readyOrigin || resolveWebOriginUrl()}/web/`;
 
         const cmd =
           process.platform === 'darwin'

@@ -5,8 +5,13 @@
   "type": "module",
   "scripts": {
     "build": "bun run scripts/build.ts",
+    "build:web": "bun run scripts/build.ts --target=web",
+    "build:server": "bun run scripts/build.ts --target=server",
+    "build:plugins": "bun run scripts/build.ts --target=plugins",
+    "build:plugin:antigravity": "bun run scripts/build.ts --target=plugin:antigravity",
     "dev": "bun run scripts/build.ts --watch",
     "web": "bun run src/server/web-standalone.ts",
+    "start:server": "bun run src/server/web-standalone.ts",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "link:plugin": "bun run scripts/link.ts",

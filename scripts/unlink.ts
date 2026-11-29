@@ -1,9 +1,21 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import os from 'node:os';
+import path from 'node:path';
 
 const home = os.homedir();
-const pluginsDir = path.join(home, '.gemini', 'config', 'plugins');
+const harnessArg = process.argv.find((a) => a.startsWith('--harness='));
+const harnessId = (harnessArg ? harnessArg.slice('--harness='.length) : 'antigravity').trim().toLowerCase();
+
+const HARNESS_PLUGIN_DIRS: Record<string, string> = {
+  antigravity: path.join(home, '.gemini', 'config', 'plugins')
+};
+
+const pluginsDir = HARNESS_PLUGIN_DIRS[harnessId];
+if (!pluginsDir) {
+  console.error(`[Aura Unlink] No plugin directory configured for harness "${harnessId}".`);
+  process.exit(1);
+}
+
 const targetLink = path.join(pluginsDir, 'aura-dashboard');
 
 if (fs.existsSync(targetLink)) {

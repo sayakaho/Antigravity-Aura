@@ -3,7 +3,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canonicalizeTool,
-  canonicalModelName,
   getModelPricingRates,
   resolveCanonicalModelId
 } from '../../shared/catalog';
@@ -12,13 +11,15 @@ import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { resolveSummaryProjectInfo } from '../../shared/project';
 import { isSubagentSummary, resolveSubagentAgentName, type SessionTreeIndex } from '../../shared/session';
 import { computeStepTps, computeWeightedTps } from '../../shared/tps';
+import { formatHarnessLabel } from '../../harness/registry';
+import type { HarnessAdapter, HarnessSessionEntry } from '../../harness/types';
 import type {
-  AccountClientSource,
   ContextBreakdownData,
   ContextCategoryKey,
   ConversationStepMetric,
   ConversationSummary,
   GlobalAnalyticsOverview,
+  HarnessId,
   OfflineSnapshotManifest,
   RequestDetailResponse,
   RequestNeighborStep,
@@ -36,17 +37,10 @@ import type {
 } from '../../types';
 import type { AccountTracker } from '../account-tracker';
 import {
-  extractContextBreakdown,
-  extractGenMetadataStep,
-  extractTimestampFromStepMeta,
-  extractToolInfo,
-  getDbSignature,
-  openDb,
   openWritableDb,
   type SqliteStatement,
   type WritableSqliteDatabase
 } from '../sqlite-proto';
-import { getFileMtimeSec, parseEpochSecFromIso } from './session-loader';
 
 const INDEX_DB_FILENAME = 'aura_requests_index.db';
 const INDEX_SCHEMA_VERSION = '1';
@@ -125,7 +119,7 @@ function mapRowToRequestItem(row: Record<string, any>): RequestRecordItem {
     parentConversationId: String(row.parent_conversation_id || ''),
     isSubagent: Number(row.is_subagent || 0) === 1,
     agentName: String(row.agent_name || ''),
-    source: row.source === 'cli' ? 'cli' : 'app',
+    source: String(row.source || 'app'),
     projectKey: String(row.project_key || ''),
     projectName: String(row.project_name || ''),
     stepIdx: Number(row.step_idx || 0),
@@ -170,7 +164,7 @@ interface FilterSqlResult {
 
 function buildWhereClause(
   params: RequestsQueryParams,
-  excludeDimension?: 'model' | 'account' | 'project'
+  excludeDimension?: 'model' | 'account' | 'project' | 'source'
 ): FilterSqlResult {
   const clauses: string[] = [];
   const values: unknown[] = [];
@@ -199,9 +193,9 @@ function buildWhereClause(
     clauses.push('conversation_id = ?');
     values.push(params.conversationId.trim());
   }
-  if (params.source === 'app' || params.source === 'cli') {
+  if (excludeDimension !== 'source' && params.source && params.source.trim() && params.source !== 'all') {
     clauses.push('source = ?');
-    values.push(params.source);
+    values.push(params.source.trim());
   }
   if (params.cacheTier) {
     if (params.cacheTier === 'issues') {
@@ -243,12 +237,9 @@ function buildWhereClause(
 }
 
 export interface SyncSessionInput {
-  summaries: ConversationSummary[];
+  entries: HarnessSessionEntry[];
   sessionTree: SessionTreeIndex;
-  resolveConversationSourceAndPath: (convId: string) => {
-    source: AccountClientSource;
-    dbPath: string;
-  };
+  resolveAdapter: (convId: string, source?: HarnessId) => HarnessAdapter | undefined;
   accountTracker: AccountTracker;
   homeDir?: string;
   syncKey: string;
@@ -415,13 +406,16 @@ export class RequestIndexStore {
 
     let anyMutated = false;
 
-    for (const summary of input.summaries) {
-      const convId = summary.conversationId;
+    for (const entry of input.entries) {
+      const summary = entry.summary;
+      const convId = entry.conversationId;
       if (!convId) continue;
       activeConvIds.add(convId);
 
-      const { source, dbPath: convDbPath } = input.resolveConversationSourceAndPath(convId);
-      const sig = getDbSignature(convDbPath);
+      const adapter = input.resolveAdapter(convId, entry.source);
+      if (!adapter) continue;
+      const source = entry.source;
+      const sig = entry.signature ?? adapter.getSessionSignature(convId);
       if (!sig) continue;
 
       const prev = syncedMap.get(convId);
@@ -429,78 +423,47 @@ export class RequestIndexStore {
         continue;
       }
 
-      const convDb = openDb(convDbPath);
-      if (!convDb) continue;
+      const payload = adapter.loadSessionPayload(convId, summary);
+      if (!payload) continue;
 
       try {
-        const stepTimeMap = new Map<number, number>();
-        const userTurnStepIndices: number[] = [];
-        const toolEvents: Array<{ idx: number; rawName: string }> = [];
-
-        try {
-          const stepRows = convDb.prepare('SELECT idx, step_type, metadata FROM steps ORDER BY idx ASC').all();
-          for (const sr of stepRows || []) {
-            const idxNum = Number(sr.idx);
-            const ts = extractTimestampFromStepMeta(sr.metadata);
-            if (ts) stepTimeMap.set(idxNum, ts);
-            if (Number(sr.step_type) === 14) {
-              userTurnStepIndices.push(idxNum);
-            }
-          }
-          const toolRows = convDb
-            .prepare(
-              'SELECT idx, step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx ASC'
-            )
-            .all();
-          for (const tr of toolRows || []) {
-            const toolName = extractToolInfo(tr.step_payload);
-            if (toolName) {
-              toolEvents.push({ idx: Number(tr.idx), rawName: toolName });
-            }
-          }
-        } catch {}
-
-        userTurnStepIndices.sort((a, b) => a - b);
-        const genRows = convDb.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-        const fallbackTsSec =
-          parseEpochSecFromIso(summary.lastModifiedTime) || getFileMtimeSec(convDbPath);
-
-        const parsedSteps = (genRows || []).map((r, genSeq) => {
-          const parsed = extractGenMetadataStep(r.data);
-          const stepIdx = parsed.stepIdx !== null ? parsed.stepIdx : Number(r.idx ?? genSeq);
+        const userTurnStepIndices = [...payload.userTurnStepIndices].sort((a, b) => a - b);
+        const parsedSteps = payload.steps.map((step, idx) => {
+          const genSeq = Number.isInteger(step.genSeq) ? step.genSeq : idx;
           const tpsRes = computeStepTps(
-            parsed.outTok,
-            parsed.ttftSec,
-            parsed.streamSec,
-            parsed.totDur
+            step.outTok,
+            step.ttftSec,
+            step.streamSec,
+            step.totDur
           );
-          const stepEffOut = parsed.outTok > 0 && tpsRes.effectiveSec > 0 ? parsed.outTok : 0;
+          const stepEffOut = step.outTok > 0 && tpsRes.effectiveSec > 0 ? step.outTok : 0;
           const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
           const tps =
             stepEffSec > 0 && tpsRes.displayTps > 0 ? Math.round(tpsRes.displayTps) : 0;
-          const modelId = resolveCanonicalModelId(parsed.rawModelId, parsed.modelName);
-          const modelName = canonicalModelName(modelId, parsed.modelName);
-          const stepTs = stepTimeMap.get(stepIdx);
+          const modelId = resolveCanonicalModelId(step.modelId, step.modelName);
+          const modelName = step.modelName || modelId;
           const resolvedTs =
-            stepTs && stepTs > 1_000_000_000 ? stepTs : fallbackTsSec;
+            step.ts > 1_000_000_000
+              ? step.ts
+              : Math.floor((payload.lastModifiedMs ?? Date.now()) / 1000);
 
           const metric: ConversationStepMetric = {
-            idx: stepIdx,
-            inTok: parsed.inTok,
-            outTok: parsed.outTok,
-            cacheRead: parsed.cacheRead,
-            ctx: parsed.ctx,
-            thinkTok: parsed.thinkTok,
-            respTok: parsed.respTok,
-            ttft: parsed.ttftSec,
-            stream: parsed.streamSec,
+            idx: step.stepIdx,
+            inTok: step.inTok,
+            outTok: step.outTok,
+            cacheRead: step.cacheRead,
+            ctx: step.ctx,
+            thinkTok: step.thinkTok,
+            respTok: step.respTok,
+            ttft: step.ttftSec,
+            stream: step.streamSec,
             totDur: tpsRes.totDur
           };
 
           return {
             genSeq,
-            stepIdx,
-            parsed,
+            stepIdx: step.stepIdx,
+            step,
             tpsRes,
             stepEffOut,
             stepEffSec,
@@ -533,31 +496,27 @@ export class RequestIndexStore {
 
           for (let i = 0; i < parsedSteps.length; i++) {
             const st = parsedSteps[i];
-            const nextStepIdx =
-              i + 1 < parsedSteps.length ? parsedSteps[i + 1].stepIdx : Number.MAX_SAFE_INTEGER;
-            const stepTools: string[] = [];
-            for (const te of toolEvents) {
-              if (te.idx >= st.stepIdx && te.idx < nextStepIdx) {
-                stepTools.push(te.rawName);
-                if (stepTools.length >= 12) break;
-              }
-            }
+            const stepTools = st.step.tools.slice(0, 12);
 
             const turnDate =
               st.resolvedTs > 1_000_000_000 ? new Date(st.resolvedTs * 1000) : new Date();
             const { dateKey, hourKey } = formatLocalDateAndHourKeys(turnDate);
-            const account = input.accountTracker.matchAccountForTimestamp(st.resolvedTs, source);
+            const account =
+              st.step.account ||
+              (source === 'app' || source === 'cli'
+                ? input.accountTracker.matchAccountForTimestamp(st.resolvedTs, source)
+                : 'untracked');
             const rates = getModelPricingRates(st.modelId, st.modelName);
             const costUsd =
-              (st.parsed.inTok * rates.inputRate +
-                st.parsed.outTok * rates.outputRate +
-                st.parsed.cacheRead * rates.cacheRate) /
+              (st.step.inTok * rates.inputRate +
+                st.step.outTok * rates.outputRate +
+                st.step.cacheRead * rates.cacheRate) /
               1_000_000;
 
-            const ctxLimit = st.parsed.ctxLimit > 0 ? st.parsed.ctxLimit : 0;
+            const ctxLimit = st.step.ctxLimit > 0 ? st.step.ctxLimit : 0;
             const ctxPct =
               ctxLimit > 0
-                ? Math.round((st.parsed.ctx / ctxLimit) * 1000) / 10
+                ? Math.round((st.step.ctx / ctxLimit) * 1000) / 10
                 : 0;
             const cacheHitPct =
               overviewSeries[i]?.cacheHitRate !== null &&
@@ -588,16 +547,16 @@ export class RequestIndexStore {
               account,
               st.modelId,
               st.modelName,
-              st.parsed.inTok,
-              st.parsed.outTok,
-              st.parsed.cacheRead,
-              st.parsed.thinkTok,
-              st.parsed.respTok,
-              st.parsed.ctx,
+              st.step.inTok,
+              st.step.outTok,
+              st.step.cacheRead,
+              st.step.thinkTok,
+              st.step.respTok,
+              st.step.ctx,
               ctxLimit,
               ctxPct,
-              Math.round(st.parsed.ttftSec * 1000) / 1000,
-              Math.round(st.parsed.streamSec * 1000) / 1000,
+              Math.round(st.step.ttftSec * 1000) / 1000,
+              Math.round(st.step.streamSec * 1000) / 1000,
               Math.round(st.tpsRes.totDur * 1000) / 1000,
               st.tps,
               st.stepEffOut,
@@ -621,20 +580,16 @@ export class RequestIndexStore {
           throw err;
         }
       } catch {
-        // Skip malformed individual conversation db without breaking global indexing
-      } finally {
-        try {
-          convDb.close();
-        } catch {}
+        // Skip malformed individual conversation without breaking global indexing
       }
     }
 
-    // Remove deleted sessions whose db file is gone
+    // Remove deleted sessions whose backing storage is gone
     const staleIds: string[] = [];
-    for (const oldConvId of syncedMap.keys()) {
+    for (const [oldConvId, oldInfo] of syncedMap.entries()) {
       if (!activeConvIds.has(oldConvId)) {
-        const { dbPath: oldPath } = input.resolveConversationSourceAndPath(oldConvId);
-        if (!fs.existsSync(oldPath)) {
+        const adapter = input.resolveAdapter(oldConvId, oldInfo.source);
+        if (!adapter || !adapter.getSessionSignature(oldConvId)) {
           staleIds.push(oldConvId);
         }
       }
@@ -757,6 +712,7 @@ export class RequestIndexStore {
     const modelFilter = buildWhereClause(params, 'model');
     const accountFilter = buildWhereClause(params, 'account');
     const projectFilter = buildWhereClause(params, 'project');
+    const sourceFilter = buildWhereClause(params, 'source');
 
     const modelRows = db
       .prepare(
@@ -776,6 +732,12 @@ export class RequestIndexStore {
       )
       .all(...projectFilter.params) as Array<Record<string, any>>;
 
+    const sourceRows = db
+      .prepare(
+        `SELECT source, COUNT(*) AS cnt FROM requests ${sourceFilter.whereSql} GROUP BY source ORDER BY cnt DESC LIMIT 20`
+      )
+      .all(...sourceFilter.params) as Array<Record<string, any>>;
+
     const facets: RequestsFacetOptions = {
       models: (modelRows || []).map((r) => ({
         modelId: String(r.model_id || ''),
@@ -790,7 +752,17 @@ export class RequestIndexStore {
         projectKey: String(r.project_key || ''),
         projectName: String(r.project_name || ''),
         count: Number(r.cnt || 0)
-      }))
+      })),
+      sources: (sourceRows || [])
+        .map((r) => {
+          const source = String(r.source || '').trim();
+          return {
+            source,
+            label: formatHarnessLabel(source),
+            count: Number(r.cnt || 0)
+          };
+        })
+        .filter((s) => Boolean(s.source))
     };
 
     // Server-side time bucket aggregation for charts (never sends raw N*10k rows)
@@ -915,10 +887,7 @@ export class RequestIndexStore {
   public getRequestDetail(
     conversationId: string,
     genSeq: number,
-    resolveConversationSourceAndPath: (convId: string) => {
-      source: AccountClientSource;
-      dbPath: string;
-    }
+    resolveAdapter: (convId: string, source?: HarnessId) => HarnessAdapter | undefined
   ): RequestDetailResponse | null {
     const db = this.ensureOpen();
     if (!db) return null;
@@ -982,32 +951,24 @@ export class RequestIndexStore {
       };
     });
 
-    // Lazy load raw gen_metadata protobuf for context breakdown & previous step comparison
+    // Lazy load raw context breakdown from the originating harness adapter
     let contextBreakdown: ContextBreakdownData | null = null;
     let prevContextBreakdown: ContextBreakdownData | null = null;
-    const { dbPath: convDbPath } = resolveConversationSourceAndPath(conversationId);
-    const convDb = openDb(convDbPath);
-    if (convDb) {
-      try {
-        const genRows = convDb.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-        const currRowData = genRows[genSeq]?.data;
-        if (currRowData) {
-          contextBreakdown = extractContextBreakdown(
-            currRowData,
-            request.ctxLimit > 0 ? request.ctxLimit : undefined
-          );
-        }
-        if (prevItem && genRows[prevItem.genSeq]?.data) {
-          prevContextBreakdown = extractContextBreakdown(
-            genRows[prevItem.genSeq].data,
-            prevItem.ctxLimit > 0 ? prevItem.ctxLimit : undefined
-          );
-        }
-      } catch {
-      } finally {
-        try {
-          convDb.close();
-        } catch {}
+    const adapter = resolveAdapter(conversationId, request.source);
+    if (adapter?.loadContextBreakdown) {
+      contextBreakdown = adapter.loadContextBreakdown(
+        conversationId,
+        request.stepIdx,
+        genSeq,
+        request.ctxLimit > 0 ? request.ctxLimit : undefined
+      );
+      if (prevItem) {
+        prevContextBreakdown = adapter.loadContextBreakdown(
+          conversationId,
+          prevItem.stepIdx,
+          prevItem.genSeq,
+          prevItem.ctxLimit > 0 ? prevItem.ctxLimit : undefined
+        );
       }
     }
 
@@ -1109,7 +1070,7 @@ export class RequestIndexStore {
     params: {
       search?: string;
       projectKey?: string;
-      source?: AccountClientSource;
+      source?: HarnessId;
       includeSubagents?: boolean;
       page?: number;
       pageSize?: number;
@@ -1118,7 +1079,7 @@ export class RequestIndexStore {
   ): SessionsQueryResponse {
     const db = this.ensureOpen();
     if (!db) {
-      return { items: [], totalCount: 0, page: 1, pageSize: 30, hasMore: false };
+      return { items: [], totalCount: 0, page: 1, pageSize: 30, hasMore: false, sources: [] };
     }
 
     const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.pageSize) || 30)));
@@ -1126,25 +1087,49 @@ export class RequestIndexStore {
 
     const clauses: string[] = [];
     const values: unknown[] = [];
+    const facetClauses: string[] = [];
+    const facetValues: unknown[] = [];
     if (!params.includeSubagents) {
       clauses.push('is_subagent = 0');
+      facetClauses.push('is_subagent = 0');
     }
     if (params.projectKey && params.projectKey !== 'all') {
       clauses.push('project_key = ?');
       values.push(params.projectKey);
+      facetClauses.push('project_key = ?');
+      facetValues.push(params.projectKey);
     }
-    if (params.source === 'app' || params.source === 'cli') {
+    if (params.source && params.source.trim() && params.source !== 'all') {
       clauses.push('source = ?');
-      values.push(params.source);
+      values.push(params.source.trim());
     }
     if (params.search && params.search.trim()) {
       const q = `%${escapeLikePattern(params.search.trim())}%`;
-      clauses.push(
-        "(conversation_title LIKE ? ESCAPE '\\' OR conversation_id LIKE ? ESCAPE '\\' OR project_name LIKE ? ESCAPE '\\')"
-      );
+      const searchCond =
+        "(conversation_title LIKE ? ESCAPE '\\' OR conversation_id LIKE ? ESCAPE '\\' OR project_name LIKE ? ESCAPE '\\')";
+      clauses.push(searchCond);
       values.push(q, q, q);
+      facetClauses.push(searchCond);
+      facetValues.push(q, q, q);
     }
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const facetWhereSql = facetClauses.length > 0 ? `WHERE ${facetClauses.join(' AND ')}` : '';
+
+    const sourceFacetRows = db
+      .prepare(
+        `SELECT source, COUNT(DISTINCT conversation_id) AS cnt FROM requests ${facetWhereSql} GROUP BY source ORDER BY cnt DESC`
+      )
+      .all(...facetValues) as Array<Record<string, any>>;
+    const sources = (sourceFacetRows || [])
+      .map((r) => {
+        const source = String(r.source || '').trim();
+        return {
+          source,
+          label: formatHarnessLabel(source),
+          count: Number(r.cnt || 0)
+        };
+      })
+      .filter((s) => Boolean(s.source));
 
     const countRow = db
       .prepare(`SELECT COUNT(DISTINCT conversation_id) AS cnt FROM requests ${whereSql}`)
@@ -1214,7 +1199,7 @@ export class RequestIndexStore {
         parentConversationId: String(r.parent_conversation_id || ''),
         isSubagent: Number(r.is_subagent || 0) === 1,
         agentName: String(r.agent_name || ''),
-        source: r.source === 'cli' ? 'cli' : 'app',
+        source: String(r.source || 'app'),
         projectKey: String(r.project_key || ''),
         projectName: String(r.project_name || ''),
         lastModifiedTime: meta?.lastModifiedTime || '',
@@ -1246,7 +1231,8 @@ export class RequestIndexStore {
       totalCount,
       page,
       pageSize,
-      hasMore
+      hasMore,
+      sources
     };
   }
 

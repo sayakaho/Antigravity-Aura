@@ -225,13 +225,21 @@ async function initApp(): Promise<void> {
   tabAnalytics?.addEventListener('click', () => switchTab('analytics'));
   tabSettings?.addEventListener('click', () => switchTab('settings'));
   document.getElementById('btn-open-web-console')?.addEventListener('click', async () => {
-    const params = new URLSearchParams(window.location.search);
-    const token = params.get('token') || '';
-    const fallbackUrl = `${window.location.origin}/web/${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+    let fallbackUrl = `${window.location.origin}/web/`;
+    try {
+      const infoRes = await window.sidecar.fetch('/api/web/info');
+      const infoJson = (await infoRes.json().catch(() => null)) as {
+        ok?: boolean;
+        data?: { webUrl?: string };
+      } | null;
+      if (infoJson?.ok && infoJson.data?.webUrl) {
+        fallbackUrl = infoJson.data.webUrl;
+      }
+    } catch {}
     try {
       const res = await window.sidecar.fetch('/api/web/open', {
         method: 'POST',
-        body: JSON.stringify({ token })
+        body: '{}'
       });
       const json = (await res.json().catch(() => null)) as { ok?: boolean } | null;
       if (res.ok && json?.ok) {

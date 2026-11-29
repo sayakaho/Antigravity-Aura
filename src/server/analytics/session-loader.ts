@@ -7,11 +7,12 @@ import type {
   AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
+  HarnessId,
   ModelDailyStat,
-  RangePerfFields,
   TimedSpeedSample,
   TurnLatencySample
 } from '../../types';
+import type { HarnessSessionPayload } from '../../harness/types';
 import {
   extractGenMetadataStep,
   extractTimestampFromStepMeta,
@@ -213,6 +214,322 @@ export function getFileMtimeSec(filePath: string): number {
   } catch {
     return 0;
   }
+}
+
+export function buildCacheEntryFromPayload(
+  payload: HarnessSessionPayload,
+  sig: string,
+  accountTracker: AccountTracker,
+  lastModifiedTime?: string,
+  source: HarnessId = 'app'
+): CacheEntry {
+  const stMtimeMs = payload.lastModifiedMs ?? Date.now();
+  const fallbackDate = lastModifiedTime ? new Date(lastModifiedTime) : new Date(stMtimeMs);
+  const fallbackTsSec =
+    parseEpochSecFromIso(lastModifiedTime) || Math.floor(stMtimeMs / 1000);
+
+  const tools: Record<string, number> = {};
+  const dailyTools: Record<string, Record<string, number>> = {};
+  const dailyUserTurns: Record<string, number> = {};
+  const hourlyUserTurns: Record<string, number> = {};
+
+  for (const turnTs of payload.userTurnTimestamps) {
+    const stepDate = turnTs > 1_000_000_000 ? new Date(turnTs * 1000) : fallbackDate;
+    const { dateKey, hourKey } = formatLocalDateAndHourKeys(stepDate);
+    dailyUserTurns[dateKey] = (dailyUserTurns[dateKey] || 0) + 1;
+    hourlyUserTurns[hourKey] = (hourlyUserTurns[hourKey] || 0) + 1;
+  }
+
+  for (const te of payload.toolEvents) {
+    tools[te.rawName] = (tools[te.rawName] || 0) + 1;
+    const stepDate = te.ts > 1_000_000_000 ? new Date(te.ts * 1000) : fallbackDate;
+    const { dateKey } = formatLocalDateAndHourKeys(stepDate);
+    if (!dailyTools[dateKey]) dailyTools[dateKey] = {};
+    dailyTools[dateKey][te.rawName] = (dailyTools[dateKey][te.rawName] || 0) + 1;
+  }
+
+  let sIn = 0;
+  let sOut = 0;
+  let sCache = 0;
+  let sThink = 0;
+  let sTtft = 0;
+  let sTtftCount = 0;
+  let sStream = 0;
+  let count = 0;
+  let sEffOut = 0;
+  let sEffSec = 0;
+  const sTpsList: number[] = [];
+  let sTurnDurSum = 0;
+  let sValidTurnCount = 0;
+  const dailyBreakdown: Record<string, TokenBreakdown> = {};
+  const hourlyBreakdown: Record<string, TokenBreakdown> = {};
+  const dailyLatencySamples: Record<string, TurnLatencySample[]> = {};
+  const models: Record<string, ModelBucket> = {};
+  const dailyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
+  const hourlyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
+  const dailyAccountStats: Record<string, Record<string, AccountDailyStat>> = {};
+  const hourlyAccountStats: Record<string, Record<string, AccountHourlyStat>> = {};
+  const accountGroupTotals: Record<string, Record<string, GroupTokenCostTotal>> = {};
+  const recentAccountSteps: AccountStepSample[] = [];
+  const recentCutoffSec = Math.floor(Date.now() / 1000) - 10 * 86400;
+
+  for (const step of payload.steps) {
+    sIn += step.inTok;
+    sOut += step.outTok;
+    sCache += step.cacheRead;
+    sThink += step.thinkTok;
+    if (step.ttftSec > 0) {
+      sTtft += step.ttftSec;
+      sTtftCount++;
+    }
+    sStream += step.streamSec;
+    count++;
+
+    const tpsRes = computeStepTps(step.outTok, step.ttftSec, step.streamSec, step.totDur);
+    const stepEffOut = step.outTok > 0 && tpsRes.effectiveSec > 0 ? step.outTok : 0;
+    const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
+    const hasValidTps = stepEffSec > 0 && tpsRes.displayTps > 0;
+    const roundedTps = hasValidTps ? Math.round(tpsRes.displayTps) : 0;
+
+    if (step.outTok > 0 && tpsRes.totDur > 0) {
+      sTurnDurSum += tpsRes.totDur;
+      sValidTurnCount++;
+    }
+    if (hasValidTps) {
+      sEffOut += stepEffOut;
+      sEffSec += stepEffSec;
+      sTpsList.push(roundedTps);
+    }
+
+    const turnTs = step.ts > 1_000_000_000 ? step.ts : fallbackTsSec;
+    const turnDate = turnTs > 1_000_000_000 ? new Date(turnTs * 1000) : fallbackDate;
+    const { dateKey, hourKey } = formatLocalDateAndHourKeys(turnDate);
+
+    const turnDur = tpsRes.totDur > 0 ? tpsRes.totDur : step.ttftSec + step.streamSec;
+    if (step.ttftSec > 0 && turnDur > 0) {
+      if (!dailyLatencySamples[dateKey]) dailyLatencySamples[dateKey] = [];
+      dailyLatencySamples[dateKey].push({
+        ts: turnTs > 1_000_000_000 ? turnTs : 0,
+        ttft: Math.round(step.ttftSec * 100) / 100,
+        totDur: Math.round(turnDur * 100) / 100,
+        stream: Math.round(step.streamSec * 100) / 100,
+        outTok: step.outTok,
+        speed: Math.round(tpsRes.displayTps)
+      });
+    }
+
+    if (!dailyBreakdown[dateKey]) dailyBreakdown[dateKey] = createEmptyBreakdown();
+    recordStepIntoBreakdown(
+      dailyBreakdown[dateKey],
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      step.ttftSec,
+      stepEffOut,
+      stepEffSec,
+      hasValidTps,
+      roundedTps,
+      tpsRes.totDur
+    );
+
+    if (!hourlyBreakdown[hourKey]) hourlyBreakdown[hourKey] = createEmptyBreakdown();
+    recordStepIntoBreakdown(
+      hourlyBreakdown[hourKey],
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      step.ttftSec,
+      stepEffOut,
+      stepEffSec,
+      hasValidTps,
+      roundedTps,
+      tpsRes.totDur
+    );
+
+    const modelKey = resolveCanonicalModelId(step.modelId, step.modelName);
+    if (!models[modelKey]) {
+      models[modelKey] = {
+        modelId: modelKey,
+        modelName: step.modelName,
+        inTok: 0,
+        outTok: 0,
+        cacheRead: 0,
+        thinkTok: 0,
+        streamSec: 0,
+        ttftSec: 0,
+        effOutTok: 0,
+        effSec: 0,
+        count: 0
+      };
+    }
+    const mb = models[modelKey];
+    mb.inTok += step.inTok;
+    mb.outTok += step.outTok;
+    mb.cacheRead += step.cacheRead;
+    mb.thinkTok += step.thinkTok;
+    mb.streamSec += step.streamSec;
+    mb.ttftSec += step.ttftSec;
+    mb.effOutTok += stepEffOut;
+    mb.effSec += stepEffSec;
+    mb.count += 1;
+
+    accumulateModelDailyStat(
+      dailyModelStats,
+      dateKey,
+      modelKey,
+      modelKey,
+      step.modelName,
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      step.streamSec,
+      step.ttftSec,
+      stepEffOut,
+      stepEffSec,
+      1
+    );
+    accumulateModelDailyStat(
+      hourlyModelStats,
+      hourKey,
+      modelKey,
+      modelKey,
+      step.modelName,
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      step.streamSec,
+      step.ttftSec,
+      stepEffOut,
+      stepEffSec,
+      1
+    );
+
+    const stepTs = turnTs > 1_000_000_000 ? turnTs : Math.floor(turnDate.getTime() / 1000);
+    const account =
+      step.account ||
+      (source === 'app' || source === 'cli'
+        ? accountTracker.matchAccountForTimestamp(stepTs, source)
+        : 'untracked');
+    const modelRates = getModelPricingRates(modelKey, step.modelName);
+    const stepCost =
+      (step.inTok * modelRates.inputRate +
+        step.outTok * modelRates.outputRate +
+        step.cacheRead * modelRates.cacheRate) /
+      1_000_000;
+
+    accumulateAccountDailyStat(
+      dailyAccountStats,
+      dateKey,
+      account,
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      1,
+      undefined,
+      stepCost
+    );
+    accumulateAccountHourlyStat(
+      hourlyAccountStats,
+      hourKey,
+      account,
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.thinkTok,
+      1,
+      stepCost
+    );
+    const stepTokens = step.inTok + step.outTok + step.cacheRead;
+    const groupBucket =
+      modelKey === 'unknown'
+        ? 'unknown'
+        : modelKey.toLowerCase().includes('gemini')
+          ? 'gemini'
+          : 'other';
+    if (!accountGroupTotals[account]) accountGroupTotals[account] = {};
+    if (!accountGroupTotals[account][groupBucket]) {
+      accountGroupTotals[account][groupBucket] = { tokens: 0, cost: 0 };
+    }
+    accountGroupTotals[account][groupBucket].tokens += stepTokens;
+    accountGroupTotals[account][groupBucket].cost += stepCost;
+
+    if (stepTs >= recentCutoffSec) {
+      recentAccountSteps.push({
+        ts: stepTs,
+        acc: account,
+        modelId: modelKey,
+        tokens: stepTokens,
+        cost: stepCost
+      });
+    }
+  }
+
+  return {
+    sig,
+    source,
+    inTok: sIn,
+    outTok: sOut,
+    cacheRead: sCache,
+    thinkTok: sThink,
+    ttft: sTtftCount > 0 ? sTtft / sTtftCount : 0,
+    ttftSum: sTtft,
+    ttftCount: sTtftCount,
+    stream: sStream,
+    reqCount: count || 1,
+    lastModified: stMtimeMs,
+    dailyBreakdown,
+    hourlyBreakdown,
+    models,
+    dailyModelStats,
+    hourlyModelStats,
+    dailyAccountStats,
+    hourlyAccountStats,
+    accountGroupTotals,
+    recentAccountSteps,
+    tools,
+    dailyTools,
+    dailyUserTurns,
+    hourlyUserTurns,
+    dailyLatencySamples,
+    effOutTok: sEffOut,
+    effSec: sEffSec,
+    tpsList: sTpsList,
+    turnDurSum: sTurnDurSum,
+    validTurnCount: sValidTurnCount
+  };
+}
+
+export function extractTimedSamplesFromPayload(
+  payload: HarnessSessionPayload,
+  fallbackTsSec = 0
+): TimedSpeedSample[] {
+  const samples: TimedSpeedSample[] = [];
+  for (const step of payload.steps) {
+    const tpsRes = computeStepTps(step.outTok, step.ttftSec, step.streamSec, step.totDur);
+    const stepEffOut = step.outTok > 0 && tpsRes.effectiveSec > 0 ? step.outTok : 0;
+    const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
+    if (stepEffOut <= 0 || stepEffSec <= 0 || tpsRes.displayTps <= 0) continue;
+
+    const modelKey = resolveCanonicalModelId(step.modelId, step.modelName);
+    if (modelKey === 'unknown' || step.modelName.toLowerCase().includes('unknown')) continue;
+
+    const ts = step.ts > 1_000_000_000 ? step.ts : fallbackTsSec;
+    if (!ts || ts <= 1_000_000_000) continue;
+
+    samples.push({
+      ts,
+      modelId: modelKey,
+      modelName: step.modelName,
+      effOutTok: stepEffOut,
+      effSec: stepEffSec
+    });
+  }
+  return samples;
 }
 
 export function parseSessionCacheEntry(

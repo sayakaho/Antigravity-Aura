@@ -5,7 +5,9 @@ import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
 import '@m3e/web/segmented-button';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
+import { formatHarnessLabel } from '../../shared/harness';
 import type {
+  HarnessId,
   RequestDetailResponse,
   RequestRecordItem,
   RequestsChartPoint,
@@ -67,7 +69,7 @@ interface PersistedRequestsState {
   accountFilter: string;
   projectFilter: string;
   conversationFilter: string;
-  sourceFilter: '' | 'app' | 'cli';
+  sourceFilter: HarnessId;
   cacheFilter: '' | 'issues' | 'break' | 'healthy';
   minTtftFilter: number;
   minTotDurFilter: number;
@@ -679,7 +681,7 @@ export class AuraRequestsViewElement extends LitElement {
   declare accountFilter: string;
   declare projectFilter: string;
   declare conversationFilter: string;
-  declare sourceFilter: '' | 'app' | 'cli';
+  declare sourceFilter: HarnessId;
   declare cacheFilter: '' | 'issues' | 'break' | 'healthy';
   declare minTtftFilter: number;
   declare minTotDurFilter: number;
@@ -775,8 +777,8 @@ export class AuraRequestsViewElement extends LitElement {
       if (typeof saved.conversationFilter === 'string') {
         this.conversationFilter = saved.conversationFilter;
       }
-      if (saved.sourceFilter === 'app' || saved.sourceFilter === 'cli') {
-        this.sourceFilter = saved.sourceFilter;
+      if (typeof saved.sourceFilter === 'string' && saved.sourceFilter.trim()) {
+        this.sourceFilter = saved.sourceFilter.trim();
       }
       if (
         saved.cacheFilter === 'issues' ||
@@ -1631,28 +1633,46 @@ export class AuraRequestsViewElement extends LitElement {
                 >
                   Total ≥ 10s
                 </m3e-filter-chip>
-                <m3e-filter-chip
-                  ?selected=${this.sourceFilter === 'app'}
-                  @click=${() => {
-                    this.sourceFilter = this.sourceFilter === 'app' ? '' : 'app';
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
-                >
-                  App Only
-                </m3e-filter-chip>
-                <m3e-filter-chip
-                  ?selected=${this.sourceFilter === 'cli'}
-                  @click=${() => {
-                    this.sourceFilter = this.sourceFilter === 'cli' ? '' : 'cli';
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
-                >
-                  CLI Only
-                </m3e-filter-chip>
+                ${(() => {
+                  const facetSources = this.response?.facets?.sources || [];
+                  const sourceItems =
+                    facetSources.length > 0
+                      ? facetSources
+                      : [
+                          { source: 'app', label: formatHarnessLabel('app', true), count: 0 },
+                          { source: 'cli', label: formatHarnessLabel('cli', true), count: 0 }
+                        ];
+                  if (
+                    this.sourceFilter &&
+                    !sourceItems.some((item) => item.source === this.sourceFilter)
+                  ) {
+                    sourceItems.push({
+                      source: this.sourceFilter,
+                      label: formatHarnessLabel(this.sourceFilter, true),
+                      count: 0
+                    });
+                  }
+                  return sourceItems.map((item) => {
+                    const chipLabel =
+                      item.source === 'app' || item.source === 'cli'
+                        ? `${formatHarnessLabel(item.source, true)} Only`
+                        : item.label || formatHarnessLabel(item.source);
+                    return html`
+                      <m3e-filter-chip
+                        ?selected=${this.sourceFilter === item.source}
+                        @click=${() => {
+                          this.sourceFilter =
+                            this.sourceFilter === item.source ? '' : item.source;
+                          this.page = 1;
+                          this.persistState();
+                          void this.fetchRequests();
+                        }}
+                      >
+                        ${chipLabel}
+                      </m3e-filter-chip>
+                    `;
+                  });
+                })()}
               </m3e-filter-chip-set>
 
               ${this.conversationFilter

@@ -804,7 +804,7 @@ export class AuraWebAppElement extends LitElement {
                   @click=${() => this.switchTab('overview')}
                 >
                   <div class="brand-emblem">
-                    <img src="./logo.png" alt="Aura Logo" />
+                    <img src="./logo.webp" alt="Aura Logo" />
                   </div>
                   ${this.railExpanded
                     ? html`
@@ -1000,7 +1000,7 @@ export class AuraWebAppElement extends LitElement {
                   aria-label="Aura Telemetry Console · Go to Overview"
                   @click=${() => this.switchTab('overview')}
                 >
-                  <img src="./logo.png" alt="" />
+                  <img src="./logo.webp" alt="" />
                 </button>
                 <h1 class="page-title">${this.getPageHeading()}</h1>
                 <span class="mobile-mode-pill ${this.mode}">

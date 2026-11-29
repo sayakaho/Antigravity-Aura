@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/logo.png" alt="Antigravity Aura" width="88" height="88" />
+<img src="assets/logo.webp" alt="Antigravity Aura" width="88" height="88" />
 
 # Antigravity Aura
 

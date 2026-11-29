@@ -1,7 +1,7 @@
 import type {
-  AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
+  HarnessId,
   ModelDailyStat,
   RangePerfFields,
   TurnLatencySample
@@ -44,7 +44,7 @@ export interface GroupTokenCostTotal {
 
 export interface CacheEntry {
   sig: string;
-  source?: AccountClientSource;
+  source?: HarnessId;
   inTok: number;
   outTok: number;
   cacheRead: number;

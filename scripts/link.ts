@@ -1,14 +1,37 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import os from 'node:os';
+import path from 'node:path';
+import { getHarnessPluginTarget, listHarnessPluginTargetIds } from '../src/harness-targets/targets';
 
 const home = os.homedir();
-const pluginsDir = path.join(home, '.gemini', 'config', 'plugins');
+const harnessArg = process.argv.find((a) => a.startsWith('--harness='));
+const harnessId = (harnessArg ? harnessArg.slice('--harness='.length) : 'antigravity').trim().toLowerCase();
+
+const target = getHarnessPluginTarget(harnessId);
+if (!target) {
+  console.error(
+    `[Aura Link] Unknown harness "${harnessId}". Available: ${listHarnessPluginTargetIds().join(', ')}`
+  );
+  process.exit(1);
+}
+
+const HARNESS_PLUGIN_DIRS: Record<string, string> = {
+  antigravity: path.join(home, '.gemini', 'config', 'plugins')
+};
+
+const pluginsDir = HARNESS_PLUGIN_DIRS[harnessId];
+if (!pluginsDir) {
+  console.error(`[Aura Link] No plugin installation directory configured for harness "${harnessId}".`);
+  process.exit(1);
+}
+
 const targetLink = path.join(pluginsDir, 'aura-dashboard');
-const distPath = path.resolve(import.meta.dir, '..', 'dist');
+const distPath = path.resolve(import.meta.dir, '..', 'dist', target.outputSubdir);
 
 if (!fs.existsSync(distPath)) {
-  console.error('[Aura Link] dist/ does not exist. Please run "bun run build" first.');
+  console.error(
+    `[Aura Link] ${distPath} does not exist. Please run "bun run build -- --target=plugin:${harnessId}" first.`
+  );
   process.exit(1);
 }
 
@@ -29,8 +52,8 @@ if (fs.existsSync(targetLink)) {
 
 try {
   fs.symlinkSync(distPath, targetLink, 'dir');
-  console.log(`[Aura Link] Successfully linked plugin: ${targetLink} -> ${distPath}`);
-  console.log('[Aura Link] Please restart Antigravity to load the plugin.');
+  console.log(`[Aura Link] Successfully linked ${target.displayName} plugin: ${targetLink} -> ${distPath}`);
+  console.log(`[Aura Link] Please restart ${target.displayName} to load the plugin.`);
 } catch (err) {
   console.error('[Aura Link] Symlink creation failed:', err);
   process.exit(1);
