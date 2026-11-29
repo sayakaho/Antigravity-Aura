@@ -239,9 +239,21 @@ export class AuraWebDataClient {
     return merged;
   }
 
-  private async apiGet<T>(url: string): Promise<T | null> {
-    const res = await fetch(url, { method: 'GET', cache: 'no-store' });
-    if (!res.ok) return null;
+  private async apiGet<T>(
+    url: string,
+    options?: { signal?: AbortSignal; throwOnError?: boolean }
+  ): Promise<T | null> {
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: options?.signal
+    });
+    if (!res.ok) {
+      if (options?.throwOnError) {
+        throw new Error(`Request failed with HTTP ${res.status}`);
+      }
+      return null;
+    }
     return (await res.json()) as T;
   }
 
@@ -391,7 +403,8 @@ export class AuraWebDataClient {
 
   public async queryRequests(
     params: RequestsQueryParams = {},
-    force = false
+    force = false,
+    options?: { signal?: AbortSignal; throwOnError?: boolean }
   ): Promise<RequestsQueryResponse> {
     if (this.mode === 'offline') {
       return this.queryRequestsOffline(params);
@@ -416,11 +429,15 @@ export class AuraWebDataClient {
     if (params.page) qp.set('page', String(params.page));
     if (params.pageSize) qp.set('pageSize', String(params.pageSize));
 
-    const res = await this.apiGet<{ ok?: boolean; data?: RequestsQueryResponse }>(
-      `/api/analytics/requests?${qp.toString()}`
+    const res = await this.apiGet<{ ok?: boolean; data?: RequestsQueryResponse; error?: string }>(
+      `/api/analytics/requests?${qp.toString()}`,
+      options
     );
     if (res?.ok && res.data) {
       return res.data;
+    }
+    if (options?.throwOnError) {
+      throw new Error(res?.error || 'Failed to query requests');
     }
     return {
       items: [],
@@ -720,7 +737,8 @@ export class AuraWebDataClient {
 
   public async getRequestDetail(
     conversationId: string,
-    genSeq: number
+    genSeq: number,
+    options?: { signal?: AbortSignal; throwOnError?: boolean }
   ): Promise<RequestDetailResponse | null> {
     if (this.mode === 'offline') {
       const records = await this.collectOfflineRecords({ conversationId, pageSize: 200 });
@@ -776,10 +794,17 @@ export class AuraWebDataClient {
       };
     }
 
-    const res = await this.apiGet<{ ok?: boolean; data?: RequestDetailResponse }>(
-      `/api/analytics/request?conversationId=${encodeURIComponent(conversationId)}&genSeq=${genSeq}`
+    const res = await this.apiGet<{ ok?: boolean; data?: RequestDetailResponse; error?: string }>(
+      `/api/analytics/request?conversationId=${encodeURIComponent(conversationId)}&genSeq=${genSeq}`,
+      options
     );
-    return res?.ok && res.data ? res.data : null;
+    if (res?.ok) {
+      return res.data ?? null;
+    }
+    if (options?.throwOnError) {
+      throw new Error(res?.error || 'Failed to load request detail');
+    }
+    return null;
   }
 
   public async querySessions(params: {

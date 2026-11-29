@@ -26,6 +26,11 @@ export class AuraRequestInspectorElement extends LitElement {
   static properties = {
     detail: { type: Object },
     loading: { type: Boolean },
+    error: { type: String },
+    inDialog: { type: Boolean, attribute: 'in-dialog' },
+    showRowNav: { type: Boolean, attribute: 'show-row-nav' },
+    hasPrev: { type: Boolean },
+    hasNext: { type: Boolean },
     activeCtxKey: { type: String, state: true }
   };
 
@@ -36,37 +41,59 @@ export class AuraRequestInspectorElement extends LitElement {
       width: 100%;
       box-sizing: border-box;
       overflow-y: auto;
+      overscroll-behavior: contain;
       background: var(--md-sys-color-surface-container-low);
       border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
       border-radius: var(--aura-shape-xl, 28px);
-      padding: 20px;
+      padding: 0 1.25rem 1.25rem 1.25rem;
     }
     *,
     *::before,
     *::after {
       box-sizing: border-box;
     }
+    :focus-visible {
+      outline: 2px solid var(--md-sys-color-primary, #9b4528);
+      outline-offset: 2px;
+    }
     .center-load {
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 12px;
-      padding: 64px 16px;
+      gap: 0.75rem;
+      padding: 3rem 1rem;
       color: var(--md-sys-color-on-surface-variant);
-      font-size: 13px;
+      font-size: 0.8125rem;
+      line-height: 1.5;
       text-align: center;
     }
+    .top-bar-minimal {
+      position: sticky;
+      top: 0;
+      z-index: 3;
+      display: flex;
+      justify-content: flex-end;
+      padding: 0.9rem 0 0.25rem 0;
+      background: var(--md-sys-color-surface-container-low);
+    }
     .header {
+      position: sticky;
+      top: 0;
+      z-index: 3;
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 12px;
-      margin-bottom: 16px;
+      gap: 0.75rem;
+      padding: 1.15rem 0 0.85rem 0;
+      margin-bottom: 0.9rem;
+      background: var(--md-sys-color-surface-container-low);
+      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 22%, transparent);
     }
     .title {
-      font-size: 18px;
+      font-size: 1.125rem;
       font-weight: 700;
+      line-height: 1.3;
       color: var(--md-sys-color-on-surface);
       margin: 0;
       word-break: break-word;
@@ -74,19 +101,21 @@ export class AuraRequestInspectorElement extends LitElement {
     .meta-line {
       display: flex;
       flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 6px;
-      font-size: 12px;
+      gap: 0.45rem;
+      margin-top: 0.375rem;
+      font-size: 0.75rem;
+      line-height: 1.4;
       color: var(--md-sys-color-on-surface-variant);
     }
     .pill {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 3px 10px;
+      gap: 0.3rem;
+      padding: 0.2rem 0.625rem;
       border-radius: 9999px;
-      font-size: 11px;
+      font-size: 0.6875rem;
       font-weight: 600;
+      line-height: 1.3;
       background: var(--md-sys-color-secondary-container);
       color: var(--md-sys-color-on-secondary-container);
     }
@@ -105,16 +134,31 @@ export class AuraRequestInspectorElement extends LitElement {
     .section {
       background: var(--md-sys-color-surface-container);
       border-radius: var(--aura-shape-lg, 20px);
-      padding: 16px;
-      margin-bottom: 14px;
+      padding: 1rem;
+      margin-bottom: 0.875rem;
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.75rem;
     }
     .section-title {
-      font-size: 11.5px;
+      font-size: 0.71875rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--md-sys-color-on-surface-variant);
-      margin: 0 0 12px 0;
+      margin: 0 0 0.75rem 0;
+    }
+    .section-head .section-title {
+      margin-bottom: 0;
+    }
+    .wf-caption {
+      font-size: 0.6875rem;
+      color: var(--md-sys-color-on-surface-variant);
     }
     .waterfall-bar {
       display: flex;
@@ -122,7 +166,7 @@ export class AuraRequestInspectorElement extends LitElement {
       border-radius: 9999px;
       overflow: hidden;
       background: var(--md-sys-color-surface-container-highest);
-      margin-bottom: 10px;
+      margin-bottom: 0.625rem;
     }
     .wf-ttft {
       background: #f59e0b;
@@ -133,52 +177,61 @@ export class AuraRequestInspectorElement extends LitElement {
     .timing-grid,
     .kv-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-      gap: 8px;
+      grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
+      gap: 0.5rem;
     }
     .kv-cell {
       background: var(--md-sys-color-surface-container-low);
       border-radius: 14px;
-      padding: 10px 12px;
+      padding: 0.625rem 0.75rem;
     }
     .kv-label {
-      font-size: 11px;
+      font-size: 0.6875rem;
+      line-height: 1.3;
       color: var(--md-sys-color-on-surface-variant);
     }
     .kv-val {
-      font-size: 15.5px;
+      font-size: 0.96875rem;
       font-weight: 700;
+      line-height: 1.3;
       margin-top: 2px;
       color: var(--md-sys-color-on-surface);
     }
     .reason-list {
-      margin: 8px 0 0 0;
-      padding-left: 18px;
-      font-size: 12.5px;
+      margin: 0.5rem 0 0 0;
+      padding-left: 1.125rem;
+      font-size: 0.78125rem;
+      line-height: 1.45;
       color: var(--md-sys-color-on-surface);
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 0.25rem;
     }
     .ctx-visual {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 12px;
-      margin-top: 12px;
+      gap: 0.75rem;
+      margin-top: 0.75rem;
     }
     .delta-list {
       width: 100%;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 0.3125rem;
     }
     .delta-row {
+      width: 100%;
+      border: none;
+      font: inherit;
+      color: inherit;
+      text-align: left;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 12px;
-      padding: 6px 10px;
+      gap: 0.5rem;
+      font-size: 0.75rem;
+      padding: 0.4375rem 0.625rem;
       border-radius: 10px;
       background: var(--md-sys-color-surface-container-low);
       cursor: pointer;
@@ -199,14 +252,14 @@ export class AuraRequestInspectorElement extends LitElement {
     .step-list {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 0.375rem;
     }
     .step-item {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
-      padding: 8px 12px;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
       border-radius: 12px;
       background: var(--md-sys-color-surface-container-low);
       cursor: pointer;
@@ -214,7 +267,8 @@ export class AuraRequestInspectorElement extends LitElement {
       text-align: left;
       color: inherit;
       font: inherit;
-      font-size: 12px;
+      font-size: 0.75rem;
+      line-height: 1.4;
       transition: background 150ms ease;
     }
     .step-item:hover {
@@ -228,19 +282,34 @@ export class AuraRequestInspectorElement extends LitElement {
     .chip-wrap {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 0.375rem;
     }
   `;
 
   declare detail: RequestDetailResponse | null;
   declare loading: boolean;
+  declare error: string;
+  declare inDialog: boolean;
+  declare showRowNav: boolean;
+  declare hasPrev: boolean;
+  declare hasNext: boolean;
   declare activeCtxKey: string;
 
   constructor() {
     super();
     this.detail = null;
     this.loading = false;
+    this.error = '';
+    this.inDialog = false;
+    this.showRowNav = false;
+    this.hasPrev = false;
+    this.hasNext = false;
     this.activeCtxKey = '';
+  }
+
+  public focusCloseButton(): void {
+    const closeBtn = this.renderRoot.querySelector('#btn-close-inspector') as HTMLElement | null;
+    closeBtn?.focus();
   }
 
   private formatDateTime(ts: number): string {
@@ -248,18 +317,87 @@ export class AuraRequestInspectorElement extends LitElement {
     return new Date(ts * 1000).toLocaleString();
   }
 
+  private renderRowNavBtns() {
+    if (!this.showRowNav) return null;
+    return html`
+      <m3e-icon-button
+        id="btn-prev-request"
+        aria-label="Previous request"
+        ?disabled=${!this.hasPrev}
+        @click=${() =>
+          this.dispatchEvent(new CustomEvent('step-prev', { bubbles: true, composed: true }))}
+      >
+        <aura-icon name="chevron_up" size="18"></aura-icon>
+      </m3e-icon-button>
+      <aura-tooltip for="btn-prev-request" position="below" ?disabled=${!this.hasPrev}>
+        Previous request
+      </aura-tooltip>
+
+      <m3e-icon-button
+        id="btn-next-request"
+        aria-label="Next request"
+        ?disabled=${!this.hasNext}
+        @click=${() =>
+          this.dispatchEvent(new CustomEvent('step-next', { bubbles: true, composed: true }))}
+      >
+        <aura-icon name="chevron_down" size="18"></aura-icon>
+      </m3e-icon-button>
+      <aura-tooltip for="btn-next-request" position="below" ?disabled=${!this.hasNext}>
+        Next request
+      </aura-tooltip>
+    `;
+  }
+
+  private renderCloseBtn() {
+    return html`
+      <m3e-icon-button
+        id="btn-close-inspector"
+        aria-label="Close inspector"
+        @click=${() =>
+          this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }))}
+      >
+        <aura-icon name="close" size="18"></aura-icon>
+      </m3e-icon-button>
+      <aura-tooltip for="btn-close-inspector" position="below">Close inspector</aura-tooltip>
+    `;
+  }
+
   render() {
     if (this.loading) {
       return html`
-        <div class="center-load">
+        <div class="top-bar-minimal">
+          <div style="display:flex;gap:4px;align-items:center;">
+            ${this.renderRowNavBtns()} ${this.renderCloseBtn()}
+          </div>
+        </div>
+        <div class="center-load" role="status" aria-live="polite">
           <m3e-loading-indicator variant="contained"></m3e-loading-indicator>
           <span>Inspecting request metadata & protobuf context...</span>
         </div>
       `;
     }
 
+    if (this.error) {
+      return html`
+        <div class="top-bar-minimal">${this.renderCloseBtn()}</div>
+        <div class="center-load" role="alert">
+          <aura-icon name="warning" size="28" style="color:var(--aura-tier-break)"></aura-icon>
+          <span>${this.error}</span>
+          <m3e-button
+            variant="tonal"
+            size="small"
+            @click=${() =>
+              this.dispatchEvent(new CustomEvent('retry-detail', { bubbles: true, composed: true }))}
+          >
+            Retry
+          </m3e-button>
+        </div>
+      `;
+    }
+
     if (!this.detail) {
       return html`
+        <div class="top-bar-minimal">${this.renderCloseBtn()}</div>
         <div class="center-load">
           <aura-icon name="bolt" size="28"></aura-icon>
           <span>Select any request row to inspect timing, cache health & context breakdown.</span>
@@ -282,24 +420,34 @@ export class AuraRequestInspectorElement extends LitElement {
         color: CTX_COLORS[c.key] || '#94a3b8'
       }));
 
+    const headingEl = this.inDialog
+      ? html`<h1 id="inspector-title" class="title">${r.modelName}</h1>`
+      : html`<h2 id="inspector-title" class="title">${r.modelName}</h2>`;
+
     return html`
       <div class="header">
         <div>
-          <h2 class="title">${r.modelName}</h2>
+          ${headingEl}
           <div class="meta-line tabular-nums">
             <span class="pill">${r.source.toUpperCase()}</span>
             <span class="pill tier-${r.cacheTier}">Cache: ${r.cacheTier}</span>
             ${r.isSubagent ? html`<span class="pill">Subagent: ${r.agentName || 'worker'}</span>` : null}
           </div>
           <div class="meta-line">
-            <span>${this.formatDateTime(r.ts)}</span>
+            <time datetime="${r.ts ? new Date(r.ts * 1000).toISOString() : ''}">
+              ${this.formatDateTime(r.ts)}
+            </time>
             <span>·</span>
             <span>${r.projectName}</span>
             <span>·</span>
             <span>${r.account}</span>
           </div>
+          ${r.conversationTitle
+            ? html`<div class="meta-line" style="color:var(--md-sys-color-on-surface);font-weight:500;">${r.conversationTitle}</div>`
+            : null}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+          ${this.renderRowNavBtns()}
           <m3e-button
             variant="tonal"
             size="extra-small"
@@ -314,22 +462,21 @@ export class AuraRequestInspectorElement extends LitElement {
           >
             Session
           </m3e-button>
-          <m3e-icon-button
-            id="btn-close-inspector"
-            aria-label="Close inspector"
-            @click=${() =>
-              this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }))}
-          >
-            <aura-icon name="close" size="18"></aura-icon>
-          </m3e-icon-button>
-          <aura-tooltip for="btn-close-inspector" position="below">Close inspector</aura-tooltip>
+          ${this.renderCloseBtn()}
         </div>
       </div>
 
       <!-- Timing Waterfall -->
       <div class="section tabular-nums">
-        <h3 class="section-title">Timing Breakdown</h3>
-        <div class="waterfall-bar" title="TTFT ${ttftPct}% / Stream ${streamPct}%">
+        <div class="section-head">
+          <h3 class="section-title">Timing Breakdown</h3>
+          <span class="wf-caption">TTFT ${ttftPct}% · Stream ${streamPct}%</span>
+        </div>
+        <div
+          class="waterfall-bar"
+          role="img"
+          aria-label="TTFT ${ttftPct}% and stream ${streamPct}% of total duration"
+        >
           <div class="wf-ttft" style="width:${ttftPct}%"></div>
           <div class="wf-stream" style="width:${streamPct}%"></div>
         </div>
@@ -425,15 +572,26 @@ export class AuraRequestInspectorElement extends LitElement {
                     const sign = d.deltaTokens > 0 ? '+' : '';
                     const deltaClass =
                       d.deltaTokens > 0 ? 'delta-pos' : d.deltaTokens < 0 ? 'delta-neg' : '';
+                    const isActive = this.activeCtxKey === d.key;
                     return html`
-                      <div
-                        class="delta-row ${this.activeCtxKey === d.key ? 'active' : ''}"
+                      <button
+                        type="button"
+                        class="delta-row ${isActive ? 'active' : ''}"
+                        aria-pressed="${isActive}"
                         @mouseenter=${() => (this.activeCtxKey = d.key)}
                         @mouseleave=${() => (this.activeCtxKey = '')}
+                        @focus=${() => (this.activeCtxKey = d.key)}
+                        @blur=${() => {
+                          if (this.activeCtxKey === d.key) this.activeCtxKey = '';
+                        }}
+                        @click=${() => {
+                          this.activeCtxKey = isActive ? '' : d.key;
+                        }}
                       >
                         <span style="display:inline-flex;align-items:center;gap:6px;">
                           <i
                             style="width:8px;height:8px;border-radius:9999px;display:inline-block;background:${CTX_COLORS[d.key] || '#94a3b8'}"
+                            aria-hidden="true"
                           ></i>
                           ${d.label}
                         </span>
@@ -443,7 +601,7 @@ export class AuraRequestInspectorElement extends LitElement {
                             ? html` <span class="${deltaClass}">(${sign}${formatCompactNumber(d.deltaTokens)})</span>`
                             : null}
                         </span>
-                      </div>
+                      </button>
                     `;
                   })}
                 </div>
@@ -484,9 +642,9 @@ export class AuraRequestInspectorElement extends LitElement {
                     <span
                       class="pill"
                       style="background:color-mix(in srgb, ${t.color} 18%, transparent);color:${t.color}"
-                      title="${t.category}"
                     >
                       ${t.rawName}
+                      ${t.category ? html`<small style="opacity:0.75;font-weight:500;">· ${t.category}</small>` : null}
                     </span>
                   `
                 )}
