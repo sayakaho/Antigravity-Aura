@@ -31,6 +31,8 @@ export class AuraRequestInspectorElement extends LitElement {
     showRowNav: { type: Boolean, attribute: 'show-row-nav' },
     hasPrev: { type: Boolean },
     hasNext: { type: Boolean },
+    backLabel: { type: String, attribute: 'back-label' },
+    hideSessionBtn: { type: Boolean, attribute: 'hide-session-btn' },
     activeCtxKey: { type: String, state: true }
   };
 
@@ -73,7 +75,9 @@ export class AuraRequestInspectorElement extends LitElement {
       top: 0;
       z-index: 3;
       display: flex;
-      justify-content: flex-end;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
       padding: 0.9rem 0 0.25rem 0;
       background: var(--md-sys-color-surface-container-low);
     }
@@ -82,13 +86,45 @@ export class AuraRequestInspectorElement extends LitElement {
       top: 0;
       z-index: 3;
       display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 0.75rem;
-      padding: 1.15rem 0 0.85rem 0;
+      flex-direction: column;
+      gap: 0.55rem;
+      padding: 1rem 0 0.85rem 0;
       margin-bottom: 0.9rem;
       background: var(--md-sys-color-surface-container-low);
       border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 22%, transparent);
+    }
+    .header-main {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+      width: 100%;
+    }
+    .drill-nav-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      width: 100%;
+    }
+    .back-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      min-block-size: 2rem;
+      padding: 0.25rem 0.75rem 0.25rem 0.5rem;
+      border-radius: 9999px;
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 38%, transparent);
+      background: var(--md-sys-color-surface-container);
+      color: var(--md-sys-color-on-surface);
+      font: inherit;
+      font-size: 0.78125rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+    .back-btn:hover {
+      background: var(--md-sys-color-surface-container-high);
     }
     .title {
       font-size: 1.125rem;
@@ -293,6 +329,8 @@ export class AuraRequestInspectorElement extends LitElement {
   declare showRowNav: boolean;
   declare hasPrev: boolean;
   declare hasNext: boolean;
+  declare backLabel: string;
+  declare hideSessionBtn: boolean;
   declare activeCtxKey: string;
 
   constructor() {
@@ -304,12 +342,15 @@ export class AuraRequestInspectorElement extends LitElement {
     this.showRowNav = false;
     this.hasPrev = false;
     this.hasNext = false;
+    this.backLabel = '';
+    this.hideSessionBtn = false;
     this.activeCtxKey = '';
   }
 
   public focusCloseButton(): void {
-    const closeBtn = this.renderRoot.querySelector('#btn-close-inspector') as HTMLElement | null;
-    closeBtn?.focus();
+    const target = (this.renderRoot.querySelector('#btn-back-inspector') ??
+      this.renderRoot.querySelector('#btn-close-inspector')) as HTMLElement | null;
+    target?.focus({ preventScroll: true });
   }
 
   private formatDateTime(ts: number): string {
@@ -348,13 +389,33 @@ export class AuraRequestInspectorElement extends LitElement {
     `;
   }
 
+  private emitClose() {
+    this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }));
+  }
+
+  private renderBackBtn() {
+    if (!this.backLabel) return null;
+    return html`
+      <button
+        type="button"
+        id="btn-back-inspector"
+        class="back-btn"
+        aria-label="${this.backLabel}"
+        @click=${() => this.emitClose()}
+      >
+        <aura-icon name="arrow_back" size="16" aria-hidden="true"></aura-icon>
+        <span>${this.backLabel}</span>
+      </button>
+    `;
+  }
+
   private renderCloseBtn() {
+    if (this.backLabel) return null;
     return html`
       <m3e-icon-button
         id="btn-close-inspector"
         aria-label="Close inspector"
-        @click=${() =>
-          this.dispatchEvent(new CustomEvent('close', { bubbles: true, composed: true }))}
+        @click=${() => this.emitClose()}
       >
         <aura-icon name="close" size="18"></aura-icon>
       </m3e-icon-button>
@@ -366,6 +427,7 @@ export class AuraRequestInspectorElement extends LitElement {
     if (this.loading) {
       return html`
         <div class="top-bar-minimal">
+          <div>${this.renderBackBtn()}</div>
           <div style="display:flex;gap:4px;align-items:center;">
             ${this.renderRowNavBtns()} ${this.renderCloseBtn()}
           </div>
@@ -379,7 +441,12 @@ export class AuraRequestInspectorElement extends LitElement {
 
     if (this.error) {
       return html`
-        <div class="top-bar-minimal">${this.renderCloseBtn()}</div>
+        <div class="top-bar-minimal">
+          <div>${this.renderBackBtn()}</div>
+          <div style="display:flex;gap:4px;align-items:center;">
+            ${this.renderRowNavBtns()} ${this.renderCloseBtn()}
+          </div>
+        </div>
         <div class="center-load" role="alert">
           <aura-icon name="warning" size="28" style="color:var(--aura-tier-break)"></aura-icon>
           <span>${this.error}</span>
@@ -397,7 +464,10 @@ export class AuraRequestInspectorElement extends LitElement {
 
     if (!this.detail) {
       return html`
-        <div class="top-bar-minimal">${this.renderCloseBtn()}</div>
+        <div class="top-bar-minimal">
+          <div>${this.renderBackBtn()}</div>
+          <div style="display:flex;gap:4px;align-items:center;">${this.renderCloseBtn()}</div>
+        </div>
         <div class="center-load">
           <aura-icon name="bolt" size="28"></aura-icon>
           <span>Select any request row to inspect timing, cache health & context breakdown.</span>
@@ -426,43 +496,80 @@ export class AuraRequestInspectorElement extends LitElement {
 
     return html`
       <div class="header">
-        <div>
-          ${headingEl}
-          <div class="meta-line tabular-nums">
-            <span class="pill">${r.source.toUpperCase()}</span>
-            <span class="pill tier-${r.cacheTier}">Cache: ${r.cacheTier}</span>
-            ${r.isSubagent ? html`<span class="pill">Subagent: ${r.agentName || 'worker'}</span>` : null}
+        ${this.backLabel
+          ? html`
+              <div class="drill-nav-row">
+                ${this.renderBackBtn()}
+                <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+                  ${this.renderRowNavBtns()}
+                </div>
+              </div>
+            `
+          : null}
+        <div class="header-main">
+          <div>
+            ${headingEl}
+            <div class="meta-line tabular-nums">
+              <span class="pill">${r.source.toUpperCase()}</span>
+              <span class="pill tier-${r.cacheTier}">Cache: ${r.cacheTier}</span>
+              ${r.isSubagent ? html`<span class="pill">Subagent: ${r.agentName || 'worker'}</span>` : null}
+            </div>
+            <div class="meta-line">
+              <time datetime="${r.ts ? new Date(r.ts * 1000).toISOString() : ''}">
+                ${this.formatDateTime(r.ts)}
+              </time>
+              <span>·</span>
+              <span>${r.projectName}</span>
+              <span>·</span>
+              <span>${r.account}</span>
+            </div>
+            ${r.conversationTitle
+              ? html`<div class="meta-line" style="color:var(--md-sys-color-on-surface);font-weight:500;">${r.conversationTitle}</div>`
+              : null}
           </div>
-          <div class="meta-line">
-            <time datetime="${r.ts ? new Date(r.ts * 1000).toISOString() : ''}">
-              ${this.formatDateTime(r.ts)}
-            </time>
-            <span>·</span>
-            <span>${r.projectName}</span>
-            <span>·</span>
-            <span>${r.account}</span>
-          </div>
-          ${r.conversationTitle
-            ? html`<div class="meta-line" style="color:var(--md-sys-color-on-surface);font-weight:500;">${r.conversationTitle}</div>`
-            : null}
-        </div>
-        <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
-          ${this.renderRowNavBtns()}
-          <m3e-button
-            variant="tonal"
-            size="extra-small"
-            @click=${() =>
-              this.dispatchEvent(
-                new CustomEvent('inspect-session', {
-                  detail: r.conversationId,
-                  bubbles: true,
-                  composed: true
-                })
-              )}
-          >
-            Session
-          </m3e-button>
-          ${this.renderCloseBtn()}
+          ${!this.backLabel
+            ? html`
+                <div style="display:flex;gap:4px;align-items:center;flex-shrink:0;">
+                  ${this.renderRowNavBtns()}
+                  ${!this.hideSessionBtn
+                    ? html`
+                        <m3e-button
+                          variant="tonal"
+                          size="extra-small"
+                          @click=${() =>
+                            this.dispatchEvent(
+                              new CustomEvent('inspect-session', {
+                                detail: r.conversationId,
+                                bubbles: true,
+                                composed: true
+                              })
+                            )}
+                        >
+                          Session
+                        </m3e-button>
+                      `
+                    : null}
+                  ${this.renderCloseBtn()}
+                </div>
+              `
+            : !this.hideSessionBtn
+              ? html`
+                  <m3e-button
+                    variant="tonal"
+                    size="extra-small"
+                    @click=${() =>
+                      this.dispatchEvent(
+                        new CustomEvent('inspect-session', {
+                          detail: r.conversationId,
+                          bubbles: true,
+                          composed: true
+                        })
+                      )}
+                  >
+                    Session
+                  </m3e-button>
+                `
+              : null}
         </div>
       </div>
 
