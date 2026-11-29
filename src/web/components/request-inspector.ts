@@ -5,6 +5,7 @@ import '@m3e/web/divider';
 import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
+import { formatHarnessLabel } from '../../shared/harness';
 import type { ContextCategoryKey, RequestDetailResponse } from '../../types';
 import type { DonutSliceItem } from '../ui/charts';
 import '../ui/charts';
@@ -510,7 +511,7 @@ export class AuraRequestInspectorElement extends LitElement {
           <div>
             ${headingEl}
             <div class="meta-line tabular-nums">
-              <span class="pill">${r.source.toUpperCase()}</span>
+              <span class="pill">${formatHarnessLabel(r.source, true)}</span>
               <span class="pill tier-${r.cacheTier}">Cache: ${r.cacheTier}</span>
               ${r.isSubagent ? html`<span class="pill">Subagent: ${r.agentName || 'worker'}</span>` : null}
             </div>

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { AccountTracker } from '../account-tracker';
-import { getModelPricingRates, resolveCanonicalModelId } from '../../shared/catalog';
+import { computeStepCostUsd, getModelPricingRates, resolveCanonicalModelId } from '../../shared/catalog';
 import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { computeStepTps } from '../../shared/tps';
 import type {
@@ -111,7 +111,8 @@ export function accumulateModelDailyStat(
   ttftSec: number,
   effOutTok: number,
   effSec: number,
-  requests: number
+  requests: number,
+  cacheWrite = 0
 ): void {
   if (!targetMap[key]) targetMap[key] = {};
   if (!targetMap[key][modelKey]) {
@@ -124,6 +125,9 @@ export function accumulateModelDailyStat(
   st.inTok += inTok;
   st.outTok += outTok;
   st.cacheRead += cacheRead;
+  if (cacheWrite > 0) {
+    st.cacheWrite = (st.cacheWrite || 0) + cacheWrite;
+  }
   st.thinkTok += thinkTok;
   st.streamSec += streamSec;
   st.ttftSec += ttftSec;
@@ -368,6 +372,9 @@ export function buildCacheEntryFromPayload(
     mb.inTok += step.inTok;
     mb.outTok += step.outTok;
     mb.cacheRead += step.cacheRead;
+    if (step.cacheWrite) {
+      mb.cacheWrite = (mb.cacheWrite || 0) + step.cacheWrite;
+    }
     mb.thinkTok += step.thinkTok;
     mb.streamSec += step.streamSec;
     mb.ttftSec += step.ttftSec;
@@ -389,7 +396,8 @@ export function buildCacheEntryFromPayload(
       step.ttftSec,
       stepEffOut,
       stepEffSec,
-      1
+      1,
+      step.cacheWrite || 0
     );
     accumulateModelDailyStat(
       hourlyModelStats,
@@ -405,7 +413,8 @@ export function buildCacheEntryFromPayload(
       step.ttftSec,
       stepEffOut,
       stepEffSec,
-      1
+      1,
+      step.cacheWrite || 0
     );
 
     const stepTs = turnTs > 1_000_000_000 ? turnTs : Math.floor(turnDate.getTime() / 1000);
@@ -415,11 +424,13 @@ export function buildCacheEntryFromPayload(
         ? accountTracker.matchAccountForTimestamp(stepTs, source)
         : 'untracked');
     const modelRates = getModelPricingRates(modelKey, step.modelName);
-    const stepCost =
-      (step.inTok * modelRates.inputRate +
-        step.outTok * modelRates.outputRate +
-        step.cacheRead * modelRates.cacheRate) /
-      1_000_000;
+    const stepCost = computeStepCostUsd(
+      modelRates,
+      step.inTok,
+      step.outTok,
+      step.cacheRead,
+      step.cacheWrite || 0
+    );
 
     accumulateAccountDailyStat(
       dailyAccountStats,

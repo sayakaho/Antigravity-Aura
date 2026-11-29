@@ -8,6 +8,7 @@ import { ModelPricingRegistry } from '../shared/pricing';
 import { resolveAnalyticsSessionId } from '../shared/session';
 import type { AccountSwitchTarget, SidecarStatusResponse } from '../types';
 import { GlobalAnalyticsEngine } from './analytics-engine';
+import { ClaudeCodeHarnessAdapter } from '../harness/adapters/claude-code';
 import { AccountTracker } from './account-tracker';
 import { AccountVault } from './account-vault';
 import { restartLanguageServer } from './language-server';
@@ -25,6 +26,7 @@ import {
   ANTIGRAVITY_CLI_DATA_DIR,
   ANTIGRAVITY_DATA_DIR,
   ASSETS_DIR,
+  CLAUDE_CODE_DATA_DIR,
   EMBEDDED_ASSETS,
   HERE,
   initDataDirectory,
@@ -114,7 +116,15 @@ const analyticsEngine = new GlobalAnalyticsEngine(
   ANTIGRAVITY_DATA_DIR,
   accountTracker,
   undefined,
-  { cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR }
+  {
+    cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR,
+    extraAdapters: [
+      new ClaudeCodeHarnessAdapter({
+        baseDir: CLAUDE_CODE_DATA_DIR,
+        cacheDir: ANTIGRAVITY_DATA_DIR
+      })
+    ]
+  }
 );
 analyticsEngine.startWatching();
 
@@ -227,7 +237,12 @@ app.api(
   '/api/analytics/overview',
   (data?: Record<string, unknown>) => {
     try {
-      return { ok: true, data: analyticsEngine.getGlobalOverview(isForceRefreshQuery(data)) };
+      const rawSource = typeof data?.source === 'string' ? data.source.trim() : '';
+      const source = rawSource && rawSource !== 'all' ? rawSource : undefined;
+      return {
+        ok: true,
+        data: analyticsEngine.getGlobalOverview(isForceRefreshQuery(data), source)
+      };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

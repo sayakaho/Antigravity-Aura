@@ -7,33 +7,62 @@ export interface CanonicalToolInfo {
 export function canonicalizeTool(raw: string): CanonicalToolInfo {
   switch (raw) {
     case 'run_command':
+    case 'Bash':
       return { name: 'Command & Terminal', category: 'Execution', color: '#F59E0B' };
     case 'view_file':
     case 'read_file':
     case 'list_dir':
     case 'read_url_content':
+    case 'Read':
+    case 'NotebookRead':
       return { name: 'File & Code Reading', category: 'Inspection', color: '#00A67E' };
     case 'replace_file_content':
     case 'edit_file':
     case 'write_to_file':
     case 'write_file':
+    case 'Edit':
+    case 'MultiEdit':
+    case 'Write':
+    case 'NotebookEdit':
       return { name: 'Code Editing & File Write', category: 'Modification', color: '#3B82F6' };
     case 'grep_search':
     case 'find_by_name':
+    case 'Glob':
+    case 'Grep':
       return { name: 'Codebase Search', category: 'Discovery', color: '#8B5CF6' };
     case 'search_web':
+    case 'WebSearch':
+    case 'WebFetch':
       return { name: 'Web Search & Docs', category: 'Search', color: '#06B6D4' };
     case 'invoke_subagent':
     case 'manage_subagents':
     case 'send_message':
     case 'define_subagent':
+    case 'Agent':
+    case 'Task':
+    case 'TaskOutput':
+    case 'TaskStop':
+    case 'SendMessage':
       return { name: 'Multi-Agent Coordination', category: 'Agentic', color: '#EC4899' };
     case 'schedule':
     case 'manage_task':
-      return { name: 'Task Scheduling', category: 'Workflow', color: '#10B981' };
+    case 'TodoWrite':
+    case 'TaskCreate':
+    case 'TaskUpdate':
+    case 'TaskList':
+    case 'TaskGet':
+    case 'EnterPlanMode':
+    case 'ExitPlanMode':
+    case 'Skill':
+    case 'ToolSearch':
+      return { name: 'Task & Workflow', category: 'Workflow', color: '#10B981' };
     case 'ask_question':
+    case 'AskUserQuestion':
       return { name: 'User Interaction', category: 'Communication', color: '#6366F1' };
     default:
+      if (raw.startsWith('mcp__')) {
+        return { name: raw, category: 'MCP Tool', color: '#0EA5E9' };
+      }
       return { name: raw, category: 'Extension', color: '#948F85' };
   }
 }
@@ -115,6 +144,7 @@ export {
   type ModelPricingRates,
   type ModelPricingSnapshot,
   type PricingTooltipModelEntry,
+  computeStepCostUsd,
   getModelPricingRates,
   getPricingTooltipHtml,
   getPricingTooltipText

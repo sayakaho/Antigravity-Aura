@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
+import { ClaudeCodeHarnessAdapter } from '../harness/adapters/claude-code';
 import type { HarnessAdapter } from '../harness/types';
 import { toPanelConfigDTO } from '../shared/config-schema';
 import { ModelPricingRegistry } from '../shared/pricing';
@@ -12,6 +13,7 @@ import { getBundleSnapshot, loadAndNormalizeDiskConfig } from './config-bundle';
 import {
   ANTIGRAVITY_CLI_DATA_DIR,
   ANTIGRAVITY_DATA_DIR,
+  CLAUDE_CODE_DATA_DIR,
   initDataDirectory,
   RUNTIME_CLIENT_SOURCE,
   SHARED_ACCOUNT_STORAGE_DIR,
@@ -97,7 +99,13 @@ export async function startStandaloneWebServer(
   });
   const analyticsEngine = new GlobalAnalyticsEngine(ANTIGRAVITY_DATA_DIR, accountTracker, undefined, {
     cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR,
-    extraAdapters: options.extraAdapters
+    extraAdapters: [
+      new ClaudeCodeHarnessAdapter({
+        baseDir: CLAUDE_CODE_DATA_DIR,
+        cacheDir: ANTIGRAVITY_DATA_DIR
+      }),
+      ...(options.extraAdapters || [])
+    ]
   });
   if (options.watch !== false) {
     analyticsEngine.startWatching();
@@ -162,7 +170,9 @@ export async function startStandaloneWebServer(
 
   getHandlers.set('/api/analytics/overview', (data) => {
     const force = data?.force === true || data?.force === '1' || data?.force === 'true';
-    return { ok: true, data: analyticsEngine.getGlobalOverview(force) };
+    const rawSource = typeof data?.source === 'string' ? data.source.trim() : '';
+    const source = rawSource && rawSource !== 'all' ? rawSource : undefined;
+    return { ok: true, data: analyticsEngine.getGlobalOverview(force, source) };
   });
 
   getHandlers.set('/api/analytics/session', (data) => {
@@ -282,16 +292,19 @@ export async function startStandaloneWebServer(
 
   const webUrl = `${webBaseUrl}/web/`;
   console.log(`[Aura Web Server] Listening on ${webUrl}`);
-  try {
-    const info = materializeWebOfflineBundle({
-      userDir: USER_DIR,
-      analyticsEngine,
-      accountTracker
-    });
-    console.log(`[Aura Web Server] Offline snapshot synced: ${info.offlineIndexPath}`);
-  } catch (err) {
-    console.warn('[Aura Web Server] Failed to sync offline snapshot:', err);
-  }
+  const warmupTimer = setTimeout(() => {
+    try {
+      const info = materializeWebOfflineBundle({
+        userDir: USER_DIR,
+        analyticsEngine,
+        accountTracker
+      });
+      console.log(`[Aura Web Server] Offline snapshot synced: ${info.offlineIndexPath}`);
+    } catch (err) {
+      console.warn('[Aura Web Server] Failed to sync offline snapshot:', err);
+    }
+  }, 50);
+  warmupTimer.unref?.();
 
   return {
     port,
@@ -301,6 +314,7 @@ export async function startStandaloneWebServer(
     analyticsEngine,
     close: () =>
       new Promise<void>((resolve) => {
+        clearTimeout(warmupTimer);
         analyticsEngine.dispose();
         server.close(() => resolve());
       })

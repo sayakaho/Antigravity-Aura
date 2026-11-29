@@ -2026,7 +2026,7 @@ export class AuraRequestsViewElement extends LitElement {
                                       >
                                         ${this.formatTime(r.ts)}
                                       </time>
-                                      <div class="cell-sub">${r.source.toUpperCase()} · #${r.genSeq}</div>
+                                      <div class="cell-sub">${formatHarnessLabel(r.source, true)} · #${r.genSeq}</div>
                                     </td>
                                   `
                                 : null}

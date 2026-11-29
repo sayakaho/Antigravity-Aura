@@ -373,4 +373,28 @@ describe('RequestIndexStore & Request Analytics API', () => {
     expect(parsed.minTtft).toBe(1.5);
     expect(parsed.source).toBe('cli');
   });
+
+  test('rebuilds legacy requests table missing cache_write even if schema_version was stamped', () => {
+    engine.dispose();
+    const indexDbPath = path.join(tmpDir, 'aura_requests_index.db');
+    for (const ext of ['', '-wal', '-shm']) {
+      if (fs.existsSync(`${indexDbPath}${ext}`)) fs.unlinkSync(`${indexDbPath}${ext}`);
+    }
+
+    const legacyDb = new DatabaseSync(indexDbPath);
+    legacyDb.exec(`
+      CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE session_sync_state (conversation_id TEXT PRIMARY KEY, source TEXT NOT NULL, sig TEXT NOT NULL, last_synced_ts INTEGER NOT NULL);
+      CREATE TABLE requests (id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT NOT NULL, conversation_id TEXT NOT NULL);
+      INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2');
+    `);
+    legacyDb.close();
+
+    const tracker = new AccountTracker({ storageDir: tmpDir });
+    engine = new GlobalAnalyticsEngine(tmpDir, tracker);
+    const reqs = engine.queryRequests({ page: 1, pageSize: 10 });
+    expect(reqs.totalCount).toBe(4);
+    const sess = engine.querySessions({ includeSubagents: false });
+    expect(sess.totalCount).toBe(1);
+  });
 });

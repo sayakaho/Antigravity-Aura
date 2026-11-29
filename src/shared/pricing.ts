@@ -4,6 +4,7 @@ export interface ModelPricingRates {
   inputRate: number;
   outputRate: number;
   cacheRate: number;
+  cacheWriteRate?: number;
 }
 
 export interface ModelPricingMetadata {
@@ -40,7 +41,7 @@ const DIRECT_PROVIDER_PREFIX_RE =
   /^(?:openrouter\/(?:google|anthropic|openai)\/|vertex_ai\/|google\/|models\/|gemini\/|anthropic\.|anthropic\/|openai\/)/i;
 
 const VARIANT_SUFFIX_RE =
-  /-(?:thinking|disabled|xhigh|high|medium|low|tiered|sonar|orchestrator|preview|latest|customtools)$/i;
+  /(?:\[1m\]|-\d{8}|-(?:thinking|disabled|xhigh|high|medium|low|tiered|sonar|orchestrator|preview|latest|customtools))$/i;
 
 const RESELLER_OR_REGIONAL_PREFIX_RE =
   /^(?:databricks|perplexity|github_copilot|azure_ai|bedrock|bedrock_mantle|together_ai|deepinfra|replicate|fireworks_ai|gmi|ovhcloud|sambanova|cerebras|cloudflare|baseten|groq|crusoe|inferenceapis|nebius|oci|scaleway|novita|tensormesh|zerogpu|aiand|sail|wandb|watsonx|openinfer|opencode_go|kyma|dashscope|global|us|eu|au|jp|apac|us-gov)[/.]/i;
@@ -96,10 +97,19 @@ export const FALLBACK_MODEL_PRICING: Record<string, ModelPricingRates> = {
   'gemini-2.5-flash': { inputRate: 0.30, outputRate: 2.50, cacheRate: 0.03 },
   'gemini-pro': { inputRate: 1.25, outputRate: 10.00, cacheRate: 0.125 },
   'gemini-flash': { inputRate: 0.75, outputRate: 3.75, cacheRate: 0.075 },
+  'claude-opus-5-5': { inputRate: 4.00, outputRate: 20.00, cacheRate: 0.20 },
+  'claude-sonnet-5-5': { inputRate: 3.00, outputRate: 15.00, cacheRate: 0.30 },
   'claude-opus-4-6': { inputRate: 5.00, outputRate: 25.00, cacheRate: 0.50 },
   'claude-sonnet-4-6': { inputRate: 3.00, outputRate: 15.00, cacheRate: 0.30 },
   'claude-haiku-4-5': { inputRate: 1.00, outputRate: 5.00, cacheRate: 0.10 },
   'claude-3-5-sonnet': { inputRate: 3.00, outputRate: 15.00, cacheRate: 0.30 },
+  'deepseek-v4-flash': { inputRate: 0.19, outputRate: 0.51, cacheRate: 0.028 },
+  'deepseek-v4-pro': { inputRate: 1.74, outputRate: 3.48, cacheRate: 0.145 },
+  'deepseek-v3.2': { inputRate: 0.58, outputRate: 1.68, cacheRate: 0.058 },
+  'deepseek-flash': { inputRate: 0.19, outputRate: 0.51, cacheRate: 0.028 },
+  'kimi-k3': { inputRate: 3.00, outputRate: 15.00, cacheRate: 0.30 },
+  'kimi-k2.5': { inputRate: 0.60, outputRate: 3.00, cacheRate: 0.06 },
+  'qwen3.8-max': { inputRate: 0.60, outputRate: 1.44, cacheRate: 0.06 },
   'gpt-oss-120b': { inputRate: 0.09, outputRate: 0.36, cacheRate: 0.009 },
   'gpt-4o': { inputRate: 2.50, outputRate: 10.00, cacheRate: 1.25 },
   'gpt-4o-mini': { inputRate: 0.15, outputRate: 0.60, cacheRate: 0.075 },
@@ -247,6 +257,20 @@ export class ModelPricingRegistry {
     return ingested > 0;
   }
 
+  public getModelDisplayName(identifiers: Array<string | undefined>): string | null {
+    for (const raw of identifiers) {
+      const trimmed = (raw || '').trim();
+      if (!trimmed || trimmed.toLowerCase() === 'unknown') continue;
+      const direct = this.availableModelNames.get(trimmed) || this.availableModelNames.get(trimmed.toLowerCase());
+      if (direct) return direct;
+      const lower = trimmed.toLowerCase();
+      for (const [k, v] of this.availableModelNames.entries()) {
+        if (k.toLowerCase() === lower) return v;
+      }
+    }
+    return null;
+  }
+
   public getModelContextLimit(identifiers: Array<string | undefined>): number | null {
     for (const raw of identifiers) {
       const key = (raw || '').trim().toLowerCase();
@@ -341,7 +365,10 @@ export class ModelPricingRegistry {
                 this.pricingCache.set(k.toLowerCase(), {
                   inputRate: r.inputRate,
                   outputRate: r.outputRate,
-                  cacheRate: typeof r.cacheRate === 'number' ? r.cacheRate : r.inputRate * 0.1
+                  cacheRate: typeof r.cacheRate === 'number' ? r.cacheRate : r.inputRate * 0.1,
+                  ...(typeof r.cacheWriteRate === 'number' && r.cacheWriteRate > 0
+                    ? { cacheWriteRate: r.cacheWriteRate }
+                    : {})
                 });
               }
             }
@@ -504,12 +531,18 @@ export class ModelPricingRegistry {
           const cacheCost = Number.isFinite(entry.cache_read_input_token_cost)
             ? Number(entry.cache_read_input_token_cost) * 1e6
             : inCost * 0.1;
+          const cacheWriteCost = Number.isFinite(entry.cache_creation_input_token_cost)
+            ? Number(entry.cache_creation_input_token_cost) * 1e6
+            : undefined;
 
           if (inCost > 0 || outCost > 0) {
             recordRate(rawKey, {
               inputRate: Math.round(inCost * 1000) / 1000,
               outputRate: Math.round(outCost * 1000) / 1000,
-              cacheRate: Math.round(cacheCost * 1000) / 1000
+              cacheRate: Math.round(cacheCost * 1000) / 1000,
+              ...(cacheWriteCost !== undefined
+                ? { cacheWriteRate: Math.round(cacheWriteCost * 1000) / 1000 }
+                : {})
             });
             parsedCount++;
           }
@@ -610,6 +643,9 @@ export class ModelPricingRegistry {
 
     if (s.includes('claude')) {
       if (s.includes('opus')) {
+        if (s.includes('5-5') || s.includes('5.5')) {
+          return this.lookupCacheOrFallback('claude-opus-5-5') || this.lookupCacheOrFallback('claude-opus-4-6') || null;
+        }
         if (s.includes('4-5') || s.includes('4.5')) {
           return this.lookupCacheOrFallback('claude-opus-4-5') || this.lookupCacheOrFallback('claude-opus-4-6') || null;
         }
@@ -619,6 +655,9 @@ export class ModelPricingRegistry {
         return this.lookupCacheOrFallback('claude-opus-4-6') || null;
       }
       if (s.includes('sonnet')) {
+        if (s.includes('5-5') || s.includes('5.5')) {
+          return this.lookupCacheOrFallback('claude-sonnet-5-5') || this.lookupCacheOrFallback('claude-sonnet-4-6') || null;
+        }
         if (s.includes('4-5') || s.includes('4.5')) {
           return this.lookupCacheOrFallback('claude-sonnet-4-5') || this.lookupCacheOrFallback('claude-sonnet-4-6') || null;
         }
@@ -630,6 +669,34 @@ export class ModelPricingRegistry {
       if (s.includes('haiku')) {
         return this.lookupCacheOrFallback('claude-haiku-4-5') || this.lookupCacheOrFallback('claude-3-5-haiku') || null;
       }
+    }
+
+    if (s.includes('deepseek')) {
+      if (s.includes('pro')) {
+        return this.lookupCacheOrFallback('azure_ai/deepseek-v4-pro') || this.lookupCacheOrFallback('deepseek-v4-pro') || null;
+      }
+      if (s.includes('flash') || s.includes('v4')) {
+        return this.lookupCacheOrFallback('azure_ai/deepseek-v4-flash') || this.lookupCacheOrFallback('deepseek-v4-flash') || null;
+      }
+      return this.lookupCacheOrFallback('azure_ai/deepseek-v3.2') || this.lookupCacheOrFallback('deepseek-v3.2') || null;
+    }
+
+    if (s.includes('kimi')) {
+      if (s.includes('k3')) {
+        return this.lookupCacheOrFallback('azure_ai/fw-kimi-k3') || this.lookupCacheOrFallback('kimi-k3') || null;
+      }
+      if (s.includes('k2.6')) {
+        return this.lookupCacheOrFallback('azure_ai/kimi-k2.6') || this.lookupCacheOrFallback('kimi-k2.5') || null;
+      }
+      return this.lookupCacheOrFallback('azure_ai/kimi-k2.5') || this.lookupCacheOrFallback('kimi-k2.5') || null;
+    }
+
+    if (s.includes('qwen')) {
+      return (
+        this.lookupCacheOrFallback('qwen3.8-max') ||
+        this.lookupCacheOrFallback('bedrock/us-east-1/qwen.qwen3-coder-next') ||
+        null
+      );
     }
 
     if (s.includes('gpt-oss') && s.includes('120b')) {
@@ -711,7 +778,10 @@ export class ModelPricingRegistry {
           next.set(k.toLowerCase(), {
             inputRate: v.inputRate,
             outputRate: v.outputRate,
-            cacheRate: typeof v.cacheRate === 'number' ? v.cacheRate : v.inputRate * 0.1
+            cacheRate: typeof v.cacheRate === 'number' ? v.cacheRate : v.inputRate * 0.1,
+            ...(typeof v.cacheWriteRate === 'number' && v.cacheWriteRate > 0
+              ? { cacheWriteRate: v.cacheWriteRate }
+              : {})
           });
         }
       }
@@ -831,6 +901,28 @@ export class ModelPricingRegistry {
   public getMetadata(): ModelPricingMetadata {
     return { ...this.metadata };
   }
+}
+
+export function computeStepCostUsd(
+  rates: ModelPricingRates,
+  inTok: number,
+  outTok: number,
+  cacheRead: number,
+  cacheWrite = 0
+): number {
+  const safeCacheWrite = Math.max(0, Math.min(inTok, cacheWrite || 0));
+  const uncachedIn = Math.max(0, inTok - safeCacheWrite);
+  const writeRate =
+    typeof rates.cacheWriteRate === 'number' && rates.cacheWriteRate > 0
+      ? rates.cacheWriteRate
+      : rates.inputRate * 1.25;
+  return (
+    (uncachedIn * rates.inputRate +
+      safeCacheWrite * writeRate +
+      outTok * rates.outputRate +
+      cacheRead * rates.cacheRate) /
+    1_000_000
+  );
 }
 
 export function getModelPricingRates(nameOrId: string, fallbackName?: string): ModelPricingRates {

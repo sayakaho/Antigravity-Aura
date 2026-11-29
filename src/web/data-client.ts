@@ -293,13 +293,17 @@ export class AuraWebDataClient {
     }
   }
 
-  public async getOverview(force = false): Promise<GlobalAnalyticsOverview | null> {
+  public async getOverview(force = false, source?: HarnessId): Promise<GlobalAnalyticsOverview | null> {
     if (this.mode === 'offline') {
       await this.ensureOfflineBootstrap();
       return window.__AURA_OFFLINE_OVERVIEW__ || null;
     }
+    const qp = new URLSearchParams();
+    if (force) qp.set('force', '1');
+    if (source && source !== 'all') qp.set('source', source);
+    const qs = qp.toString();
     const res = await this.apiGet<{ ok?: boolean; data?: GlobalAnalyticsOverview }>(
-      force ? '/api/analytics/overview?force=1' : '/api/analytics/overview'
+      qs ? `/api/analytics/overview?${qs}` : '/api/analytics/overview'
     );
     return res?.ok && res.data ? res.data : null;
   }

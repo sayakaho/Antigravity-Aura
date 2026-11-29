@@ -8,7 +8,8 @@ export const UNTRACKED_HISTORICAL_ACCOUNT = 'Untracked (Historical)';
 const ALL_CLIENT_SOURCES: AccountClientSource[] = ['app', 'cli'];
 
 export function isUntrackedAccount(account: string): boolean {
-  return account === UNTRACKED_HISTORICAL_ACCOUNT || account.startsWith('Untracked');
+  const normalized = (account || '').trim().toLowerCase();
+  return normalized === 'untracked' || normalized.startsWith('untracked');
 }
 
 export function resolveAntigravityAppStoragePath(): string {

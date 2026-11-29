@@ -21,6 +21,7 @@ export interface ModelBucket {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   streamSec: number;
   ttftSec: number;

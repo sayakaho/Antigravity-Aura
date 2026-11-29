@@ -5,8 +5,10 @@ import '@m3e/web/loading-indicator';
 import '@m3e/web/switch';
 import { buildSessionOverviewSeries } from '../../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
+import { formatHarnessLabel } from '../../shared/harness';
 import { computeStepTps } from '../../shared/tps';
 import type {
+  HarnessId,
   RequestDetailResponse,
   SessionAnalyticsData,
   SessionListItem,
@@ -20,6 +22,7 @@ import type { AuraWebDataClient } from '../data-client';
 
 interface PersistedSessionsState {
   searchQuery: string;
+  sourceFilter: HarnessId;
   includeSubagents: boolean;
   page: number;
   pageSize: number;
@@ -40,6 +43,7 @@ export class AuraSessionsViewElement extends LitElement {
     sessionLoading: { type: Boolean, state: true },
     sessionError: { type: String, state: true },
     searchQuery: { type: String, state: true },
+    sourceFilter: { type: String, state: true },
     includeSubagents: { type: Boolean, state: true },
     page: { type: Number, state: true },
     pageSize: { type: Number, state: true },
@@ -210,9 +214,20 @@ export class AuraSessionsViewElement extends LitElement {
     .session-meta {
       display: flex;
       flex-wrap: wrap;
+      align-items: center;
       gap: 8px;
       font-size: 11.5px;
       opacity: 0.85;
+    }
+    .source-tag {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      border-radius: 9999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--md-sys-color-surface-container-highest);
+      color: var(--md-sys-color-on-surface);
     }
     .pill {
       display: inline-flex;
@@ -469,6 +484,7 @@ export class AuraSessionsViewElement extends LitElement {
   declare sessionLoading: boolean;
   declare sessionError: string;
   declare searchQuery: string;
+  declare sourceFilter: HarnessId;
   declare includeSubagents: boolean;
   declare page: number;
   declare pageSize: number;
@@ -514,6 +530,7 @@ export class AuraSessionsViewElement extends LitElement {
     this.sessionLoading = false;
     this.sessionError = '';
     this.searchQuery = '';
+    this.sourceFilter = '';
     this.includeSubagents = false;
     this.page = 1;
     this.pageSize = 25;
@@ -551,6 +568,7 @@ export class AuraSessionsViewElement extends LitElement {
       if (!raw) return;
       const saved = JSON.parse(raw) as Partial<PersistedSessionsState>;
       if (typeof saved.searchQuery === 'string') this.searchQuery = saved.searchQuery;
+      if (typeof saved.sourceFilter === 'string') this.sourceFilter = saved.sourceFilter;
       if (typeof saved.includeSubagents === 'boolean') this.includeSubagents = saved.includeSubagents;
       if (typeof saved.page === 'number' && saved.page >= 1) this.page = saved.page;
       if (typeof saved.pageSize === 'number' && saved.pageSize >= 10) {
@@ -564,6 +582,7 @@ export class AuraSessionsViewElement extends LitElement {
     try {
       const payload: PersistedSessionsState = {
         searchQuery: this.searchQuery,
+        sourceFilter: this.sourceFilter,
         includeSubagents: this.includeSubagents,
         page: this.page,
         pageSize: this.pageSize,
@@ -618,6 +637,7 @@ export class AuraSessionsViewElement extends LitElement {
     try {
       const res = await this.client.querySessions({
         search: this.searchQuery || undefined,
+        source: this.sourceFilter || undefined,
         includeSubagents: this.includeSubagents,
         page: this.page,
         pageSize: this.pageSize
@@ -853,6 +873,40 @@ export class AuraSessionsViewElement extends LitElement {
                   }}
                 ></m3e-switch>
               </label>
+              ${(() => {
+                const sources = this.sessionsRes?.sources || [];
+                if (sources.length <= 1 && !this.sourceFilter) return null;
+                return html`
+                  <m3e-filter-chip-set aria-label="Filter sessions by source">
+                    <m3e-filter-chip
+                      ?selected=${!this.sourceFilter}
+                      @click=${() => {
+                        this.sourceFilter = '';
+                        this.page = 1;
+                        this.persistState();
+                        void this.fetchSessions();
+                      }}
+                    >
+                      All
+                    </m3e-filter-chip>
+                    ${sources.map(
+                      (src) => html`
+                        <m3e-filter-chip
+                          ?selected=${this.sourceFilter === src.source}
+                          @click=${() => {
+                            this.sourceFilter = this.sourceFilter === src.source ? '' : src.source;
+                            this.page = 1;
+                            this.persistState();
+                            void this.fetchSessions();
+                          }}
+                        >
+                          ${formatHarnessLabel(src.source, true)} (${src.count})
+                        </m3e-filter-chip>
+                      `
+                    )}
+                  </m3e-filter-chip-set>
+                `;
+              })()}
             </div>
           </search>
 
@@ -884,6 +938,7 @@ export class AuraSessionsViewElement extends LitElement {
                             <span class="pill">$${s.costUsd.toFixed(3)}</span>
                           </div>
                           <div class="session-meta">
+                            <span class="source-tag">${formatHarnessLabel(s.source, true)}</span>
                             <span>${s.projectName}</span>
                             <span>${s.requests} reqs</span>
                             <span>${formatCompactNumber(s.totalTokens)} tok</span>

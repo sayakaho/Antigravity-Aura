@@ -43,6 +43,8 @@ export const ASSETS_DIR = resolveDir('assets', '../../assets');
 export const ANTIGRAVITY_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity');
 export const ANTIGRAVITY_CLI_DATA_DIR =
   process.env.ANTIGRAVITY_CLI_DATA_DIR || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+export const CLAUDE_CODE_DATA_DIR =
+  process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude');
 export const CONVERSATIONS_DIR = path.join(ANTIGRAVITY_DATA_DIR, 'conversations');
 
 export function detectRuntimeClientSource(

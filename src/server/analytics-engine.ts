@@ -4,16 +4,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { AccountTracker, isUntrackedAccount } from './account-tracker';
 import { QuotaTracker } from './quota-tracker';
-import { canonicalizeTool, getModelPricingRates, resolveCanonicalModelId } from '../shared/catalog';
+import {
+  canonicalizeTool,
+  computeStepCostUsd,
+  getModelPricingRates,
+  resolveCanonicalModelId
+} from '../shared/catalog';
 import { resolveSummaryProjectInfo } from '../shared/project';
 import {
   buildSessionTreeIndex,
+  isSubagentSummary,
   resolveSubagentAgentName,
   type SessionTreeIndex
 } from '../shared/session';
 import { buildSessionSpeedTimeline, computeStepTps, computeWeightedTps } from '../shared/tps';
 import { AntigravityHarnessAdapter } from '../harness/adapters/antigravity';
-import { HarnessAdapterRegistry } from '../harness/registry';
+import { formatHarnessLabel, HarnessAdapterRegistry } from '../harness/registry';
 import type { HarnessAdapter, HarnessSessionEntry, HarnessWatchEvent } from '../harness/types';
 import type {
   AccountClientSource,
@@ -92,11 +98,14 @@ export class GlobalAnalyticsEngine {
     tree: SessionTreeIndex;
     adapterByConvId: Map<string, HarnessAdapter>;
   } | null = null;
-  private overviewCache: {
-    revision: number;
-    summariesSig: string;
-    data: GlobalAnalyticsOverview;
-  } | null = null;
+  private overviewCache = new Map<
+    string,
+    {
+      revision: number;
+      summariesSig: string;
+      data: GlobalAnalyticsOverview;
+    }
+  >();
   private revision = 1;
   private isWatching = false;
   private stopWatchers: (() => void) | null = null;
@@ -258,7 +267,7 @@ export class GlobalAnalyticsEngine {
 
     if (mutated) {
       this.revision += 1;
-      this.overviewCache = null;
+      this.overviewCache.clear();
       this.requestIndex.invalidateSyncKey();
     }
   }
@@ -273,7 +282,7 @@ export class GlobalAnalyticsEngine {
     this.sessionDetailsCache.delete(convId);
     this.timedSamplesCache.delete(convId);
     this.revision += 1;
-    this.overviewCache = null;
+    this.overviewCache.clear();
     this.requestIndex.invalidateSyncKey();
     return true;
   }
@@ -481,7 +490,9 @@ export class GlobalAnalyticsEngine {
     return parsed;
   }
 
-  public getGlobalOverview(force = false): GlobalAnalyticsOverview {
+  public getGlobalOverview(force = false, source?: HarnessId): GlobalAnalyticsOverview {
+    const normalizedSource = source && source.trim() && source.trim() !== 'all' ? source.trim() : '';
+    const cacheKey = normalizedSource || 'all';
     const {
       entries: sessionEntries,
       summaries,
@@ -490,19 +501,21 @@ export class GlobalAnalyticsEngine {
       adapterByConvId
     } = this.getSummariesWithTree();
 
+    const cachedOverview = this.overviewCache.get(cacheKey);
     if (
       !force &&
       this.isWatching &&
-      this.overviewCache &&
-      this.overviewCache.revision === this.revision &&
-      this.overviewCache.summariesSig === summariesSig
+      cachedOverview &&
+      cachedOverview.revision === this.revision &&
+      cachedOverview.summariesSig === summariesSig
     ) {
-      return this.overviewCache.data;
+      return cachedOverview.data;
     }
 
     const homeDir = os.homedir();
     let cacheUpdated = false;
     const entriesMap = new Map<string, CacheEntry>();
+    const sourceByConvId = new Map<string, HarnessId>();
 
     for (const item of sessionEntries) {
       const convId = item.conversationId;
@@ -519,26 +532,71 @@ export class GlobalAnalyticsEngine {
         cacheUpdated = true;
       }
       entriesMap.set(convId, entry);
+      sourceByConvId.set(convId, entry.source || item.source || adapter.descriptor.id);
     }
 
     if (cacheUpdated) {
       this.scheduleSaveCache();
     }
 
+    const sourceAgg = new Map<
+      HarnessId,
+      { requests: number; totalTokens: number; rootConvIds: Set<string> }
+    >();
+    for (const s of summaries) {
+      const entry = entriesMap.get(s.conversationId);
+      if (!entry) continue;
+      const src = sourceByConvId.get(s.conversationId) || 'app';
+      let bucket = sourceAgg.get(src);
+      if (!bucket) {
+        bucket = { requests: 0, totalTokens: 0, rootConvIds: new Set<string>() };
+        sourceAgg.set(src, bucket);
+      }
+      bucket.requests += entry.reqCount || s.stepCount || 1;
+      bucket.totalTokens += entry.inTok + entry.outTok + entry.cacheRead;
+      if (!isSubagentSummary(s)) {
+        const rootId = sessionTree.resolveRootConversationId(s.conversationId) || s.conversationId;
+        bucket.rootConvIds.add(rootId);
+      }
+    }
+    const sourcesSummary = Array.from(sourceAgg.entries())
+      .map(([src, b]) => ({
+        source: src,
+        label: formatHarnessLabel(src),
+        requests: b.requests,
+        conversations: b.rootConvIds.size,
+        totalTokens: b.totalTokens
+      }))
+      .sort((a, b) => b.totalTokens - a.totalTokens || b.requests - a.requests);
+
+    let scopedSummaries = summaries;
+    let scopedTree = sessionTree;
+    let scopedEntries = entriesMap;
+    if (normalizedSource) {
+      scopedSummaries = summaries.filter((s) => sourceByConvId.get(s.conversationId) === normalizedSource);
+      scopedTree = buildSessionTreeIndex(scopedSummaries);
+      scopedEntries = new Map<string, CacheEntry>();
+      for (const s of scopedSummaries) {
+        const entry = entriesMap.get(s.conversationId);
+        if (entry) scopedEntries.set(s.conversationId, entry);
+      }
+    }
+
     const result = buildGlobalOverview({
-      summaries,
-      sessionTree,
-      entries: entriesMap,
+      summaries: scopedSummaries,
+      sessionTree: scopedTree,
+      entries: scopedEntries,
       accountTracker: this.accountTracker,
       quotaTracker: this.quotaTracker,
       homeDir
     });
+    result.sources = sourcesSummary;
 
-    this.overviewCache = {
+    this.overviewCache.set(cacheKey, {
       revision: this.revision,
       summariesSig: summariesSig ?? 'missing',
       data: result
-    };
+    });
     return result;
   }
 
@@ -747,11 +805,13 @@ export class GlobalAnalyticsEngine {
       }
       const accItem = sessionAccountMap[stepAccount];
       const stepModelRates = getModelPricingRates(modelKey, parsed.modelName);
-      const stepCost =
-        (parsed.inTok * stepModelRates.inputRate +
-          parsed.outTok * stepModelRates.outputRate +
-          parsed.cacheRead * stepModelRates.cacheRate) /
-        1_000_000;
+      const stepCost = computeStepCostUsd(
+        stepModelRates,
+        parsed.inTok,
+        parsed.outTok,
+        parsed.cacheRead,
+        parsed.cacheWrite || 0
+      );
       accItem.cost = (accItem.cost || 0) + stepCost;
       accItem.inputTok += parsed.inTok;
       accItem.outTok += parsed.outTok;

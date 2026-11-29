@@ -492,7 +492,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             dm.ttftSec,
             dm.effOutTok || 0,
             dm.effSec || 0,
-            dm.requests
+            dm.requests,
+            dm.cacheWrite || 0
           );
         }
       }
@@ -517,7 +518,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             hm.ttftSec,
             hm.effOutTok || 0,
             hm.effSec || 0,
-            hm.requests
+            hm.requests,
+            hm.cacheWrite || 0
           );
         }
       }

@@ -24,6 +24,7 @@ export interface HarnessStepRecord {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   respTok: number;
   ctx: number;

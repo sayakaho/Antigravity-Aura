@@ -9,7 +9,7 @@ import './ui/tooltip';
 import { M3eSnackbar } from '@m3e/web/snackbar';
 import { buildSessionOverviewSeries } from '../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../shared/format';
-import type { GlobalAnalyticsOverview, RequestsQueryParams, SessionAnalyticsData } from '../types';
+import type { GlobalAnalyticsOverview, HarnessId, RequestsQueryParams, SessionAnalyticsData } from '../types';
 import { AuraWebDataClient, type RuntimeMode } from './data-client';
 import './ui/icons';
 import './views/overview-view';
@@ -43,6 +43,7 @@ export class AuraWebAppElement extends LitElement {
     seedColor: { type: String, state: true },
     scheme: { type: String, state: true },
     overview: { type: Object, state: true },
+    overviewSource: { type: String, state: true },
     sessionData: { type: Object, state: true }
   };
 
@@ -550,6 +551,7 @@ export class AuraWebAppElement extends LitElement {
   declare seedColor: string;
   declare scheme: 'auto' | 'light' | 'dark';
   declare overview: GlobalAnalyticsOverview | null;
+  declare overviewSource: HarnessId;
   declare sessionData: SessionAnalyticsData | null;
 
   constructor() {
@@ -562,6 +564,7 @@ export class AuraWebAppElement extends LitElement {
     this.seedColor = '#D97757';
     this.scheme = 'auto';
     this.overview = null;
+    this.overviewSource = '';
     this.sessionData = null;
     try {
       const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
@@ -578,6 +581,8 @@ export class AuraWebAppElement extends LitElement {
       if (savedScheme && ['auto', 'light', 'dark'].includes(savedScheme)) {
         this.scheme = savedScheme;
       }
+      const savedSource = localStorage.getItem('aura.web.overviewSource');
+      if (savedSource) this.overviewSource = savedSource;
     } catch {}
     this.visitedTabs.add(this.activeTab);
   }
@@ -640,13 +645,15 @@ export class AuraWebAppElement extends LitElement {
     try {
       this.mode = await this.client.detectMode();
       this.standalone = this.client.getRuntimeInfo().standalone;
-      const overviewPromise = this.client.getOverview(false).then((overview) => {
-        this.overview = overview;
-        if (this.activeTab === 'overview') {
-          this.loading = false;
-        }
-        return overview;
-      });
+      const overviewPromise = this.client
+        .getOverview(false, this.overviewSource || undefined)
+        .then((overview) => {
+          this.overview = overview;
+          if (this.activeTab === 'overview') {
+            this.loading = false;
+          }
+          return overview;
+        });
       const sessionPromise = this.client.getSessionDetails(undefined, false).then((sessionData) => {
         this.sessionData = sessionData;
         return sessionData;
@@ -673,12 +680,25 @@ export class AuraWebAppElement extends LitElement {
     } catch {}
   }
 
+  private async handleOverviewSourceChange(source: HarnessId) {
+    const next = source && source !== 'all' ? source : '';
+    if (next === this.overviewSource) return;
+    this.overviewSource = next;
+    try {
+      localStorage.setItem('aura.web.overviewSource', next);
+    } catch {}
+    const overview = await this.client.getOverview(false, next || undefined);
+    if (overview) {
+      this.overview = overview;
+    }
+  }
+
   private async refreshCurrent(force = true) {
     this.loading = true;
     try {
       this.mode = await this.client.detectMode();
       const [overview, sessionData] = await Promise.all([
-        this.client.getOverview(force),
+        this.client.getOverview(force, this.overviewSource || undefined),
         this.client.getSessionDetails(undefined, force),
         this.client.getPricing(force)
       ]);
@@ -1056,7 +1076,10 @@ export class AuraWebAppElement extends LitElement {
                         .client=${this.client}
                         .overview=${this.overview}
                         .sessionData=${this.sessionData}
+                        .sourceFilter=${this.overviewSource}
                         .loading=${this.loading}
+                        @source-change=${(e: CustomEvent<HarnessId>) =>
+                          void this.handleOverviewSourceChange(e.detail)}
                         @switch-tab=${(e: CustomEvent<WebTab>) => this.switchTab(e.detail)}
                       ></aura-overview-view>
                     </div>

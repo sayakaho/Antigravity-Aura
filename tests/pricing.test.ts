@@ -40,6 +40,19 @@ describe('ModelPricingRegistry & Dynamic Online Rates', () => {
     const gptOss = getModelPricingRates('gpt-oss-120b-medium');
     expect(gptOss.inputRate).toBeGreaterThan(0);
 
+    const deepseekFlash = getModelPricingRates('deepseek-v4.1-flash');
+    expect(deepseekFlash.inputRate).toBeGreaterThan(0);
+    expect(deepseekFlash.outputRate).toBeGreaterThan(0);
+
+    const kimi = getModelPricingRates('kimi-k3.1-pro');
+    expect(kimi.inputRate).toBeGreaterThan(0);
+
+    const qwen = getModelPricingRates('qwen3.8-max');
+    expect(qwen.inputRate).toBeGreaterThan(0);
+
+    const opus55 = getModelPricingRates('claude-opus-5-5-high');
+    expect(opus55.inputRate).toBeGreaterThan(0);
+
     const unknown = getModelPricingRates('unknown-model-xyz');
     expect(unknown.inputRate).toBe(0);
     expect(unknown.outputRate).toBe(0);

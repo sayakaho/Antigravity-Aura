@@ -2,6 +2,7 @@ import { buildSessionOverviewSeries } from '../cache-health';
 import {
   canonicalizeTool,
   canonicalModelName,
+  computeStepCostUsd,
   getAccountColor,
   getModelColor,
   getModelPricingRates
@@ -159,10 +160,11 @@ function estimateModelCost(
   modelName: string,
   inTok: number,
   outTok: number,
-  cacheRead: number
+  cacheRead: number,
+  cacheWrite = 0
 ): number {
   const rates = getModelPricingRates(modelId, modelName);
-  return (inTok * rates.inputRate + outTok * rates.outputRate + cacheRead * rates.cacheRate) / 1_000_000;
+  return computeStepCostUsd(rates, inTok, outTok, cacheRead, cacheWrite);
 }
 
 function accumulateModelSlots(
@@ -182,6 +184,7 @@ function accumulateModelSlots(
       inTok: number;
       outTok: number;
       cacheRead: number;
+      cacheWrite: number;
       thinkTok: number;
       requests: number;
       effOutTok: number;
@@ -201,6 +204,7 @@ function accumulateModelSlots(
         inTok: 0,
         outTok: 0,
         cacheRead: 0,
+        cacheWrite: 0,
         thinkTok: 0,
         requests: 0,
         effOutTok: 0,
@@ -210,6 +214,7 @@ function accumulateModelSlots(
       cur.inTok += st.inTok;
       cur.outTok += st.outTok;
       cur.cacheRead += st.cacheRead;
+      cur.cacheWrite += st.cacheWrite || 0;
       cur.thinkTok += st.thinkTok;
       cur.requests += st.requests;
       cur.effOutTok += st.effOutTok || 0;
@@ -237,7 +242,7 @@ function accumulateModelSlots(
       requests: m.requests,
       avgTps: computeWeightedTps(m.effOutTok, m.effSec),
       avgTtft: m.requests > 0 ? Math.round((m.ttftSec / m.requests) * 100) / 100 : 0,
-      cost: estimateModelCost(m.modelId, m.modelName, m.inTok, m.outTok, m.cacheRead)
+      cost: estimateModelCost(m.modelId, m.modelName, m.inTok, m.outTok, m.cacheRead, m.cacheWrite)
     }))
     .sort((a, b) => b.totalTokens - a.totalTokens);
 
@@ -336,7 +341,14 @@ function summarizeDailyDates(
     const dayModels = overview.dailyModelStats?.[dk];
     if (dayModels) {
       for (const [mId, st] of Object.entries(dayModels)) {
-        totalCost += estimateModelCost(mId, st.modelName || mId, st.inTok, st.outTok, st.cacheRead);
+        totalCost += estimateModelCost(
+          mId,
+          st.modelName || mId,
+          st.inTok,
+          st.outTok,
+          st.cacheRead,
+          st.cacheWrite || 0
+        );
       }
     }
   }
@@ -360,7 +372,14 @@ function summarizeDailyDates(
       for (const [hk, hourModels] of Object.entries(overview.hourlyModelStats)) {
         if (!hk.startsWith(targetDate)) continue;
         for (const [mId, st] of Object.entries(hourModels)) {
-          totalCost += estimateModelCost(mId, st.modelName || mId, st.inTok, st.outTok, st.cacheRead);
+          totalCost += estimateModelCost(
+            mId,
+            st.modelName || mId,
+            st.inTok,
+            st.outTok,
+            st.cacheRead,
+            st.cacheWrite || 0
+          );
         }
       }
     }

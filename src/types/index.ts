@@ -143,6 +143,7 @@ export interface SubagentDailyStat {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   requests: number;
   conversationIds: string[];
@@ -273,6 +274,7 @@ export interface AccountDailyStat {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   requests: number;
   conversationIds: string[];
@@ -284,6 +286,7 @@ export interface AccountHourlyStat {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   requests: number;
 }
@@ -397,6 +400,7 @@ export interface ModelDailyStat {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   streamSec: number;
   ttftSec: number;
@@ -476,6 +480,13 @@ export interface GlobalAnalyticsOverview {
   accountDistribution?: AccountTokenStat[];
   dailyAccountStats?: Record<string, Record<string, AccountDailyStat>>;
   hourlyAccountStats?: Record<string, Record<string, AccountHourlyStat>>;
+  sources?: Array<{
+    source: HarnessId;
+    label: string;
+    requests: number;
+    conversations: number;
+    totalTokens: number;
+  }>;
 }
 
 export interface ContextBreakdownSubItem {
@@ -640,6 +651,7 @@ export interface RequestRecordItem {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   respTok: number;
   ctx: number;
@@ -796,6 +808,7 @@ export interface SessionListItem {
   inTok: number;
   outTok: number;
   cacheRead: number;
+  cacheWrite?: number;
   thinkTok: number;
   totalTokens: number;
   costUsd: number;

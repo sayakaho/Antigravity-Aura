@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   canonicalizeTool,
+  computeStepCostUsd,
   getModelPricingRates,
   resolveCanonicalModelId
 } from '../../shared/catalog';
@@ -43,7 +44,7 @@ import {
 } from '../sqlite-proto';
 
 const INDEX_DB_FILENAME = 'aura_requests_index.db';
-const INDEX_SCHEMA_VERSION = '1';
+const INDEX_SCHEMA_VERSION = '3';
 
 const SORT_COLUMN_MAP: Record<RequestSortBy, string> = {
   ts: 'ts',
@@ -134,6 +135,7 @@ function mapRowToRequestItem(row: Record<string, any>): RequestRecordItem {
     inTok: Number(row.in_tok || 0),
     outTok: Number(row.out_tok || 0),
     cacheRead: Number(row.cache_read || 0),
+    ...(Number(row.cache_write || 0) > 0 ? { cacheWrite: Number(row.cache_write) } : {}),
     thinkTok: Number(row.think_tok || 0),
     respTok: Number(row.resp_tok || 0),
     ctx: Number(row.ctx || 0),
@@ -259,6 +261,71 @@ export class RequestIndexStore {
     const db = openWritableDb(this.dbPath);
     if (!db) return null;
 
+    const createTablesSql = `
+      CREATE TABLE IF NOT EXISTS schema_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS session_sync_state (
+        conversation_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        sig TEXT NOT NULL,
+        last_synced_ts INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS requests (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        conversation_title TEXT NOT NULL,
+        parent_conversation_id TEXT NOT NULL,
+        is_subagent INTEGER NOT NULL,
+        agent_name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        project_key TEXT NOT NULL,
+        project_name TEXT NOT NULL,
+        step_idx INTEGER NOT NULL,
+        gen_seq INTEGER NOT NULL,
+        user_turn_idx INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        date_key TEXT NOT NULL,
+        hour_key TEXT NOT NULL,
+        account TEXT NOT NULL,
+        model_id TEXT NOT NULL,
+        model_name TEXT NOT NULL,
+        in_tok INTEGER NOT NULL,
+        out_tok INTEGER NOT NULL,
+        cache_read INTEGER NOT NULL,
+        cache_write INTEGER NOT NULL DEFAULT 0,
+        think_tok INTEGER NOT NULL,
+        resp_tok INTEGER NOT NULL,
+        ctx INTEGER NOT NULL,
+        ctx_limit INTEGER NOT NULL,
+        ctx_pct REAL NOT NULL,
+        ttft_sec REAL NOT NULL,
+        stream_sec REAL NOT NULL,
+        tot_dur REAL NOT NULL,
+        tps INTEGER NOT NULL,
+        eff_out_tok INTEGER NOT NULL,
+        eff_sec REAL NOT NULL,
+        cost_usd REAL NOT NULL,
+        cache_hit_pct REAL,
+        cache_tier TEXT NOT NULL,
+        is_cache_break INTEGER NOT NULL,
+        tool_count INTEGER NOT NULL,
+        tools_json TEXT NOT NULL
+      );
+
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_req_unique ON requests(conversation_id, gen_seq);
+      CREATE INDEX IF NOT EXISTS idx_req_ts ON requests(ts DESC, id DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_model_ts ON requests(model_id, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_account_ts ON requests(account, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_project_ts ON requests(project_key, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_cache_ts ON requests(cache_tier, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_source_ts ON requests(source, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_subagent_conv ON requests(is_subagent, conversation_id, ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_req_conv ON requests(conversation_id, step_idx, gen_seq);
+    `;
+
     try {
       db.exec(`
         PRAGMA journal_mode = WAL;
@@ -270,71 +337,24 @@ export class RequestIndexStore {
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS session_sync_state (
-          conversation_id TEXT PRIMARY KEY,
-          source TEXT NOT NULL,
-          sig TEXT NOT NULL,
-          last_synced_ts INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS requests (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          request_id TEXT NOT NULL,
-          conversation_id TEXT NOT NULL,
-          conversation_title TEXT NOT NULL,
-          parent_conversation_id TEXT NOT NULL,
-          is_subagent INTEGER NOT NULL,
-          agent_name TEXT NOT NULL,
-          source TEXT NOT NULL,
-          project_key TEXT NOT NULL,
-          project_name TEXT NOT NULL,
-          step_idx INTEGER NOT NULL,
-          gen_seq INTEGER NOT NULL,
-          user_turn_idx INTEGER NOT NULL,
-          ts INTEGER NOT NULL,
-          date_key TEXT NOT NULL,
-          hour_key TEXT NOT NULL,
-          account TEXT NOT NULL,
-          model_id TEXT NOT NULL,
-          model_name TEXT NOT NULL,
-          in_tok INTEGER NOT NULL,
-          out_tok INTEGER NOT NULL,
-          cache_read INTEGER NOT NULL,
-          think_tok INTEGER NOT NULL,
-          resp_tok INTEGER NOT NULL,
-          ctx INTEGER NOT NULL,
-          ctx_limit INTEGER NOT NULL,
-          ctx_pct REAL NOT NULL,
-          ttft_sec REAL NOT NULL,
-          stream_sec REAL NOT NULL,
-          tot_dur REAL NOT NULL,
-          tps INTEGER NOT NULL,
-          eff_out_tok INTEGER NOT NULL,
-          eff_sec REAL NOT NULL,
-          cost_usd REAL NOT NULL,
-          cache_hit_pct REAL,
-          cache_tier TEXT NOT NULL,
-          is_cache_break INTEGER NOT NULL,
-          tool_count INTEGER NOT NULL,
-          tools_json TEXT NOT NULL
-        );
-
-        CREATE UNIQUE INDEX IF NOT EXISTS idx_req_unique ON requests(conversation_id, gen_seq);
-        CREATE INDEX IF NOT EXISTS idx_req_ts ON requests(ts DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_req_model_ts ON requests(model_id, ts DESC);
-        CREATE INDEX IF NOT EXISTS idx_req_account_ts ON requests(account, ts DESC);
-        CREATE INDEX IF NOT EXISTS idx_req_project_ts ON requests(project_key, ts DESC);
-        CREATE INDEX IF NOT EXISTS idx_req_cache_ts ON requests(cache_tier, ts DESC);
-        CREATE INDEX IF NOT EXISTS idx_req_conv ON requests(conversation_id, step_idx, gen_seq);
       `);
 
       const verRow = db
         .prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'")
         .get() as { value?: string } | undefined;
-      if (!verRow || verRow.value !== INDEX_SCHEMA_VERSION) {
+      const colRows = db.prepare('PRAGMA table_info(requests)').all() as Array<{ name?: string }>;
+      const hasRequestsTable = (colRows || []).length > 0;
+      const hasCacheWrite = (colRows || []).some((c) => c.name === 'cache_write');
+
+      if (!verRow || verRow.value !== INDEX_SCHEMA_VERSION || (hasRequestsTable && !hasCacheWrite)) {
         db.exec(`
-          DELETE FROM requests;
-          DELETE FROM session_sync_state;
+          DROP TABLE IF EXISTS requests;
+          DROP TABLE IF EXISTS session_sync_state;
         `);
+      }
+
+      db.exec(createTablesSql);
+      if (!verRow || verRow.value !== INDEX_SCHEMA_VERSION || (hasRequestsTable && !hasCacheWrite)) {
         runStmt(
           db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)"),
           INDEX_SCHEMA_VERSION
@@ -398,10 +418,10 @@ export class RequestIndexStore {
         request_id, conversation_id, conversation_title, parent_conversation_id, is_subagent,
         agent_name, source, project_key, project_name, step_idx, gen_seq, user_turn_idx,
         ts, date_key, hour_key, account, model_id, model_name,
-        in_tok, out_tok, cache_read, think_tok, resp_tok, ctx, ctx_limit, ctx_pct,
+        in_tok, out_tok, cache_read, cache_write, think_tok, resp_tok, ctx, ctx_limit, ctx_pct,
         ttft_sec, stream_sec, tot_dur, tps, eff_out_tok, eff_sec, cost_usd,
         cache_hit_pct, cache_tier, is_cache_break, tool_count, tools_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     let anyMutated = false;
@@ -415,6 +435,7 @@ export class RequestIndexStore {
       const adapter = input.resolveAdapter(convId, entry.source);
       if (!adapter) continue;
       const source = entry.source;
+      if (entry.signature === null) continue;
       const sig = entry.signature ?? adapter.getSessionSignature(convId);
       if (!sig) continue;
 
@@ -507,11 +528,14 @@ export class RequestIndexStore {
                 ? input.accountTracker.matchAccountForTimestamp(st.resolvedTs, source)
                 : 'untracked');
             const rates = getModelPricingRates(st.modelId, st.modelName);
-            const costUsd =
-              (st.step.inTok * rates.inputRate +
-                st.step.outTok * rates.outputRate +
-                st.step.cacheRead * rates.cacheRate) /
-              1_000_000;
+            const cacheWrite = st.step.cacheWrite || 0;
+            const costUsd = computeStepCostUsd(
+              rates,
+              st.step.inTok,
+              st.step.outTok,
+              st.step.cacheRead,
+              cacheWrite
+            );
 
             const ctxLimit = st.step.ctxLimit > 0 ? st.step.ctxLimit : 0;
             const ctxPct =
@@ -550,6 +574,7 @@ export class RequestIndexStore {
               st.step.inTok,
               st.step.outTok,
               st.step.cacheRead,
+              cacheWrite,
               st.step.thinkTok,
               st.step.respTok,
               st.step.ctx,

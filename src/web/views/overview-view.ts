@@ -15,7 +15,8 @@ import {
 } from '../../shared/analytics';
 import { ACCOUNT_PALETTE, getModelColor } from '../../shared/catalog';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
-import type { GlobalAnalyticsOverview, SessionAnalyticsData } from '../../types';
+import { formatHarnessLabel } from '../../shared/harness';
+import type { GlobalAnalyticsOverview, HarnessId, SessionAnalyticsData } from '../../types';
 import type { DonutSliceItem, TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
@@ -43,6 +44,7 @@ export class AuraOverviewViewElement extends LitElement {
     customEnd: { type: String },
     projectScope: { type: String },
     accountScope: { type: String },
+    sourceFilter: { type: String },
     hoverModelKey: { type: String, state: true },
     hoverToolKey: { type: String, state: true },
     hoverAccountKey: { type: String, state: true },
@@ -520,6 +522,7 @@ export class AuraOverviewViewElement extends LitElement {
   declare customEnd: string;
   declare projectScope: OverviewScopeMode;
   declare accountScope: OverviewScopeMode;
+  declare sourceFilter: HarnessId;
   declare hoverModelKey: string;
   declare hoverToolKey: string;
   declare hoverAccountKey: string;
@@ -541,6 +544,7 @@ export class AuraOverviewViewElement extends LitElement {
     this.customEnd = '';
     this.projectScope = 'follow';
     this.accountScope = 'follow';
+    this.sourceFilter = '';
     this.hoverModelKey = '';
     this.hoverToolKey = '';
     this.hoverAccountKey = '';
@@ -640,10 +644,22 @@ export class AuraOverviewViewElement extends LitElement {
     }
   }
 
+  private onSourceSelect(next: HarnessId) {
+    this.dispatchEvent(
+      new CustomEvent('source-change', {
+        detail: next,
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
   private filterRequests(detail: Record<string, string>) {
+    const merged =
+      this.sourceFilter && !detail.source ? { ...detail, source: this.sourceFilter } : detail;
     this.dispatchEvent(
       new CustomEvent('filter-requests', {
-        detail,
+        detail: merged,
         bubbles: true,
         composed: true
       })
@@ -742,6 +758,32 @@ export class AuraOverviewViewElement extends LitElement {
               )}
             </m3e-segmented-button>
           </div>
+
+          ${(() => {
+            const sources = this.overview?.sources || [];
+            if (sources.length <= 1 && !this.sourceFilter) return null;
+            return html`
+              <m3e-filter-chip-set aria-label="Filter overview by source">
+                <m3e-filter-chip
+                  ?selected=${!this.sourceFilter}
+                  @click=${() => this.onSourceSelect('')}
+                >
+                  All Sources
+                </m3e-filter-chip>
+                ${sources.map(
+                  (s) => html`
+                    <m3e-filter-chip
+                      ?selected=${this.sourceFilter === s.source}
+                      @click=${() =>
+                        this.onSourceSelect(this.sourceFilter === s.source ? '' : s.source)}
+                    >
+                      ${formatHarnessLabel(s.source, true)} (${formatCompactNumber(s.requests, 1)})
+                    </m3e-filter-chip>
+                  `
+                )}
+              </m3e-filter-chip-set>
+            `;
+          })()}
 
           ${this.range === 'custom'
             ? html`
