@@ -39,7 +39,7 @@ import type {
   HarnessId,
   SessionAnalyticsData
 } from '../../types';
-import type { DonutSliceItem, TimelineMetricMode, TimelineStackMode } from '../ui/charts';
+import type { TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
 
@@ -92,9 +92,6 @@ export class AuraOverviewViewElement extends LitElement {
     projectScope: { type: String },
     accountScope: { type: String },
     sourceFilter: { type: String },
-    hoverModelKey: { type: String, state: true },
-    hoverToolKey: { type: String, state: true },
-    hoverTokenMixKey: { type: String, state: true },
     timelineMetric: { type: String, state: true },
     timelineStack: { type: String, state: true },
     accountViewMode: { type: String, state: true },
@@ -389,25 +386,6 @@ export class AuraOverviewViewElement extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       margin-top: 0.125rem;
     }
-    .donut-split {
-      display: flex;
-      align-items: safe center;
-      gap: 1.5rem;
-      flex-wrap: wrap;
-    }
-    @container overview (inline-size < 30rem) {
-      .donut-split {
-        justify-content: safe center;
-      }
-    }
-    .donut-legend-list {
-      flex: 1 1 16rem;
-      min-width: 0;
-      width: 100%;
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-    }
     .legend-row {
       display: flex;
       justify-content: space-between;
@@ -578,10 +556,6 @@ export class AuraOverviewViewElement extends LitElement {
       font-size: 0.875rem;
       color: var(--md-sys-color-on-surface-variant);
     }
-    .section-divider {
-      padding-top: 1rem;
-      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
-    }
     .kpi-head-row {
       display: flex;
       align-items: center;
@@ -705,53 +679,6 @@ export class AuraOverviewViewElement extends LitElement {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
-    }
-    .tool-row-card {
-      display: flex;
-      flex-direction: column;
-      gap: 0.3125rem;
-      padding: 0.4375rem 0.6875rem;
-      border-radius: 14px;
-      background: var(--md-sys-color-surface-container);
-      transition: background 140ms ease;
-    }
-    .tool-row-card.active,
-    .tool-row-card:hover {
-      background: var(--md-sys-color-surface-container-high);
-    }
-    .tool-row-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.625rem;
-    }
-    .tool-title-line {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.375rem;
-      min-width: 0;
-    }
-    .tool-cat-badge {
-      font-size: 0.625rem;
-      font-weight: 700;
-      padding: 0.0625rem 0.4375rem;
-      border-radius: 9999px;
-      border: 1px solid transparent;
-      flex-shrink: 0;
-      text-transform: uppercase;
-      letter-spacing: 0.03em;
-    }
-    .tool-track {
-      width: 100%;
-      height: 3px;
-      border-radius: 9999px;
-      background: var(--md-sys-color-surface-container-highest);
-      overflow: hidden;
-    }
-    .tool-fill {
-      height: 100%;
-      border-radius: 9999px;
     }
     .show-more-row {
       display: flex;
@@ -948,9 +875,6 @@ export class AuraOverviewViewElement extends LitElement {
   declare projectScope: OverviewScopeMode;
   declare accountScope: OverviewScopeMode;
   declare sourceFilter: HarnessId;
-  declare hoverModelKey: string;
-  declare hoverToolKey: string;
-  declare hoverTokenMixKey: string;
   declare timelineMetric: TimelineMetricMode;
   declare timelineStack: TimelineStackMode;
   declare accountViewMode: 'bar' | 'heatmap';
@@ -978,9 +902,6 @@ export class AuraOverviewViewElement extends LitElement {
     this.projectScope = 'follow';
     this.accountScope = 'follow';
     this.sourceFilter = '';
-    this.hoverModelKey = '';
-    this.hoverToolKey = '';
-    this.hoverTokenMixKey = '';
     this.timelineMetric = 'tokens';
     this.timelineStack = 'mix';
     this.accountViewMode = 'bar';
@@ -1230,14 +1151,6 @@ export class AuraOverviewViewElement extends LitElement {
 
   private cachedSlicesVmRef: OverviewViewModel | null = null;
   private cachedSlicesMemo: {
-    visibleModels: OverviewViewModel['models'];
-    modelColors: string[];
-    totalModelTok: number;
-    modelSlices: DonutSliceItem[];
-    totalToolCalls: number;
-    toolSlices: DonutSliceItem[];
-    tokenMixSlices: DonutSliceItem[];
-    totalMixTok: number;
     totalAccTok: number;
     totalAccCost: number;
     hasAccCost: boolean;
@@ -1249,43 +1162,6 @@ export class AuraOverviewViewElement extends LitElement {
     if (this.cachedSlicesVmRef === vm && this.cachedSlicesMemo) {
       return this.cachedSlicesMemo;
     }
-    const visibleModels = vm.models.filter((m) => m.totalTokens > 0);
-    const usedModelColors = new Set<string>();
-    const modelColors = visibleModels.map((m, idx) => getModelColor(m.modelId, idx, usedModelColors));
-    const totalModelTok = Math.max(1, visibleModels.reduce((s, m) => s + m.totalTokens, 0));
-    const modelSlices: DonutSliceItem[] = visibleModels.map((m, idx) => ({
-      key: m.modelId,
-      label: m.modelName,
-      value: m.totalTokens,
-      color: modelColors[idx]
-    }));
-
-    const totalToolCalls = Math.max(1, vm.tools.reduce((s, t) => s + t.count, 0));
-    const topTools = vm.tools.slice(0, 8);
-    const otherToolCalls = vm.tools.slice(8).reduce((s, t) => s + t.count, 0);
-    const toolSlices: DonutSliceItem[] = topTools.map((t) => ({
-      key: t.rawName,
-      label: t.name || t.rawName,
-      value: t.count,
-      color: t.color
-    }));
-    if (otherToolCalls > 0) {
-      toolSlices.push({
-        key: '__other__',
-        label: `Other (${vm.tools.length - 8})`,
-        value: otherToolCalls,
-        color: '#94A3B8'
-      });
-    }
-
-    const tokenMixSlices: DonutSliceItem[] = [
-      { key: 'cache', label: 'Cache Read', value: vm.tokens.cacheRead, color: 'var(--aura-tok-cache)' },
-      { key: 'input', label: 'Uncached Input', value: vm.tokens.input, color: 'var(--aura-tok-in)' },
-      { key: 'output', label: 'Output', value: vm.tokens.output, color: 'var(--aura-tok-out)' },
-      { key: 'think', label: 'Thinking', value: vm.tokens.thinking, color: 'var(--aura-tok-think)' }
-    ].filter((s) => s.value > 0);
-    const totalMixTok = Math.max(1, tokenMixSlices.reduce((a, b) => a + b.value, 0));
-
     const totalAccTok = Math.max(1, vm.accounts.reduce((s, a) => s + a.totalTokens, 0));
     const totalAccCost = vm.accounts.reduce((s, a) => s + (a.cost || 0), 0);
     const hasAccCost = totalAccCost > 0 || vm.accounts.some((a) => (a.cost || 0) > 0);
@@ -1297,14 +1173,6 @@ export class AuraOverviewViewElement extends LitElement {
     const maxProjTok = Math.max(1, ...vm.projects.map((p) => p.totalTokens));
     this.cachedSlicesVmRef = vm;
     this.cachedSlicesMemo = {
-      visibleModels,
-      modelColors,
-      totalModelTok,
-      modelSlices,
-      totalToolCalls,
-      toolSlices,
-      tokenMixSlices,
-      totalMixTok,
       totalAccTok,
       totalAccCost,
       hasAccCost,
@@ -1583,14 +1451,6 @@ export class AuraOverviewViewElement extends LitElement {
     }
 
     const {
-      visibleModels,
-      modelColors,
-      totalModelTok,
-      modelSlices,
-      totalToolCalls,
-      toolSlices,
-      tokenMixSlices,
-      totalMixTok,
       totalAccTok,
       totalAccCost,
       hasAccCost,
@@ -1862,198 +1722,23 @@ export class AuraOverviewViewElement extends LitElement {
             .samples=${vm.scatterSamples}
           ></aura-latency-scatter-chart>
 
-          <!-- Model Token Consumption & Token Composition Rings -->
+          <!-- Model Consumption & Token Mix / Tool Ecosystem Rings -->
           <div class="two-col">
-            <section class="card-panel tabular-nums" aria-labelledby="ov-models-heading">
-              <div class="card-head">
-                <div>
-                  <h2 id="ov-models-heading" class="card-title">Model Token Consumption</h2>
-                  <div class="card-desc">Select a slice or model row to filter Request Stream</div>
-                </div>
-              </div>
-              <div class="donut-split">
-                <aura-donut-chart
-                  .slices=${modelSlices}
-                  .size=${192}
-                  .thickness=${26}
-                  centerValue="${formatCompactNumber(totalModelTok)}"
-                  centerLabel="Model Tokens"
-                  .activeKey=${this.hoverModelKey}
-                  @slice-hover=${(e: CustomEvent<{ key: string }>) =>
-                    (this.hoverModelKey = e.detail.key)}
-                  @slice-select=${(e: CustomEvent<DonutSliceItem>) =>
-                    this.filterRequests({ modelId: e.detail.key })}
-                ></aura-donut-chart>
+            <aura-model-donut-card
+              .models=${vm.models}
+              heading="Model Consumption"
+              @model-select=${(e: CustomEvent<{ modelId: string }>) =>
+                this.filterRequests({ modelId: e.detail.modelId })}
+            ></aura-model-donut-card>
 
-                <div class="donut-legend-list">
-                  ${visibleModels.map((m, idx) => {
-                    const pct = ((m.totalTokens / totalModelTok) * 100).toFixed(1);
-                    const active = this.hoverModelKey === m.modelId;
-                    const rawPrompt = m.inputTok + m.cacheRead;
-                    const cacheRate = rawPrompt > 0 ? Math.round((m.cacheRead / rawPrompt) * 100) : 0;
-                    return html`
-                      <button
-                        type="button"
-                        class="legend-row clickable ${active ? 'active' : ''}"
-                        @mouseenter=${() => (this.hoverModelKey = m.modelId)}
-                        @mouseleave=${() => (this.hoverModelKey = '')}
-                        @focus=${() => (this.hoverModelKey = m.modelId)}
-                        @blur=${() => (this.hoverModelKey = '')}
-                        @click=${() => this.filterRequests({ modelId: m.modelId })}
-                      >
-                        <div class="legend-left">
-                          <i class="swatch-dot" aria-hidden="true" style="background:${modelColors[idx]}"></i>
-                          <div class="legend-main">
-                            <div class="legend-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:0.375rem;">
-                              <span>${m.modelName}</span>
-                              ${m.modelId && m.modelId !== m.modelName
-                                ? html`<span class="mono-badge">${m.modelId}</span>`
-                                : null}
-                            </div>
-                            <div class="legend-sub">
-                              <span>${m.requests} reqs</span>
-                              <span>TPS ${m.avgTps}</span>
-                              <span>TTFT ${m.avgTtft}s</span>
-                            </div>
-                            <div class="legend-sub">
-                              <span>Cache ${cacheRate}% (${formatCompactNumber(m.cacheRead)})</span>
-                              <span>In ${formatCompactNumber(m.inputTok)}</span>
-                              <span>Out ${formatCompactNumber(m.outTok)}</span>
-                              ${m.thinkTok > 0 ? html`<span>Think ${formatCompactNumber(m.thinkTok)}</span>` : null}
-                            </div>
-                          </div>
-                        </div>
-                        <div class="legend-right">
-                          <div class="legend-val">${formatCompactNumber(m.totalTokens)}</div>
-                          <div class="legend-pct">${pct}% · $${m.cost.toFixed(2)}</div>
-                        </div>
-                      </button>
-                    `;
-                  })}
-                </div>
-              </div>
-            </section>
-
-            <!-- Token Composition & Tool Ecosystem Donut -->
-            <section class="card-panel tabular-nums" aria-labelledby="ov-mix-heading">
-              <div class="card-head">
-                <div>
-                  <h2 id="ov-mix-heading" class="card-title">Token Mix & Tool Ecosystem</h2>
-                  <div class="card-desc">
-                    Prompt cache ratio alongside ${vm.tools.length > 0
-                      ? `${formatFullNumber(totalToolCalls)} tool calls across ${vm.tools.length} tools`
-                      : 'autonomous tool shares'}
-                  </div>
-                </div>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:1.125rem;">
-                <div class="donut-split">
-                  <aura-donut-chart
-                    .slices=${tokenMixSlices}
-                    .size=${154}
-                    .thickness=${20}
-                    centerValue="${vm.cacheEff}%"
-                    centerLabel="Cache Hit"
-                    .activeKey=${this.hoverTokenMixKey}
-                    @slice-hover=${(e: CustomEvent<{ key: string }>) =>
-                      (this.hoverTokenMixKey = e.detail.key)}
-                  ></aura-donut-chart>
-                  <div class="donut-legend-list" style="flex:1 1 12.5rem;">
-                    ${tokenMixSlices.map((s) => {
-                      const pct = ((s.value / totalMixTok) * 100).toFixed(1);
-                      return html`
-                        <div
-                          class="legend-row compact ${this.hoverTokenMixKey === s.key ? 'active' : ''}"
-                          @mouseenter=${() => (this.hoverTokenMixKey = s.key)}
-                          @mouseleave=${() => (this.hoverTokenMixKey = '')}
-                        >
-                          <div class="legend-left">
-                            <i class="swatch-dot" aria-hidden="true" style="background:${s.color}"></i>
-                            <div class="legend-title">${s.label}</div>
-                          </div>
-                          <div class="legend-right">
-                            <span class="legend-val">${formatCompactNumber(s.value)}</span>
-                            <span class="legend-pct"> (${pct}%)</span>
-                          </div>
-                        </div>
-                      `;
-                    })}
-                  </div>
-                </div>
-
-                ${toolSlices.length > 0
-                  ? (() => {
-                      const displayedTools = this.showAllTools ? vm.tools : vm.tools.slice(0, 6);
-                      return html`
-                        <div class="section-divider donut-split" style="align-items:flex-start;">
-                          <aura-donut-chart
-                            .slices=${toolSlices}
-                            .size=${154}
-                            .thickness=${20}
-                            centerValue="${formatCompactNumber(totalToolCalls)}"
-                            centerLabel="Tool Calls"
-                            .activeKey=${this.hoverToolKey}
-                            @slice-hover=${(e: CustomEvent<{ key: string }>) =>
-                              (this.hoverToolKey = e.detail.key)}
-                          ></aura-donut-chart>
-                          <div style="flex:1 1 13.5rem;min-width:0;width:100%;">
-                            <div class="donut-legend-list">
-                              ${displayedTools.map((t) => {
-                                const barPct = Math.max(0.8, t.percentage);
-                                return html`
-                                  <div
-                                    class="tool-row-card ${this.hoverToolKey === t.rawName ? 'active' : ''}"
-                                    @mouseenter=${() => (this.hoverToolKey = t.rawName)}
-                                    @mouseleave=${() => (this.hoverToolKey = '')}
-                                  >
-                                    <div class="tool-row-top">
-                                      <div class="tool-title-line">
-                                        <span
-                                          class="tool-cat-badge"
-                                          style="background:${t.color}20;color:${t.color};border-color:${t.color}44"
-                                        >
-                                          ${t.category}
-                                        </span>
-                                        <span class="legend-title">${t.name}</span>
-                                        ${t.rawName !== t.name
-                                          ? html`<span class="mono-badge">${t.rawName}</span>`
-                                          : null}
-                                      </div>
-                                      <div class="legend-right">
-                                        <div class="legend-val">${formatFullNumber(t.count)}</div>
-                                        <div class="legend-pct">${t.percentage.toFixed(1)}%</div>
-                                      </div>
-                                    </div>
-                                    <div class="tool-track" aria-hidden="true">
-                                      <div class="tool-fill" style="width:${barPct.toFixed(1)}%;background:${t.color}"></div>
-                                    </div>
-                                  </div>
-                                `;
-                              })}
-                            </div>
-                            ${vm.tools.length > 6
-                              ? html`
-                                  <div class="show-more-row">
-                                    <m3e-button
-                                      variant="text"
-                                      size="small"
-                                      aria-expanded=${this.showAllTools ? 'true' : 'false'}
-                                      @click=${() => (this.showAllTools = !this.showAllTools)}
-                                    >
-                                      ${this.showAllTools
-                                        ? 'Show top 6'
-                                        : `Show all ${vm.tools.length} tools`}
-                                    </m3e-button>
-                                  </div>
-                                `
-                              : null}
-                          </div>
-                        </div>
-                      `;
-                    })()
-                  : html`<div style="font-size:0.8125rem;color:var(--md-sys-color-on-surface-variant);padding:0.75rem;">No tool calls recorded in range.</div>`}
-              </div>
-            </section>
+            <aura-mix-ecosystem-card
+              .tokens=${vm.tokens}
+              .cacheEff=${vm.cacheEff}
+              .tools=${vm.tools}
+              .showAllTools=${this.showAllTools}
+              heading="Token Mix & Tool Ecosystem"
+              @toggle-show-all=${() => (this.showAllTools = !this.showAllTools)}
+            ></aura-mix-ecosystem-card>
           </div>
 
           <div class="two-col deferred-section">

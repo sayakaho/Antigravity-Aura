@@ -1,4 +1,8 @@
-import { css, LitElement } from 'lit';
+import { css, html, LitElement } from 'lit';
+import { live } from 'lit/directives/live.js';
+import '@m3e/web/button';
+import type { M3eButtonElement } from '@m3e/web/button';
+import '@m3e/web/button-group';
 import type { AuraChartTooltipElement, ChartTooltipAnchorRect } from '../chart-tooltip';
 import '../chart-tooltip';
 
@@ -324,5 +328,221 @@ export const SHARED_CHART_TOOLBAR_STYLES = css`
     .overlay-chip {
       --m3e-chip-container-height: 2.5rem;
     }
+  }
+`;
+
+export interface ConnectedToggleOption<T extends string> {
+  value: T;
+  label: string;
+  disabled?: boolean;
+}
+
+/**
+ * Renders a single-select M3 Expressive connected button group while preventing
+ * clicking the already-selected toggle button from deselecting all options.
+ */
+export function renderConnectedToggleGroup<T extends string>(params: {
+  ariaLabel: string;
+  value: T;
+  options: ReadonlyArray<ConnectedToggleOption<T>>;
+  onChange: (next: T) => void;
+}) {
+  const { ariaLabel, value, options, onChange } = params;
+  return html`
+    <m3e-button-group class="metric-group" variant="connected" size="extra-small" aria-label=${ariaLabel}>
+      ${options.map(
+        (opt) => html`
+          <m3e-button
+            variant="tonal"
+            size="extra-small"
+            toggle
+            value=${opt.value}
+            ?disabled=${Boolean(opt.disabled)}
+            .selected=${live(value === opt.value)}
+            @beforeinput=${(e: Event) => {
+              if (value === opt.value) e.preventDefault();
+            }}
+            @change=${(e: Event) => {
+              if ((e.currentTarget as M3eButtonElement).selected) {
+                onChange(opt.value);
+              }
+            }}
+          >
+            ${opt.label}
+          </m3e-button>
+        `
+      )}
+    </m3e-button-group>
+  `;
+}
+
+/**
+ * Shared M3 Expressive donut split layout, segmented breakdown list, and
+ * linear-progress share bar styles used by overview donut chart cards.
+ */
+export const SHARED_DONUT_CARD_STYLES = css`
+  :host {
+    height: 100%;
+  }
+  .chart-shell {
+    min-height: 100%;
+  }
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+  .donut-split {
+    display: flex;
+    align-items: safe center;
+    gap: 1.375rem;
+    flex-wrap: wrap;
+    margin-top: 0.25rem;
+  }
+  @container chart-shell (inline-size < 30rem) {
+    .donut-split {
+      justify-content: safe center;
+    }
+  }
+  .donut-list {
+    flex: 1 1 14rem;
+    min-width: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .seg-item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    width: 100%;
+    border: none;
+    padding: 0.625rem 0.875rem;
+    border-radius: 8px;
+    background: var(--md-sys-color-surface-container);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    min-width: 0;
+  }
+  .seg-item:first-child {
+    border-start-start-radius: 16px;
+    border-start-end-radius: 16px;
+  }
+  .seg-item:last-child {
+    border-end-start-radius: 16px;
+    border-end-end-radius: 16px;
+  }
+  .seg-item:only-child {
+    border-radius: 16px;
+  }
+  .seg-item.clickable {
+    cursor: pointer;
+  }
+  .seg-item:hover,
+  .seg-item.active,
+  .seg-item:focus-visible {
+    background: var(--md-sys-color-surface-container-high);
+    border-radius: 16px;
+  }
+  .seg-item.muted {
+    opacity: 0.68;
+  }
+  .seg-item:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary, #9b4528);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .seg-item {
+      transition: background 140ms ease, border-radius 180ms var(--aura-spring, ease);
+    }
+    .seg-item.clickable {
+      transition: background 140ms ease, border-radius 180ms var(--aura-spring, ease), scale 120ms ease-out;
+    }
+    .seg-item.clickable:active {
+      scale: 0.99;
+    }
+  }
+  .seg-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.625rem;
+    min-width: 0;
+  }
+  .seg-left {
+    display: flex;
+    align-items: center;
+    gap: 0.5625rem;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .swatch-dot {
+    inline-size: 0.625rem;
+    block-size: 0.625rem;
+    border-radius: 9999px;
+    flex-shrink: 0;
+  }
+  .seg-title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--md-sys-color-on-surface);
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .seg-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.5625rem;
+    padding-inline-start: 1.1875rem;
+    font-size: 0.71875rem;
+    line-height: 1.35;
+    color: var(--md-sys-color-on-surface-variant);
+    overflow-wrap: anywhere;
+  }
+  .seg-right {
+    text-align: end;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .seg-val {
+    font-size: 0.8125rem;
+    font-weight: 700;
+    line-height: 1.3;
+    color: var(--md-sys-color-on-surface);
+  }
+  .seg-pct {
+    font-size: 0.6875rem;
+    line-height: 1.3;
+    color: var(--md-sys-color-on-surface-variant);
+  }
+  .mono-badge {
+    font-family: var(--aura-mono);
+    font-size: 0.65625rem;
+    font-weight: 600;
+    padding: 0.0625rem 0.4375rem;
+    border-radius: 9999px;
+    background: var(--md-sys-color-surface-container-highest);
+    color: var(--md-sys-color-on-surface-variant);
+    overflow-wrap: anywhere;
+  }
+  .cat-badge {
+    font-size: 0.625rem;
+    font-weight: 700;
+    padding: 0.0625rem 0.4375rem;
+    border-radius: 9999px;
+    border: 1px solid transparent;
+    flex-shrink: 0;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .show-more-row {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 0.375rem;
   }
 `;

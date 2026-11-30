@@ -468,6 +468,31 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     expect(scatterChart).toContain('m3e-button-group');
     expect(scatterChart).toContain('P95 Focus');
     expect(scatterChart).toContain('All Turns');
+
+    const modelDonutCard = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'model-donut-card.ts'),
+      'utf8'
+    );
+    const mixEcoCard = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'mix-ecosystem-card.ts'),
+      'utf8'
+    );
+    expect(overviewView).toContain('<aura-model-donut-card');
+    expect(overviewView).toContain('<aura-mix-ecosystem-card');
+    for (const src of [modelDonutCard, mixEcoCard]) {
+      expect(src).toContain('SHARED_CHART_TOOLBAR_STYLES');
+      expect(src).toContain('SHARED_DONUT_CARD_STYLES');
+      expect(src).toContain('renderConnectedToggleGroup');
+      expect(src).toContain('role="toolbar"');
+      expect(src).not.toContain('m3e-linear-progress-indicator');
+    }
+    expect(modelDonutCard).toContain('model-select');
+    expect(modelDonutCard).toContain("value: 'cost'");
+    expect(modelDonutCard).toContain("value: 'requests'");
+    expect(mixEcoCard).toContain('Exclude Cache');
+    expect(mixEcoCard).toContain('By Tool');
+    expect(mixEcoCard).toContain('By Category');
+    expect(mixEcoCard).toContain('m3e-filter-chip-set');
   });
 
   test('buildOverviewViewModel preserves quota/plan metadata and buildQuotaHeatmapData builds 364-day grid', () => {

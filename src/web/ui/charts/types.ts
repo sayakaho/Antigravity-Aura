@@ -33,4 +33,5 @@ export interface DonutSliceItem {
   value: number;
   color: string;
   subtext?: string;
+  formattedValue?: string;
 }

@@ -62,6 +62,8 @@ describe('Web Console Icon Tooltip Guidance & ARIA', () => {
     const timelineChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'timeline-chart.ts'), 'utf8');
     const speedChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'speed-trend-chart.ts'), 'utf8');
     const scatterChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'latency-scatter-chart.ts'), 'utf8');
+    const modelDonutCard = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'model-donut-card.ts'), 'utf8');
+    const mixEcoCard = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'mix-ecosystem-card.ts'), 'utf8');
     expect(overviewView).not.toMatch(/\btitle="/);
     expect(overviewView).not.toContain('m3e-tooltip');
     expect(overviewView).toContain('<aura-tooltip for=${openBtnId}');
@@ -69,6 +71,10 @@ describe('Web Console Icon Tooltip Guidance & ARIA', () => {
     expect(timelineChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
     expect(speedChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
     expect(scatterChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
+    expect(modelDonutCard).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
+    expect(mixEcoCard).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
+    expect(modelDonutCard).not.toMatch(/\btitle="/);
+    expect(mixEcoCard).not.toMatch(/\btitle="/);
   });
 
   test('computeChartTooltipAnchorPosition anchors beside data element and flips left when near right edge', () => {

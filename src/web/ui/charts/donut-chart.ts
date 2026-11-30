@@ -243,7 +243,7 @@ export class AuraDonutChartElement extends LitElement {
                   class="seg"
                   tabindex="0"
                   role="button"
-                  aria-label="${seg.label}: ${seg.pct.toFixed(1)}% (${formatFullNumber(seg.value)})"
+                  aria-label="${seg.label}: ${seg.pct.toFixed(1)}% (${seg.formattedValue ?? formatFullNumber(seg.value)})"
                   cx="${cx}"
                   cy="${cx}"
                   r="${r}"
@@ -289,7 +289,7 @@ export class AuraDonutChartElement extends LitElement {
                 </div>
                 <div class="tip-row">
                   <span class="tip-k">Value</span>
-                  <span class="tip-v">${formatFullNumber(hoveredSlice.value)}</span>
+                  <span class="tip-v">${hoveredSlice.formattedValue ?? formatFullNumber(hoveredSlice.value)}</span>
                 </div>
                 ${hoveredSlice.subtext
                   ? html`
