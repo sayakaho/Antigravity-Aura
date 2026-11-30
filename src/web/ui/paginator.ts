@@ -28,7 +28,7 @@ export class AuraPaginatorElement extends LitElement {
     select {
       background: var(--md-sys-color-surface-container-highest);
       color: var(--md-sys-color-on-surface);
-      border: none;
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
       border-radius: 9999px;
       padding: 5px 12px;
       font: inherit;
@@ -36,10 +36,53 @@ export class AuraPaginatorElement extends LitElement {
       font-weight: 600;
       cursor: pointer;
     }
+    @supports (appearance: base-select) {
+      select,
+      select::picker(select) {
+        appearance: base-select;
+      }
+      select {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      select::picker(select) {
+        background: var(--md-sys-color-surface-container-high);
+        color: var(--md-sys-color-on-surface);
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
+        border-radius: var(--aura-shape-md, 16px);
+        padding: 0.375rem;
+        margin-block-end: 0.25rem;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+      }
+      select option {
+        padding: 0.375rem 0.625rem;
+        border-radius: 10px;
+        font-size: 12.5px;
+        cursor: pointer;
+      }
+      select option:hover {
+        background: var(--md-sys-color-surface-container-highest);
+      }
+      select option:checked {
+        background: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font-weight: 600;
+      }
+    }
     .nav-wrap {
       display: inline-flex;
       align-items: center;
       gap: 2px;
+    }
+    .nav-wrap m3e-icon-button {
+      --md-sys-density-scale: -2;
+    }
+    .nav-wrap svg {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+      display: block;
     }
   `;
 
@@ -111,7 +154,9 @@ export class AuraPaginatorElement extends LitElement {
           ?disabled=${isFirst}
           @click=${() => this.emitPage(0, this.pageSize)}
         >
-          <span style="font-size:14px;font-weight:700;">|&lt;</span>
+          <svg viewBox="0 -960 960 960" aria-hidden="true">
+            <path d="M240-240v-480h80v480h-80Zm440 0L440-480l240-240 56 56-184 184 184 184-56 56Z" />
+          </svg>
         </m3e-icon-button>
         <aura-tooltip for="pag-first" position="above" ?disabled=${isFirst}>
           First page
@@ -123,7 +168,9 @@ export class AuraPaginatorElement extends LitElement {
           ?disabled=${isFirst}
           @click=${() => this.emitPage(Math.max(0, this.pageIndex - 1), this.pageSize)}
         >
-          <span style="font-size:14px;font-weight:700;">&lt;</span>
+          <svg viewBox="0 -960 960 960" aria-hidden="true">
+            <path d="M560-240 320-480l240-240 56 56-184 184 184 184-56 56Z" />
+          </svg>
         </m3e-icon-button>
         <aura-tooltip for="pag-prev" position="above" ?disabled=${isFirst}>
           Previous page
@@ -135,7 +182,9 @@ export class AuraPaginatorElement extends LitElement {
           ?disabled=${isLast}
           @click=${() => this.emitPage(Math.min(totalPages - 1, this.pageIndex + 1), this.pageSize)}
         >
-          <span style="font-size:14px;font-weight:700;">&gt;</span>
+          <svg viewBox="0 -960 960 960" aria-hidden="true">
+            <path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z" />
+          </svg>
         </m3e-icon-button>
         <aura-tooltip for="pag-next" position="above" ?disabled=${isLast}>
           Next page
@@ -147,7 +196,9 @@ export class AuraPaginatorElement extends LitElement {
           ?disabled=${isLast}
           @click=${() => this.emitPage(totalPages - 1, this.pageSize)}
         >
-          <span style="font-size:14px;font-weight:700;">&gt;|</span>
+          <svg viewBox="0 -960 960 960" aria-hidden="true">
+            <path d="m280-240-56-56 184-184-184-184 56-56 240 240-240 240Zm360 0v-480h80v480h-80Z" />
+          </svg>
         </m3e-icon-button>
         <aura-tooltip for="pag-last" position="above" ?disabled=${isLast}>
           Last page

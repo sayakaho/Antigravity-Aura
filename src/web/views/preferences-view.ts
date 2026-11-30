@@ -1,9 +1,13 @@
 import { css, html, LitElement } from 'lit';
+import { live } from 'lit/directives/live.js';
 import '@m3e/web/button';
+import '@m3e/web/callout';
 import '@m3e/web/icon-button';
 import '@m3e/web/segmented-button';
+import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
 import '@m3e/web/switch';
 import { M3eSnackbar } from '@m3e/web/snackbar';
+import type { M3eSwitchElement } from '@m3e/web/switch';
 import type { AuraConfig, DeepPartial, OfflineSnapshotManifest, PanelConfigDTO, SidecarStatusResponse } from '../../types';
 import type { AccountVaultSnapshot, AuraWebDataClient, RuntimeMode } from '../data-client';
 import '../ui/tooltip';
@@ -114,6 +118,42 @@ export class AuraPreferencesViewElement extends LitElement {
       cursor: pointer;
       width: 100%;
     }
+    @supports (appearance: base-select) {
+      .select-wrap select,
+      .select-wrap select::picker(select) {
+        appearance: base-select;
+      }
+      .select-wrap select {
+        display: inline-flex;
+        align-items: center;
+      }
+      .select-wrap select::picker-icon {
+        display: none;
+      }
+      .select-wrap select::picker(select) {
+        background: var(--md-sys-color-surface-container-high);
+        color: var(--md-sys-color-on-surface);
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
+        border-radius: var(--aura-shape-md, 16px);
+        padding: 0.375rem;
+        margin-block-start: 0.25rem;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+      }
+      .select-wrap select option {
+        padding: 0.4375rem 0.625rem;
+        border-radius: 10px;
+        font-size: 12.5px;
+        cursor: pointer;
+      }
+      .select-wrap select option:hover {
+        background: var(--md-sys-color-surface-container-highest);
+      }
+      .select-wrap select option:checked {
+        background: var(--md-sys-color-secondary-container);
+        color: var(--md-sys-color-on-secondary-container);
+        font-weight: 600;
+      }
+    }
     .select-wrap aura-icon {
       position: absolute;
       right: 10px;
@@ -141,13 +181,15 @@ export class AuraPreferencesViewElement extends LitElement {
       border-color: var(--md-sys-color-on-surface);
       box-shadow: 0 0 0 2px var(--md-sys-color-surface);
     }
-    .banner {
-      padding: 12px 16px;
-      border-radius: 18px;
-      background: var(--md-sys-color-secondary-container);
-      color: var(--md-sys-color-on-secondary-container);
-      font-size: 12.5px;
+    m3e-callout.mode-callout {
+      display: block;
       margin-bottom: 16px;
+      --m3e-callout-rounded-shape: 18px;
+      --m3e-callout-top-space: 12px;
+      --m3e-callout-bottom-space: 12px;
+      --m3e-callout-leading-space: 16px;
+      --m3e-callout-trailing-space: 16px;
+      --m3e-callout-content-font-size: 12.5px;
     }
     .mono {
       font-family: var(--aura-mono);
@@ -272,11 +314,17 @@ export class AuraPreferencesViewElement extends LitElement {
     return html`
       ${this.readOnly
         ? html`
-            <div class="banner">
+            <m3e-callout variant="secondary" class="mode-callout" role="status">
+              <aura-icon
+                slot="icon"
+                name="${this.mode === 'offline' ? 'cloud_off' : 'tune'}"
+                size="18"
+                aria-hidden="true"
+              ></aura-icon>
               ${this.mode === 'offline'
                 ? 'Offline Snapshot Mode: viewing exported static data. Run `bun run web` or start the Aura server to query live databases.'
                 : 'Standalone Web Console Mode: host-specific theme & account mutations are managed inside the Antigravity IDE side panel.'}
-            </div>
+            </m3e-callout>
           `
         : null}
 
@@ -295,15 +343,18 @@ export class AuraPreferencesViewElement extends LitElement {
               ${(['auto', 'light', 'dark'] as const).map(
                 (s) => html`
                   <m3e-button-segment
-                    ?checked=${this.scheme === s}
-                    @click=${() =>
+                    value=${s}
+                    .checked=${live(this.scheme === s)}
+                    @change=${(e: Event) => {
+                      if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
                       this.dispatchEvent(
                         new CustomEvent('theme-change', {
                           detail: { scheme: s },
                           bubbles: true,
                           composed: true
                         })
-                      )}
+                      );
+                    }}
                   >
                     ${s.toUpperCase()}
                   </m3e-button-segment>
@@ -412,9 +463,13 @@ export class AuraPreferencesViewElement extends LitElement {
                     ].map(
                       (p) => html`
                         <m3e-button-segment
-                          ?checked=${cfg.presets.light === p.val}
-                          @click=${() =>
-                            this.patchConfig({ presets: { ...cfg.presets, light: p.val } })}
+                          value=${p.val}
+                          .checked=${live(cfg.presets.light === p.val)}
+                          @change=${(e: Event) => {
+                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                              this.patchConfig({ presets: { ...cfg.presets, light: p.val } });
+                            }
+                          }}
                         >
                           ${p.label}
                         </m3e-button-segment>
@@ -435,9 +490,13 @@ export class AuraPreferencesViewElement extends LitElement {
                     ].map(
                       (p) => html`
                         <m3e-button-segment
-                          ?checked=${cfg.presets.dark === p.val}
-                          @click=${() =>
-                            this.patchConfig({ presets: { ...cfg.presets, dark: p.val } })}
+                          value=${p.val}
+                          .checked=${live(cfg.presets.dark === p.val)}
+                          @change=${(e: Event) => {
+                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                              this.patchConfig({ presets: { ...cfg.presets, dark: p.val } });
+                            }
+                          }}
                         >
                           ${p.label}
                         </m3e-button-segment>
@@ -476,13 +535,14 @@ export class AuraPreferencesViewElement extends LitElement {
                     <div class="row-label">Vintage Wax Seal Composer</div>
                   </div>
                   <m3e-switch
+                    icons="selected"
                     ?checked=${cfg.composer.waxSeal}
                     ?disabled=${this.readOnly}
                     @change=${(e: Event) =>
                       this.patchConfig({
                         composer: {
                           ...cfg.composer,
-                          waxSeal: Boolean((e.target as HTMLInputElement).checked)
+                          waxSeal: Boolean((e.target as M3eSwitchElement).checked)
                         }
                       })}
                   ></m3e-switch>
@@ -493,13 +553,14 @@ export class AuraPreferencesViewElement extends LitElement {
                     <div class="row-label">Collinear Bottom Toolbar</div>
                   </div>
                   <m3e-switch
+                    icons="selected"
                     ?checked=${cfg.composer.collinear}
                     ?disabled=${this.readOnly}
                     @change=${(e: Event) =>
                       this.patchConfig({
                         composer: {
                           ...cfg.composer,
-                          collinear: Boolean((e.target as HTMLInputElement).checked)
+                          collinear: Boolean((e.target as M3eSwitchElement).checked)
                         }
                       })}
                   ></m3e-switch>
@@ -547,11 +608,15 @@ export class AuraPreferencesViewElement extends LitElement {
                     ${[14, 15, 16, 17, 18].map(
                       (sz) => html`
                         <m3e-button-segment
-                          ?checked=${cfg.typography.fontSize === sz}
-                          @click=${() =>
-                            this.patchConfig({
-                              typography: { ...cfg.typography, fontSize: sz }
-                            })}
+                          value=${String(sz)}
+                          .checked=${live(cfg.typography.fontSize === sz)}
+                          @change=${(e: Event) => {
+                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                              this.patchConfig({
+                                typography: { ...cfg.typography, fontSize: sz }
+                              });
+                            }
+                          }}
                         >
                           ${sz}px
                         </m3e-button-segment>
@@ -565,13 +630,14 @@ export class AuraPreferencesViewElement extends LitElement {
                     <div class="row-label">Live Metrics Capsule</div>
                   </div>
                   <m3e-switch
+                    icons="selected"
                     ?checked=${cfg.telemetry.enabled}
                     ?disabled=${this.readOnly}
                     @change=${(e: Event) =>
                       this.patchConfig({
                         telemetry: {
                           ...cfg.telemetry,
-                          enabled: Boolean((e.target as HTMLInputElement).checked)
+                          enabled: Boolean((e.target as M3eSwitchElement).checked)
                         }
                       })}
                   ></m3e-switch>
@@ -582,13 +648,14 @@ export class AuraPreferencesViewElement extends LitElement {
                     <div class="row-label">Labs & Developer Mode</div>
                   </div>
                   <m3e-switch
+                    icons="selected"
                     ?checked=${cfg.advanced.labsDeveloperMode}
                     ?disabled=${this.readOnly}
                     @change=${(e: Event) =>
                       this.patchConfig({
                         advanced: {
                           ...cfg.advanced,
-                          labsDeveloperMode: Boolean((e.target as HTMLInputElement).checked)
+                          labsDeveloperMode: Boolean((e.target as M3eSwitchElement).checked)
                         }
                       })}
                   ></m3e-switch>

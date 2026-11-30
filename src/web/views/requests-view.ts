@@ -1,9 +1,19 @@
 import { css, html, LitElement, nothing } from 'lit';
+import { live } from 'lit/directives/live.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@m3e/web/button';
+import '@m3e/web/callout';
+import '@m3e/web/checkbox';
 import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
+import '@m3e/web/divider';
 import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
+import '@m3e/web/menu';
+import '@m3e/web/search';
 import '@m3e/web/segmented-button';
+import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
+import type { M3eCheckboxElement } from '@m3e/web/checkbox';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import { formatHarnessLabel } from '../../shared/harness';
 import type {
@@ -213,30 +223,23 @@ export class AuraRequestsViewElement extends LitElement {
       align-items: center;
       gap: 0.625rem;
     }
-    .search-box {
+    m3e-search-bar.req-search-bar {
       flex: 1 1 15rem;
       min-width: 0;
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      background: var(--md-sys-color-surface-container-highest);
       border-radius: 9999px;
-      padding: 0.5rem 0.875rem;
+      --m3e-search-bar-container-color: var(--md-sys-color-surface-container-highest);
+      --m3e-search-bar-container-height: 2.5rem;
+      --m3e-search-bar-icon-size: 1.125rem;
+      --m3e-search-bar-input-text-font-size: 0.8125rem;
+      --m3e-search-bar-supporting-text-font-size: 0.8125rem;
     }
-    .search-box:focus-within {
+    m3e-search-bar.req-search-bar:focus-within {
       outline: 2px solid var(--md-sys-color-primary, #9b4528);
       outline-offset: 2px;
     }
-    .search-box input {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      background: transparent;
-      color: var(--md-sys-color-on-surface);
+    m3e-search-bar.req-search-bar input {
       font: inherit;
       font-size: 0.8125rem;
-      line-height: 1.4;
-      outline: none;
     }
     .select-wrap {
       position: relative;
@@ -453,42 +456,38 @@ export class AuraRequestsViewElement extends LitElement {
     .popover-check-row {
       display: flex;
       align-items: center;
-      gap: 0.5rem;
-      padding: 0.375rem 0.5rem;
+      gap: 0.25rem;
+      padding: 0.125rem 0.5rem 0.125rem 0.125rem;
       border-radius: 10px;
       font-size: 0.78125rem;
       cursor: pointer;
+    }
+    .popover-check-row m3e-checkbox {
+      --md-sys-density-scale: -3;
     }
     .popover-check-row:hover {
       background: var(--md-sys-color-surface-container-highest);
     }
-    .popover-check-row input {
-      accent-color: var(--md-sys-color-primary);
-      cursor: pointer;
+    .compact-menu {
+      --md-sys-density-scale: -3;
+      --m3e-menu-item-label-text-font-size: 0.8125rem;
     }
-    .popover-action-btn {
-      width: 100%;
-      border: none;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      font-size: 0.78125rem;
-      font-weight: 500;
-      text-align: left;
-      padding: 0.4375rem 0.625rem;
-      border-radius: 10px;
-      cursor: pointer;
+    m3e-callout.error-callout {
+      display: block;
+      margin: 0.625rem 1.125rem;
+      --m3e-callout-top-space: 0.625rem;
+      --m3e-callout-bottom-space: 0.625rem;
+      --m3e-callout-leading-space: 0.875rem;
+      --m3e-callout-trailing-space: 0.875rem;
+    }
+    .error-banner-inner {
       display: flex;
-      justify-content: space-between;
       align-items: center;
-      gap: 0.5rem;
-    }
-    .popover-action-btn:hover {
-      background: var(--md-sys-color-surface-container-highest);
-    }
-    .popover-action-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
+      justify-content: space-between;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      font-size: 0.78125rem;
+      font-weight: 600;
     }
     .loading-pill {
       display: inline-flex;
@@ -500,19 +499,6 @@ export class AuraRequestsViewElement extends LitElement {
       font-weight: 600;
       background: var(--md-sys-color-secondary-container);
       color: var(--md-sys-color-on-secondary-container);
-    }
-    .error-banner {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.75rem;
-      flex-wrap: wrap;
-      padding: 0.625rem 1.125rem;
-      background: color-mix(in srgb, var(--aura-tier-break) 14%, transparent);
-      color: var(--aura-tier-break);
-      font-size: 0.78125rem;
-      font-weight: 600;
-      border-bottom: 1px solid color-mix(in srgb, var(--aura-tier-break) 24%, transparent);
     }
     .table-scroll {
       overflow-x: auto;
@@ -874,19 +860,6 @@ export class AuraRequestsViewElement extends LitElement {
     if (!open) panel.setAttribute('data-open', '');
   }
 
-  private hidePopoverById(id: string): void {
-    const panel = this.renderRoot.querySelector(`#${id}`) as (HTMLElement & {
-      hidePopover?: () => void;
-    }) | null;
-    if (!panel) return;
-    if (SUPPORTS_POPOVER && typeof panel.hidePopover === 'function') {
-      try {
-        panel.hidePopover();
-      } catch {}
-    }
-    panel.removeAttribute('data-open');
-  }
-
   connectedCallback(): void {
     super.connectedCallback();
     void this.fetchRequests();
@@ -1117,6 +1090,7 @@ export class AuraRequestsViewElement extends LitElement {
   }
 
   private onSearchInput(val: string) {
+    if (val === this.searchQuery) return;
     this.searchQuery = val;
     this.persistState();
     if (this.searchTimer) clearTimeout(this.searchTimer);
@@ -1167,6 +1141,20 @@ export class AuraRequestsViewElement extends LitElement {
     return count;
   }
 
+  private syncSearchClearable(): void {
+    void this.updateComplete.then(() => {
+      const inp = this.renderRoot.querySelector('#req-search-input') as HTMLInputElement | null;
+      inp?.dispatchEvent(new Event('input'));
+    });
+  }
+
+  private applyFilterChipChange(apply: (selected: boolean) => void, e: Event): void {
+    apply(Boolean((e.currentTarget as M3eFilterChipElement).selected));
+    this.page = 1;
+    this.persistState();
+    void this.fetchRequests();
+  }
+
   private resetFilters() {
     if (this.searchTimer) {
       clearTimeout(this.searchTimer);
@@ -1188,6 +1176,7 @@ export class AuraRequestsViewElement extends LitElement {
     this.bucketEndTs = 0;
     this.page = 1;
     this.persistState();
+    this.syncSearchClearable();
     void this.fetchRequests();
   }
 
@@ -1200,6 +1189,7 @@ export class AuraRequestsViewElement extends LitElement {
     this.searchQuery = toolName;
     this.page = 1;
     this.persistState();
+    this.syncSearchClearable();
     void this.fetchRequests();
   }
 
@@ -1308,7 +1298,6 @@ export class AuraRequestsViewElement extends LitElement {
 
   private async exportRequests(format: 'csv' | 'json', scope: 'page' | 'top200'): Promise<void> {
     if (!this.client || this.exporting) return;
-    this.hidePopoverById('req-export-panel');
     let rows = this.response?.items || [];
     if (scope === 'top200') {
       this.exporting = true;
@@ -1439,13 +1428,20 @@ export class AuraRequestsViewElement extends LitElement {
         <search aria-label="Filter requests">
           <div class="filter-card">
             <div class="filter-row">
-              <div class="search-box">
-                <aura-icon name="search" size="18" aria-hidden="true"></aura-icon>
+              <m3e-search-bar
+                clearable
+                class="req-search-bar"
+                @clear=${() => {
+                  this.searchQuery = '';
+                  this.flushSearchNow();
+                }}
+              >
+                <aura-icon slot="leading" name="search" size="18" aria-hidden="true"></aura-icon>
                 <input
+                  slot="input"
                   id="req-search-input"
                   name="search"
                   aria-label="Search requests"
-                  type="search"
                   autocorrect="off"
                   autocapitalize="none"
                   spellcheck="false"
@@ -1460,14 +1456,16 @@ export class AuraRequestsViewElement extends LitElement {
                     }
                   }}
                 />
-              </div>
+              </m3e-search-bar>
 
               <m3e-segmented-button hide-selection-indicator>
                 ${(['1h', '24h', '7d', '30d', 'all'] as TimeWindowPreset[]).map(
                   (p) => html`
                     <m3e-button-segment
-                      ?checked=${this.windowPreset === p}
-                      @click=${() => {
+                      value=${p}
+                      .checked=${live(this.windowPreset === p)}
+                      @change=${(e: Event) => {
+                        if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
                         this.windowPreset = p;
                         this.bucketStartTs = 0;
                         this.bucketEndTs = 0;
@@ -1590,46 +1588,42 @@ export class AuraRequestsViewElement extends LitElement {
 
               <m3e-filter-chip-set multi>
                 <m3e-filter-chip
-                  ?selected=${this.cacheFilter === 'issues'}
-                  @click=${() => {
-                    this.cacheFilter = this.cacheFilter === 'issues' ? '' : 'issues';
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
+                  value="issues"
+                  .selected=${live(this.cacheFilter === 'issues')}
+                  @change=${(e: Event) =>
+                    this.applyFilterChipChange((on) => {
+                      this.cacheFilter = on ? 'issues' : '';
+                    }, e)}
                 >
                   Cache Issues
                 </m3e-filter-chip>
                 <m3e-filter-chip
-                  ?selected=${this.cacheFilter === 'break'}
-                  @click=${() => {
-                    this.cacheFilter = this.cacheFilter === 'break' ? '' : 'break';
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
+                  value="break"
+                  .selected=${live(this.cacheFilter === 'break')}
+                  @change=${(e: Event) =>
+                    this.applyFilterChipChange((on) => {
+                      this.cacheFilter = on ? 'break' : '';
+                    }, e)}
                 >
                   Breaks Only
                 </m3e-filter-chip>
                 <m3e-filter-chip
-                  ?selected=${this.minTtftFilter === 3}
-                  @click=${() => {
-                    this.minTtftFilter = this.minTtftFilter === 3 ? 0 : 3;
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
+                  value="ttft-3"
+                  .selected=${live(this.minTtftFilter === 3)}
+                  @change=${(e: Event) =>
+                    this.applyFilterChipChange((on) => {
+                      this.minTtftFilter = on ? 3 : 0;
+                    }, e)}
                 >
                   TTFT ≥ 3s
                 </m3e-filter-chip>
                 <m3e-filter-chip
-                  ?selected=${this.minTotDurFilter === 10}
-                  @click=${() => {
-                    this.minTotDurFilter = this.minTotDurFilter === 10 ? 0 : 10;
-                    this.page = 1;
-                    this.persistState();
-                    void this.fetchRequests();
-                  }}
+                  value="total-10"
+                  .selected=${live(this.minTotDurFilter === 10)}
+                  @change=${(e: Event) =>
+                    this.applyFilterChipChange((on) => {
+                      this.minTotDurFilter = on ? 10 : 0;
+                    }, e)}
                 >
                   Total ≥ 10s
                 </m3e-filter-chip>
@@ -1652,26 +1646,28 @@ export class AuraRequestsViewElement extends LitElement {
                       count: 0
                     });
                   }
-                  return sourceItems.map((item) => {
-                    const chipLabel =
-                      item.source === 'app' || item.source === 'cli'
-                        ? `${formatHarnessLabel(item.source, true)} Only`
-                        : item.label || formatHarnessLabel(item.source);
-                    return html`
-                      <m3e-filter-chip
-                        ?selected=${this.sourceFilter === item.source}
-                        @click=${() => {
-                          this.sourceFilter =
-                            this.sourceFilter === item.source ? '' : item.source;
-                          this.page = 1;
-                          this.persistState();
-                          void this.fetchRequests();
-                        }}
-                      >
-                        ${chipLabel}
-                      </m3e-filter-chip>
-                    `;
-                  });
+                  return repeat(
+                    sourceItems,
+                    (item) => item.source,
+                    (item) => {
+                      const chipLabel =
+                        item.source === 'app' || item.source === 'cli'
+                          ? `${formatHarnessLabel(item.source, true)} Only`
+                          : item.label || formatHarnessLabel(item.source);
+                      return html`
+                        <m3e-filter-chip
+                          value="${item.source}"
+                          .selected=${live(this.sourceFilter === item.source)}
+                          @change=${(e: Event) =>
+                            this.applyFilterChipChange((on) => {
+                              this.sourceFilter = on ? item.source : '';
+                            }, e)}
+                        >
+                          ${chipLabel}
+                        </m3e-filter-chip>
+                      `;
+                    }
+                  );
                 })()}
               </m3e-filter-chip-set>
 
@@ -1687,7 +1683,8 @@ export class AuraRequestsViewElement extends LitElement {
                         void this.fetchRequests();
                       }}
                     >
-                      Session: ${this.conversationFilter.slice(0, 8)} ✕
+                      Session: ${this.conversationFilter.slice(0, 8)}
+                      <aura-icon slot="trailing-icon" name="close" size="14" aria-hidden="true"></aura-icon>
                     </m3e-button>
                   `
                 : null}
@@ -1704,7 +1701,8 @@ export class AuraRequestsViewElement extends LitElement {
                         void this.fetchRequests();
                       }}
                     >
-                      Clear Bucket Zoom ✕
+                      Clear Bucket Zoom
+                      <aura-icon slot="trailing-icon" name="close" size="14" aria-hidden="true"></aura-icon>
                     </m3e-button>
                   `
                 : null}
@@ -1819,85 +1817,84 @@ export class AuraRequestsViewElement extends LitElement {
                   const lockLast = checked && visibleColCount <= 1;
                   return html`
                     <label class="popover-check-row">
-                      <input
-                        type="checkbox"
-                        .checked=${checked}
+                      <m3e-checkbox
+                        ?checked=${checked}
                         ?disabled=${lockLast}
-                        @change=${() => this.toggleColumn(def.key)}
-                      />
+                        @change=${(e: Event) => {
+                          const next = Boolean((e.target as M3eCheckboxElement).checked);
+                          if (next !== cols[def.key]) {
+                            this.toggleColumn(def.key);
+                          }
+                        }}
+                      ></m3e-checkbox>
                       <span>${def.label}</span>
                     </label>
                   `;
                 })}
-                <button
-                  type="button"
-                  class="popover-action-btn"
-                  style="margin-top:0.25rem;border-top:1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);padding-top:0.5rem;"
+                <m3e-divider style="margin: 0.25rem 0;"></m3e-divider>
+                <m3e-button
+                  variant="text"
+                  size="extra-small"
+                  style="width:100%;"
                   @click=${() => this.resetColumns()}
                 >
-                  <span>Reset Default Columns</span>
-                </button>
+                  Reset Default Columns
+                </m3e-button>
               </div>
 
-              <button
-                type="button"
-                class="toolbar-chip-btn"
-                popovertarget="req-export-panel"
+              <m3e-button
+                variant="outlined"
+                size="extra-small"
                 ?disabled=${items.length === 0 || this.exporting}
-                @click=${() => this.togglePopoverFallback('req-export-panel')}
               >
-                <aura-icon name="download" size="14" aria-hidden="true"></aura-icon>
-                ${this.exporting ? 'Exporting…' : 'Export'}
-              </button>
-              <div id="req-export-panel" popover="auto" class="popover-panel">
-                <div class="popover-title">Export Requests</div>
-                <button
-                  type="button"
-                  class="popover-action-btn"
+                <aura-icon slot="icon" name="download" size="14" aria-hidden="true"></aura-icon>
+                <m3e-menu-trigger for="req-export-menu">
+                  ${this.exporting ? 'Exporting…' : 'Export'}
+                </m3e-menu-trigger>
+              </m3e-button>
+              <m3e-menu id="req-export-menu" class="compact-menu" position-x="before">
+                <m3e-menu-item
                   ?disabled=${items.length === 0 || this.exporting}
                   @click=${() => void this.exportRequests('csv', 'page')}
                 >
-                  <span>Current Page (CSV)</span>
-                  <span style="opacity:0.65">${items.length}</span>
-                </button>
-                <button
-                  type="button"
-                  class="popover-action-btn"
+                  Current Page (CSV · ${items.length})
+                </m3e-menu-item>
+                <m3e-menu-item
                   ?disabled=${items.length === 0 || this.exporting}
                   @click=${() => void this.exportRequests('json', 'page')}
                 >
-                  <span>Current Page (JSON)</span>
-                  <span style="opacity:0.65">${items.length}</span>
-                </button>
+                  Current Page (JSON · ${items.length})
+                </m3e-menu-item>
                 ${(res?.totalCount || 0) > items.length
                   ? html`
-                      <button
-                        type="button"
-                        class="popover-action-btn"
+                      <m3e-divider></m3e-divider>
+                      <m3e-menu-item
                         ?disabled=${this.exporting}
                         @click=${() => void this.exportRequests('csv', 'top200')}
                       >
-                        <span>Top 200 Matched (CSV)</span>
-                        <span style="opacity:0.65">${Math.min(200, res?.totalCount || 0)}</span>
-                      </button>
+                        Top 200 Matched (CSV · ${Math.min(200, res?.totalCount || 0)})
+                      </m3e-menu-item>
                     `
                   : null}
-              </div>
+              </m3e-menu>
             </div>
           </div>
 
           ${this.errorMsg
             ? html`
-                <div class="error-banner" role="alert">
-                  <span>Failed to query requests: ${this.errorMsg}</span>
-                  <m3e-button
-                    variant="tonal"
-                    size="extra-small"
-                    @click=${() => void this.fetchRequests(true)}
-                  >
-                    Retry
-                  </m3e-button>
-                </div>
+                <m3e-callout variant="error" class="error-callout" role="alert">
+                  <aura-icon slot="icon" name="warning" size="18" aria-hidden="true"></aura-icon>
+                  <div class="error-banner-inner">
+                    <span>Failed to query requests: ${this.errorMsg}</span>
+                    <m3e-button
+                      variant="tonal"
+                      size="extra-small"
+                      @click=${() => void this.fetchRequests(true)}
+                    >
+                      Retry
+                    </m3e-button>
+                  </div>
+                </m3e-callout>
               `
             : null}
 

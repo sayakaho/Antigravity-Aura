@@ -32,7 +32,8 @@ const ICON_PATHS: Record<string, string> = {
   chevron_up: 'M7.41 15.41 12 10.83l4.59 4.58L18 14l-6-6-6 6z',
   copy: 'M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z',
   pie_chart: 'M11 2v20c-5.07-.5-9-4.79-9-10s3.93-9.5 9-10zm2.03 0v8.99H22c-.47-4.74-4.24-8.52-8.97-8.99zm0 11.01V22c4.74-.47 8.5-4.25 8.97-8.99h-8.97z',
-  bar_chart: 'M4 9h4v11H4zm12 4h4v7h-4zm-6-9h4v16h-4z'
+  bar_chart: 'M4 9h4v11H4zm12 4h4v7h-4zm-6-9h4v16h-4z',
+  calendar_today: 'M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V8h16v13z'
 };
 
 export class AuraIconElement extends LitElement {

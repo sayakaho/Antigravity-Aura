@@ -1,9 +1,19 @@
 import { css, html, LitElement } from 'lit';
+import { live } from 'lit/directives/live.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@m3e/web/button';
-import '@m3e/web/card';
+import '@m3e/web/callout';
 import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
+import '@m3e/web/date-input';
+import type { M3eDateInputElement } from '@m3e/web/date-input';
+import '@m3e/web/datepicker';
+import type { M3eDatepickerElement } from '@m3e/web/datepicker';
+import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
 import '@m3e/web/segmented-button';
+import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
+import '../ui/tooltip';
 import {
   buildOverviewViewModel,
   createTimeFilterContext,
@@ -32,6 +42,31 @@ const RANGE_OPTIONS: Array<{ val: TimeRangeOption; label: string }> = [
   { val: 'all-time', label: 'All Time' },
   { val: 'custom', label: 'Custom' }
 ];
+
+const LOCAL_DATE_CACHE = new Map<string, Date>();
+
+function parseLocalIsoDate(iso: string | undefined): Date | null {
+  if (!iso) return null;
+  const cached = LOCAL_DATE_CACHE.get(iso);
+  if (cached) return cached;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (Number.isNaN(d.getTime())) return null;
+  if (LOCAL_DATE_CACHE.size > 64) {
+    LOCAL_DATE_CACHE.clear();
+  }
+  LOCAL_DATE_CACHE.set(iso, d);
+  return d;
+}
+
+function formatLocalIsoDate(d: Date | null | undefined): string {
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 export class AuraOverviewViewElement extends LitElement {
   static properties = {
@@ -133,25 +168,50 @@ export class AuraOverviewViewElement extends LitElement {
     }
     .custom-dates {
       display: inline-flex;
-      align-items: safe center;
+      align-items: center;
       flex-wrap: wrap;
-      gap: 0.5rem;
-      background: var(--md-sys-color-surface-container);
-      padding: 0.375rem 0.875rem;
+      gap: 0.375rem;
+      min-block-size: 2.25rem;
+      padding: 0.1875rem 0.375rem 0.1875rem 0.75rem;
       border-radius: 9999px;
-      font-size: 0.8125rem;
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 48%, transparent);
+      background: var(--md-sys-color-surface-container-low);
+    }
+    .custom-date-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: 9999px;
+      transition: background 140ms ease;
+    }
+    .custom-date-group:focus-within {
+      background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
     }
     .date-label {
       font-size: 0.75rem;
       font-weight: 600;
       color: var(--md-sys-color-on-surface-variant);
+      user-select: none;
     }
-    .custom-dates input {
-      border: none;
-      background: transparent;
-      color: var(--md-sys-color-on-surface);
-      font: inherit;
+    .custom-date-group m3e-date-input {
       font-size: 0.8125rem;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      --m3e-date-input-focused-container-color: var(--md-sys-color-primary-container);
+      --m3e-date-input-focused-color: var(--md-sys-color-on-primary-container);
+    }
+    .custom-dates m3e-icon-button {
+      --md-sys-density-scale: -3;
+    }
+    m3e-callout.empty-callout {
+      display: block;
+      margin-bottom: 1.125rem;
+      --m3e-callout-rounded-shape: var(--aura-shape-lg, 22px);
+      --m3e-callout-top-space: 0.875rem;
+      --m3e-callout-bottom-space: 0.875rem;
+      --m3e-callout-leading-space: 1.125rem;
+      --m3e-callout-trailing-space: 1.125rem;
     }
     .empty-banner {
       display: flex;
@@ -159,19 +219,14 @@ export class AuraOverviewViewElement extends LitElement {
       align-items: safe center;
       flex-wrap: wrap;
       gap: 0.75rem;
-      margin-bottom: 1.125rem;
-      padding: 0.875rem 1.25rem;
-      border-radius: var(--aura-shape-lg, 22px);
-      background: var(--md-sys-color-surface-container);
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
     }
     .empty-banner-copy {
       font-size: 0.8125rem;
       line-height: 1.45;
-      color: var(--md-sys-color-on-surface-variant);
+      color: var(--md-sys-color-on-secondary-container);
     }
     .empty-banner-copy strong {
-      color: var(--md-sys-color-on-surface);
+      color: inherit;
     }
     .empty-banner-actions {
       display: flex;
@@ -644,6 +699,20 @@ export class AuraOverviewViewElement extends LitElement {
     }
   }
 
+  private onCustomRangePickerChange(e: Event) {
+    const picker = e.currentTarget as M3eDatepickerElement;
+    const startIso = formatLocalIsoDate(picker.rangeStart ?? picker.date);
+    const endIso = formatLocalIsoDate(picker.rangeEnd ?? picker.rangeStart ?? picker.date);
+    if (!startIso) return;
+    if (!endIso || startIso <= endIso) {
+      this.customStart = startIso;
+      this.customEnd = endIso || startIso;
+    } else {
+      this.customStart = endIso;
+      this.customEnd = startIso;
+    }
+  }
+
   private onSourceSelect(next: HarnessId) {
     this.dispatchEvent(
       new CustomEvent('source-change', {
@@ -749,8 +818,13 @@ export class AuraOverviewViewElement extends LitElement {
               ${RANGE_OPTIONS.map(
                 (opt) => html`
                   <m3e-button-segment
-                    ?checked=${this.range === opt.val}
-                    @click=${(e: Event) => this.onRangeSelect(opt.val, e)}
+                    value=${opt.val}
+                    .checked=${live(this.range === opt.val)}
+                    @change=${(e: Event) => {
+                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                        this.onRangeSelect(opt.val, e);
+                      }
+                    }}
                   >
                     ${opt.label}
                   </m3e-button-segment>
@@ -765,17 +839,30 @@ export class AuraOverviewViewElement extends LitElement {
             return html`
               <m3e-filter-chip-set aria-label="Filter overview by source">
                 <m3e-filter-chip
-                  ?selected=${!this.sourceFilter}
-                  @click=${() => this.onSourceSelect('')}
+                  value="all"
+                  .selected=${live(!this.sourceFilter)}
+                  @beforeinput=${(e: Event) => {
+                    if (!this.sourceFilter) e.preventDefault();
+                  }}
+                  @change=${(e: Event) => {
+                    if ((e.currentTarget as M3eFilterChipElement).selected) {
+                      this.onSourceSelect('');
+                    }
+                  }}
                 >
                   All Sources
                 </m3e-filter-chip>
-                ${sources.map(
+                ${repeat(
+                  sources,
+                  (s) => s.source,
                   (s) => html`
                     <m3e-filter-chip
-                      ?selected=${this.sourceFilter === s.source}
-                      @click=${() =>
-                        this.onSourceSelect(this.sourceFilter === s.source ? '' : s.source)}
+                      value="${s.source}"
+                      .selected=${live(this.sourceFilter === s.source)}
+                      @change=${(e: Event) => {
+                        const chip = e.currentTarget as M3eFilterChipElement;
+                        this.onSourceSelect(chip.selected ? s.source : '');
+                      }}
                     >
                       ${formatHarnessLabel(s.source, true)} (${formatCompactNumber(s.requests, 1)})
                     </m3e-filter-chip>
@@ -786,62 +873,102 @@ export class AuraOverviewViewElement extends LitElement {
           })()}
 
           ${this.range === 'custom'
-            ? html`
-                <div class="custom-dates">
-                  <label class="date-label" for="ov-custom-start">From</label>
-                  <input
-                    id="ov-custom-start"
-                    name="customStart"
-                    type="date"
-                    .value=${this.customStart}
-                    .max=${this.customEnd || ''}
-                    @change=${(e: Event) =>
-                      this.onCustomDateChange('start', (e.target as HTMLInputElement).value)}
-                  />
-                  <label class="date-label" for="ov-custom-end">to</label>
-                  <input
-                    id="ov-custom-end"
-                    name="customEnd"
-                    type="date"
-                    .value=${this.customEnd}
-                    .min=${this.customStart || ''}
-                    @change=${(e: Event) =>
-                      this.onCustomDateChange('end', (e.target as HTMLInputElement).value)}
-                  />
-                </div>
-              `
+            ? (() => {
+                const startDate = parseLocalIsoDate(this.customStart);
+                const endDate = parseLocalIsoDate(this.customEnd);
+                const maxSelectable = parseLocalIsoDate(formatLocalIsoDate(new Date()));
+                return html`
+                  <div class="custom-dates" role="group" aria-label="Custom date range">
+                    <div class="custom-date-group">
+                      <label class="date-label" for="ov-custom-start">From</label>
+                      <m3e-date-input
+                        id="ov-custom-start"
+                        name="customStart"
+                        .value=${live(startDate)}
+                        .maxDate=${endDate ?? maxSelectable}
+                        @change=${(e: Event) => {
+                          const iso = formatLocalIsoDate(
+                            (e.currentTarget as M3eDateInputElement).value
+                          );
+                          if (iso) this.onCustomDateChange('start', iso);
+                        }}
+                      ></m3e-date-input>
+                    </div>
+                    <div class="custom-date-group">
+                      <label class="date-label" for="ov-custom-end">To</label>
+                      <m3e-date-input
+                        id="ov-custom-end"
+                        name="customEnd"
+                        .value=${live(endDate)}
+                        .minDate=${startDate}
+                        .maxDate=${maxSelectable}
+                        @change=${(e: Event) => {
+                          const iso = formatLocalIsoDate(
+                            (e.currentTarget as M3eDateInputElement).value
+                          );
+                          if (iso) this.onCustomDateChange('end', iso);
+                        }}
+                      ></m3e-date-input>
+                    </div>
+                    <m3e-icon-button
+                      id="btn-ov-range-picker"
+                      aria-label="Open date range calendar"
+                    >
+                      <aura-icon name="calendar_today" size="18" aria-hidden="true"></aura-icon>
+                      <m3e-datepicker-toggle for="ov-range-picker"></m3e-datepicker-toggle>
+                    </m3e-icon-button>
+                    <aura-tooltip for="btn-ov-range-picker" position="below">
+                      Select date range
+                    </aura-tooltip>
+                    <m3e-datepicker
+                      id="ov-range-picker"
+                      range
+                      variant="auto"
+                      label="Select date range"
+                      .rangeStart=${live(startDate)}
+                      .rangeEnd=${live(endDate)}
+                      .startAt=${endDate ?? startDate}
+                      .maxDate=${maxSelectable}
+                      @change=${(e: Event) => this.onCustomRangePickerChange(e)}
+                    ></m3e-datepicker>
+                  </div>
+                `;
+              })()
             : null}
         </div>
 
         ${isEmptyWindow
           ? html`
-              <div class="empty-banner" role="status">
-                <div class="empty-banner-copy">
-                  ${isEmptySession
-                    ? html`<strong>No active session telemetry loaded.</strong> Pick a wider range or browse recorded sessions.`
-                    : html`<strong>No telemetry in ${getRangeDisplayTitle(this.range)}.</strong> You have ${formatFullNumber(this.overview?.totalRequests || 0)} recorded requests overall.`}
+              <m3e-callout variant="secondary" class="empty-callout" role="status">
+                <aura-icon slot="icon" name="timeline" size="20" aria-hidden="true"></aura-icon>
+                <div class="empty-banner">
+                  <div class="empty-banner-copy">
+                    ${isEmptySession
+                      ? html`<strong>No active session telemetry loaded.</strong> Pick a wider range or browse recorded sessions.`
+                      : html`<strong>No telemetry in ${getRangeDisplayTitle(this.range)}.</strong> You have ${formatFullNumber(this.overview?.totalRequests || 0)} recorded requests overall.`}
+                  </div>
+                  <div class="empty-banner-actions">
+                    ${this.range !== 'last-30-days'
+                      ? html`
+                          <m3e-button
+                            variant="tonal"
+                            size="small"
+                            @click=${() => this.onRangeSelect('last-30-days')}
+                          >
+                            Switch to 30 Days
+                          </m3e-button>
+                        `
+                      : null}
+                    <m3e-button
+                      variant="outlined"
+                      size="small"
+                      @click=${() => this.switchTab(isEmptySession ? 'sessions' : 'requests')}
+                    >
+                      ${isEmptySession ? 'Browse Sessions' : 'Open Requests'}
+                    </m3e-button>
+                  </div>
                 </div>
-                <div class="empty-banner-actions">
-                  ${this.range !== 'last-30-days'
-                    ? html`
-                        <m3e-button
-                          variant="tonal"
-                          size="small"
-                          @click=${() => this.onRangeSelect('last-30-days')}
-                        >
-                          Switch to 30 Days
-                        </m3e-button>
-                      `
-                    : null}
-                  <m3e-button
-                    variant="outlined"
-                    size="small"
-                    @click=${() => this.switchTab(isEmptySession ? 'sessions' : 'requests')}
-                  >
-                    ${isEmptySession ? 'Browse Sessions' : 'Open Requests'}
-                  </m3e-button>
-                </div>
-              </div>
+              </m3e-callout>
             `
           : null}
 
@@ -1080,14 +1207,24 @@ export class AuraOverviewViewElement extends LitElement {
                 </div>
                 <m3e-segmented-button hide-selection-indicator>
                   <m3e-button-segment
-                    ?checked=${this.accountScope === 'follow'}
-                    @click=${() => (this.accountScope = 'follow')}
+                    value="follow"
+                    .checked=${live(this.accountScope === 'follow')}
+                    @change=${(e: Event) => {
+                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                        this.accountScope = 'follow';
+                      }
+                    }}
                   >
                     Range
                   </m3e-button-segment>
                   <m3e-button-segment
-                    ?checked=${this.accountScope === 'all-time'}
-                    @click=${() => (this.accountScope = 'all-time')}
+                    value="all-time"
+                    .checked=${live(this.accountScope === 'all-time')}
+                    @change=${(e: Event) => {
+                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                        this.accountScope = 'all-time';
+                      }
+                    }}
                   >
                     All Time
                   </m3e-button-segment>
@@ -1152,14 +1289,24 @@ export class AuraOverviewViewElement extends LitElement {
                 </div>
                 <m3e-segmented-button hide-selection-indicator>
                   <m3e-button-segment
-                    ?checked=${this.projectScope === 'follow'}
-                    @click=${() => (this.projectScope = 'follow')}
+                    value="follow"
+                    .checked=${live(this.projectScope === 'follow')}
+                    @change=${(e: Event) => {
+                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                        this.projectScope = 'follow';
+                      }
+                    }}
                   >
                     Range
                   </m3e-button-segment>
                   <m3e-button-segment
-                    ?checked=${this.projectScope === 'all-time'}
-                    @click=${() => (this.projectScope = 'all-time')}
+                    value="all-time"
+                    .checked=${live(this.projectScope === 'all-time')}
+                    @change=${(e: Event) => {
+                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                        this.projectScope = 'all-time';
+                      }
+                    }}
                   >
                     All Time
                   </m3e-button-segment>

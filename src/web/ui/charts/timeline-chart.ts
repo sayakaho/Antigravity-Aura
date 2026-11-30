@@ -1,5 +1,7 @@
 import { css, html, svg } from 'lit';
+import { live } from 'lit/directives/live.js';
 import '@m3e/web/segmented-button';
+import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
 import { formatCompactNumber, formatFullNumber } from '../../../shared/format';
 import { ResponsiveSvgChartElement, SHARED_CHART_STYLES } from './shared';
 import type {
@@ -68,7 +70,7 @@ const TIMELINE_EXTRA_STYLES = css`
     display: none;
   }
   .controls-bar m3e-segmented-button {
-    --m3e-segmented-button-container-height: 1.875rem;
+    --m3e-segmented-button-height: 1.875rem;
   }
 `;
 
@@ -281,20 +283,35 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
         <div class="control-group" role="group" aria-label="Timeline metric">
           <m3e-segmented-button hide-selection-indicator>
             <m3e-button-segment
-              ?checked=${this.metricMode === 'tokens'}
-              @click=${() => this.setMetricMode('tokens')}
+              value="tokens"
+              .checked=${live(this.metricMode === 'tokens')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setMetricMode('tokens');
+                }
+              }}
             >
               Tokens
             </m3e-button-segment>
             <m3e-button-segment
-              ?checked=${this.metricMode === 'cost'}
-              @click=${() => this.setMetricMode('cost')}
+              value="cost"
+              .checked=${live(this.metricMode === 'cost')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setMetricMode('cost');
+                }
+              }}
             >
               Cost
             </m3e-button-segment>
             <m3e-button-segment
-              ?checked=${this.metricMode === 'requests'}
-              @click=${() => this.setMetricMode('requests')}
+              value="requests"
+              .checked=${live(this.metricMode === 'requests')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setMetricMode('requests');
+                }
+              }}
             >
               Requests
             </m3e-button-segment>
@@ -304,20 +321,35 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
         <div class="control-group" role="group" aria-label="Timeline stacking dimension">
           <m3e-segmented-button hide-selection-indicator>
             <m3e-button-segment
-              ?checked=${this.stackMode === 'mix'}
-              @click=${() => this.setStackMode('mix')}
+              value="mix"
+              .checked=${live(this.stackMode === 'mix')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setStackMode('mix');
+                }
+              }}
             >
               ${mixLabel}
             </m3e-button-segment>
             <m3e-button-segment
-              ?checked=${this.stackMode === 'models'}
-              @click=${() => this.setStackMode('models')}
+              value="models"
+              .checked=${live(this.stackMode === 'models')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setStackMode('models');
+                }
+              }}
             >
               Models
             </m3e-button-segment>
             <m3e-button-segment
-              ?checked=${this.stackMode === 'accounts'}
-              @click=${() => this.setStackMode('accounts')}
+              value="accounts"
+              .checked=${live(this.stackMode === 'accounts')}
+              @change=${(e: Event) => {
+                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                  this.setStackMode('accounts');
+                }
+              }}
             >
               Accounts
             </m3e-button-segment>

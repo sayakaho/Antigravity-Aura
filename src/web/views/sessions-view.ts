@@ -1,8 +1,13 @@
 import { css, html, LitElement } from 'lit';
+import { live } from 'lit/directives/live.js';
+import { repeat } from 'lit/directives/repeat.js';
 import '@m3e/web/button';
 import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
 import '@m3e/web/loading-indicator';
+import '@m3e/web/search';
 import '@m3e/web/switch';
+import type { M3eSwitchElement } from '@m3e/web/switch';
 import { buildSessionOverviewSeries } from '../../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import { formatHarnessLabel } from '../../shared/harness';
@@ -139,29 +144,23 @@ export class AuraSessionsViewElement extends LitElement {
       flex-direction: column;
       gap: 10px;
     }
-    .search-box {
+    m3e-search-bar.sess-search-bar {
       width: 100%;
       min-width: 0;
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      background: var(--md-sys-color-surface-container-highest);
       border-radius: 9999px;
-      padding: 8px 14px;
+      --m3e-search-bar-container-color: var(--md-sys-color-surface-container-highest);
+      --m3e-search-bar-container-height: 2.5rem;
+      --m3e-search-bar-icon-size: 1.125rem;
+      --m3e-search-bar-input-text-font-size: 0.8125rem;
+      --m3e-search-bar-supporting-text-font-size: 0.8125rem;
     }
-    .search-box:focus-within {
+    m3e-search-bar.sess-search-bar:focus-within {
       outline: 2px solid var(--md-sys-color-primary, #9b4528);
       outline-offset: 2px;
     }
-    .search-box input {
-      flex: 1;
-      min-width: 0;
-      border: none;
-      background: transparent;
-      color: var(--md-sys-color-on-surface);
+    m3e-search-bar.sess-search-bar input {
       font: inherit;
-      font-size: 13px;
-      outline: none;
+      font-size: 0.8125rem;
     }
     .switch-row {
       display: inline-flex;
@@ -849,24 +848,29 @@ export class AuraSessionsViewElement extends LitElement {
         <div class="dir-col">
           <search aria-label="Search sessions">
             <div class="filter-bar">
-              <div class="search-box">
-                <aura-icon name="search" size="18" aria-hidden="true"></aura-icon>
+              <m3e-search-bar
+                clearable
+                class="sess-search-bar"
+                @clear=${() => this.onSearch('')}
+              >
+                <aura-icon slot="leading" name="search" size="18" aria-hidden="true"></aura-icon>
                 <input
+                  slot="input"
                   id="sess-search-input"
                   name="sessionSearch"
                   aria-label="Search sessions"
-                  type="search"
                   placeholder="Search title, ID, project..."
                   .value=${this.searchQuery}
                   @input=${(e: Event) => this.onSearch((e.target as HTMLInputElement).value)}
                 />
-              </div>
+              </m3e-search-bar>
               <label class="switch-row">
                 <span>Include Subagent Threads</span>
                 <m3e-switch
+                  icons="selected"
                   ?checked=${this.includeSubagents}
                   @change=${(e: Event) => {
-                    this.includeSubagents = Boolean((e.target as HTMLInputElement).checked);
+                    this.includeSubagents = Boolean((e.target as M3eSwitchElement).checked);
                     this.page = 1;
                     this.persistState();
                     void this.fetchSessions();
@@ -879,22 +883,32 @@ export class AuraSessionsViewElement extends LitElement {
                 return html`
                   <m3e-filter-chip-set aria-label="Filter sessions by source">
                     <m3e-filter-chip
-                      ?selected=${!this.sourceFilter}
-                      @click=${() => {
-                        this.sourceFilter = '';
-                        this.page = 1;
-                        this.persistState();
-                        void this.fetchSessions();
+                      value="all"
+                      .selected=${live(!this.sourceFilter)}
+                      @beforeinput=${(e: Event) => {
+                        if (!this.sourceFilter) e.preventDefault();
+                      }}
+                      @change=${(e: Event) => {
+                        if ((e.currentTarget as M3eFilterChipElement).selected) {
+                          this.sourceFilter = '';
+                          this.page = 1;
+                          this.persistState();
+                          void this.fetchSessions();
+                        }
                       }}
                     >
                       All
                     </m3e-filter-chip>
-                    ${sources.map(
+                    ${repeat(
+                      sources,
+                      (src) => src.source,
                       (src) => html`
                         <m3e-filter-chip
-                          ?selected=${this.sourceFilter === src.source}
-                          @click=${() => {
-                            this.sourceFilter = this.sourceFilter === src.source ? '' : src.source;
+                          value="${src.source}"
+                          .selected=${live(this.sourceFilter === src.source)}
+                          @change=${(e: Event) => {
+                            const chip = e.currentTarget as M3eFilterChipElement;
+                            this.sourceFilter = chip.selected ? src.source : '';
                             this.page = 1;
                             this.persistState();
                             void this.fetchSessions();

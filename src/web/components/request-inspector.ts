@@ -108,25 +108,6 @@ export class AuraRequestInspectorElement extends LitElement {
       gap: 0.5rem;
       width: 100%;
     }
-    .back-btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      min-block-size: 2rem;
-      padding: 0.25rem 0.75rem 0.25rem 0.5rem;
-      border-radius: 9999px;
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 38%, transparent);
-      background: var(--md-sys-color-surface-container);
-      color: var(--md-sys-color-on-surface);
-      font: inherit;
-      font-size: 0.78125rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 140ms ease;
-    }
-    .back-btn:hover {
-      background: var(--md-sys-color-surface-container-high);
-    }
     .title {
       font-size: 1.125rem;
       font-weight: 700;
@@ -316,10 +297,18 @@ export class AuraRequestInspectorElement extends LitElement {
       color: var(--md-sys-color-on-primary-container);
       font-weight: 600;
     }
-    .chip-wrap {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.375rem;
+    m3e-chip-set.inspector-chips {
+      --m3e-chip-set-spacing: 0.375rem;
+      --m3e-chip-container-height: 1.625rem;
+      --m3e-chip-container-shape: 9999px;
+      --m3e-chip-label-text-font-size: 0.6875rem;
+      --m3e-chip-label-text-font-weight: 600;
+      --m3e-chip-padding-start: 0.625rem;
+      --m3e-chip-padding-end: 0.625rem;
+    }
+    m3e-divider.ctx-divider {
+      margin: 0.75rem 0;
+      --m3e-divider-color: color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
     }
   `;
 
@@ -397,16 +386,16 @@ export class AuraRequestInspectorElement extends LitElement {
   private renderBackBtn() {
     if (!this.backLabel) return null;
     return html`
-      <button
-        type="button"
+      <m3e-button
         id="btn-back-inspector"
-        class="back-btn"
+        variant="outlined"
+        size="extra-small"
         aria-label="${this.backLabel}"
         @click=${() => this.emitClose()}
       >
-        <aura-icon name="arrow_back" size="16" aria-hidden="true"></aura-icon>
-        <span>${this.backLabel}</span>
-      </button>
+        <aura-icon slot="icon" name="arrow_back" size="16" aria-hidden="true"></aura-icon>
+        ${this.backLabel}
+      </m3e-button>
     `;
   }
 
@@ -719,19 +708,20 @@ export class AuraRequestInspectorElement extends LitElement {
               contextBreakdown.loadedMcpServers.length > 0 ||
               contextBreakdown.loadedAgents.length > 0
                 ? html`
-                    <div style="margin-top:12px;">
+                    <m3e-divider class="ctx-divider"></m3e-divider>
+                    <div>
                       <div class="kv-label" style="margin-bottom:6px;">Loaded Inventory</div>
-                      <div class="chip-wrap">
+                      <m3e-chip-set class="inspector-chips">
                         ${contextBreakdown.loadedMcpServers.map(
-                          (m) => html`<span class="pill">MCP: ${m}</span>`
+                          (m) => html`<m3e-chip>MCP: ${m}</m3e-chip>`
                         )}
                         ${contextBreakdown.loadedSkills.map(
-                          (s) => html`<span class="pill">Skill: ${s}</span>`
+                          (s) => html`<m3e-chip>Skill: ${s}</m3e-chip>`
                         )}
                         ${contextBreakdown.loadedAgents.map(
-                          (a) => html`<span class="pill">Agent: ${a}</span>`
+                          (a) => html`<m3e-chip>Agent: ${a}</m3e-chip>`
                         )}
-                      </div>
+                      </m3e-chip-set>
                     </div>
                   `
                 : null}
@@ -744,19 +734,18 @@ export class AuraRequestInspectorElement extends LitElement {
         ? html`
             <div class="section">
               <h3 class="section-title">Triggered Tool Calls (${r.tools.length})</h3>
-              <div class="chip-wrap">
+              <m3e-chip-set class="inspector-chips">
                 ${r.tools.map(
                   (t) => html`
-                    <span
-                      class="pill"
-                      style="background:color-mix(in srgb, ${t.color} 18%, transparent);color:${t.color}"
+                    <m3e-chip
+                      style="--m3e-outlined-chip-outline-color:color-mix(in srgb, ${t.color} 35%, transparent);--m3e-chip-label-text-color:${t.color}"
                     >
                       ${t.rawName}
                       ${t.category ? html`<small style="opacity:0.75;font-weight:500;">· ${t.category}</small>` : null}
-                    </span>
+                    </m3e-chip>
                   `
                 )}
-              </div>
+              </m3e-chip-set>
             </div>
           `
         : null}

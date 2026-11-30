@@ -516,6 +516,8 @@ export class AuraWebAppElement extends LitElement {
       bottom: 0;
       z-index: 40;
       border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      background: var(--md-sys-color-surface-container);
       --m3e-nav-bar-container-color: var(--md-sys-color-surface-container);
     }
     @media (max-width: 840px) {
@@ -811,6 +813,7 @@ export class AuraWebAppElement extends LitElement {
         scheme="${this.scheme}"
         motion="expressive"
         variant="tonal-spot"
+        @change=${() => this.syncRootThemeSurface()}
       >
         <div class="shell">
           <aside class="sidebar-shell ${this.railExpanded ? 'expanded' : 'compact'}">
@@ -841,10 +844,13 @@ export class AuraWebAppElement extends LitElement {
 
                 <m3e-icon-button
                   id="btn-rail-toggle"
+                  toggle
+                  ?selected=${this.railExpanded}
                   aria-label="${this.railExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'}"
                   @click=${() => this.toggleRail()}
                 >
-                  <aura-icon name="${this.railExpanded ? 'menu_open' : 'menu'}" size="20"></aura-icon>
+                  <aura-icon name="menu" size="20"></aura-icon>
+                  <aura-icon slot="selected" name="menu_open" size="20"></aura-icon>
                 </m3e-icon-button>
                 <aura-tooltip
                   for="btn-rail-toggle"
