@@ -357,10 +357,12 @@ async function initApp(): Promise<void> {
     });
   }
 
+  let statusTick = 0;
   setInterval(() => {
-    if (!document.hidden) {
-      void updateStatus();
-    }
+    if (document.hidden) return;
+    statusTick++;
+    if (activeTab !== 'analytics' && statusTick % 2 !== 0) return;
+    void updateStatus();
   }, 2500);
 
   autoRefresh.triggerInitialLoad();

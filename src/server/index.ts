@@ -609,9 +609,17 @@ let offlineExportTimer: ReturnType<typeof setTimeout> | null = null;
 let stopped = false;
 let lastAccountReconcileMs = 0;
 let lastExportedRevision = -1;
+let lastOfflineExportMs = 0;
+const OFFLINE_EXPORT_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
-function scheduleOfflineExport(delayMs = 5000): void {
+function scheduleOfflineExport(delayMs = 5000, forceWindow = false): void {
   if (stopped || offlineExportTimer) return;
+  const now = Date.now();
+  const elapsed = now - lastOfflineExportMs;
+  const effectiveDelay =
+    !forceWindow && lastOfflineExportMs > 0 && elapsed < OFFLINE_EXPORT_MIN_INTERVAL_MS
+      ? Math.max(delayMs, OFFLINE_EXPORT_MIN_INTERVAL_MS - elapsed)
+      : delayMs;
   offlineExportTimer = setTimeout(() => {
     offlineExportTimer = null;
     if (stopped) return;
@@ -624,10 +632,11 @@ function scheduleOfflineExport(delayMs = 5000): void {
         accountTracker
       });
       lastExportedRevision = rev;
+      lastOfflineExportMs = Date.now();
     } catch (err) {
       console.warn('[Sidecar Web] Offline snapshot export failed:', err);
     }
-  }, delayMs);
+  }, effectiveDelay);
 }
 
 function scheduleNextSync(): void {
@@ -641,7 +650,7 @@ function scheduleNextSync(): void {
     }
     await cdpManager.sync(false);
     if (analyticsEngine.getRevision() !== lastExportedRevision) {
-      scheduleOfflineExport(15_000);
+      scheduleOfflineExport(30_000);
     }
     scheduleNextSync();
   }, intervalMs);
@@ -685,5 +694,5 @@ if (!stopped) {
     cdpTargetCount: cdpManager.getTargetCount()
   });
 }
-scheduleOfflineExport(2500);
+scheduleOfflineExport(10_000, true);
 scheduleNextSync();

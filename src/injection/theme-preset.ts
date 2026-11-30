@@ -45,7 +45,12 @@ function detectEffectiveColorScheme(themeMode?: string): 'light' | 'dark' {
   return 'light';
 }
 
-function broadcastThemeToSidecars(scheme: 'light' | 'dark', preset: string): void {
+let lastBroadcastKey = '';
+
+function broadcastThemeToSidecars(scheme: 'light' | 'dark', preset: string, force = false): void {
+  const key = `${scheme}|${preset}`;
+  if (!force && key === lastBroadcastKey) return;
+  lastBroadcastKey = key;
   try {
     const iframes = document.querySelectorAll('iframe');
     for (let i = 0; i < iframes.length; i++) {
@@ -124,10 +129,21 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
   if (!agGlobal.__ag_theme_observer_installed) {
     agGlobal.__ag_theme_observer_installed = true;
     try {
+      let themeRaf: number | null = null;
       const themeObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (m.type === 'attributes' && (m.attributeName === 'style' || m.attributeName === 'class')) {
-            agGlobal.__ag_sync_color_scheme_fn?.();
+            if (themeRaf === null) {
+              const run = () => {
+                themeRaf = null;
+                agGlobal.__ag_sync_color_scheme_fn?.();
+              };
+              if (typeof requestAnimationFrame === 'function') {
+                themeRaf = requestAnimationFrame(run);
+              } else {
+                themeRaf = setTimeout(run, 16) as unknown as number;
+              }
+            }
             break;
           }
         }
@@ -154,8 +170,16 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
         for (const m of mutations) {
           for (let j = 0; j < m.addedNodes.length; j++) {
             const node = m.addedNodes[j];
-            if (node instanceof Element && (node.tagName === 'IFRAME' || node.querySelector('iframe'))) {
-              setTimeout(() => agGlobal.__ag_sync_color_scheme_fn?.(), 50);
+            if (
+              node instanceof Element &&
+              (node.tagName === 'IFRAME' ||
+                (typeof (node as HTMLElement).getElementsByTagName === 'function' &&
+                  (node as HTMLElement).getElementsByTagName('iframe').length > 0))
+            ) {
+              setTimeout(() => {
+                lastBroadcastKey = '';
+                agGlobal.__ag_sync_color_scheme_fn?.();
+              }, 50);
               return;
             }
           }

@@ -113,6 +113,9 @@ export function syncTheme(forcedTheme?: 'dark' | 'light'): void {
   savePanelThemeState(effectiveTheme);
 }
 
+let isApplyingThemeSync = false;
+let themeSyncPending = false;
+
 export function initThemeListener(): void {
   window.addEventListener('message', (event) => {
     const msg = event.data as { type?: string; payload?: Record<string, unknown> } | undefined;
@@ -162,7 +165,22 @@ export function initThemeListener(): void {
 
   if (typeof MutationObserver !== 'undefined') {
     const observer = new MutationObserver(() => {
-      syncTheme();
+      if (isApplyingThemeSync || themeSyncPending) return;
+      themeSyncPending = true;
+      const run = () => {
+        themeSyncPending = false;
+        isApplyingThemeSync = true;
+        try {
+          syncTheme();
+        } finally {
+          isApplyingThemeSync = false;
+        }
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(run);
+      } else {
+        setTimeout(run, 16);
+      }
     });
     observer.observe(document.documentElement, {
       attributes: true,

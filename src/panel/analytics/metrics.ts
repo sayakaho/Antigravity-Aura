@@ -760,9 +760,12 @@ export function renderQuotaHistoryHeatmap(
 ): string {
   const fallbackHistoryMap = buildMergedHistoryMap(capacity?.history || []);
   const accountHistoryMaps = new Map<string, Map<string, CalibrationSnapshot>>();
+  const exactSnapDates = new Set<string>(fallbackHistoryMap.keys());
   if (perAccountCapacities) {
     for (const [acc, cap] of perAccountCapacities.entries()) {
-      accountHistoryMaps.set(acc, buildMergedHistoryMap(cap.history || []));
+      const m = buildMergedHistoryMap(cap.history || []);
+      accountHistoryMaps.set(acc, m);
+      for (const dk of m.keys()) exactSnapDates.add(dk);
     }
   }
 
@@ -805,11 +808,15 @@ export function renderQuotaHistoryHeatmap(
     return { snap: resolveSnapshotOnOrBefore(fallbackHistoryMap, dateStr), cap: capacity };
   };
 
-  // Find max cost / activity for relative heat coloring
+  // Find max cost / activity for relative heat coloring & cache resolved day contexts
   let maxCost = 0;
-  for (const dateStr of dayList) {
+  const resolvedDayContexts = new Array<{ snap?: CalibrationSnapshot; cap?: AccountQuotaCapacity }>(dayList.length);
+  for (let i = 0; i < dayList.length; i++) {
+    const dateStr = dayList[i];
     const dayStat = dailyAccountStats?.[dateStr];
-    const snap = fallbackHistoryMap.get(dateStr) || resolveDayContext(dateStr).snap;
+    const ctx = resolveDayContext(dateStr);
+    resolvedDayContexts[i] = ctx;
+    const snap = fallbackHistoryMap.get(dateStr) || ctx.snap;
     const dayCost = dayStat?.cost || 0;
     const snapCost = snap?.fiveHourCost || (snap?.fiveHourTokens ? snap.fiveHourTokens / 5_000_000 : 0);
     const effectiveCost = Math.max(dayCost, snapCost);
@@ -818,11 +825,9 @@ export function renderQuotaHistoryHeatmap(
   if (maxCost <= 0) maxCost = 10;
 
   const cellsHtml = dayList
-    .map((dateStr) => {
-      const { snap: contextSnap, cap: contextCap } = resolveDayContext(dateStr);
-      const hasAnyExactSnap =
-        fallbackHistoryMap.has(dateStr) ||
-        Array.from(accountHistoryMaps.values()).some((m) => m.has(dateStr));
+    .map((dateStr, idx) => {
+      const { snap: contextSnap, cap: contextCap } = resolvedDayContexts[idx];
+      const hasAnyExactSnap = exactSnapDates.has(dateStr);
       const dayStat = dailyAccountStats?.[dateStr];
       const totTok = dayStat ? dayStat.inTok + dayStat.outTok + dayStat.cacheRead : 0;
       const dayCost = dayStat?.cost || 0;
@@ -832,15 +837,7 @@ export function renderQuotaHistoryHeatmap(
       const hasSnap = hasAnyExactSnap;
 
       if (!hasActivity && !hasSnap) {
-        const noActHtml = `
-          <div class="popover-tooltip">
-            <div class="tooltip-header">
-              <span class="tooltip-title">${dateStr}</span>
-            </div>
-            <div class="tooltip-subline-muted">No activity recorded</div>
-          </div>
-        `;
-        return `<div class="quota-heatmap-cell level-0" data-tooltip-html="${escapeHtml(noActHtml)}"></div>`;
+        return `<div class="quota-heatmap-cell level-0" data-tooltip="${dateStr} · No activity recorded"></div>`;
       }
 
       const effectiveSnap = contextSnap;

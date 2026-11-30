@@ -40,7 +40,10 @@ import type {
 } from '../types';
 import {
   buildCacheEntryFromPayload,
-  extractTimedSamplesFromPayload
+  capDailyLatencySamplesMap,
+  extractTimedSamplesFromPayload,
+  pruneOldHourlyRecords,
+  shiftDateKey
 } from './analytics/session-loader';
 import type {
   AnalyticsCache,
@@ -58,14 +61,14 @@ export type { CacheEntry, TokenBreakdown, ModelBucket };
 const CACHE_FILE_NAME = 'aura_analytics_cache_v20.json';
 
 function isLegacyCacheFile(fileName: string): boolean {
-  return (
-    fileName !== CACHE_FILE_NAME &&
-    fileName.startsWith('aura_analytics_cache') &&
-    fileName.endsWith('.json')
-  );
+  if (fileName === CACHE_FILE_NAME) return false;
+  if (fileName.startsWith(CACHE_FILE_NAME + '.tmp.')) return true;
+  if (!fileName.startsWith('aura_analytics_cache')) return false;
+  return fileName.endsWith('.json') || fileName.includes('.json.tmp.');
 }
 
 const MAX_SESSION_DETAILS_CACHE_SIZE = 20;
+const MAX_OVERVIEW_CACHE_ENTRIES = 2;
 
 export interface GlobalAnalyticsEngineOptions {
   cliBaseDir?: string;
@@ -162,6 +165,9 @@ export class GlobalAnalyticsEngine {
     this.requestIndex = new RequestIndexStore(baseDir);
     this.pruneObsoleteCaches();
     this.cache = this.loadCache();
+    if (this.cacheDirty) {
+      this.scheduleSaveCache(true, 15_000);
+    }
   }
 
   public getRegistry(): HarnessAdapterRegistry {
@@ -348,14 +354,68 @@ export class GlobalAnalyticsEngine {
       if (fs.existsSync(this.cachePath)) {
         const parsed = JSON.parse(fs.readFileSync(this.cachePath, 'utf8')) as Partial<AnalyticsCache>;
         if (parsed && parsed.sessions && typeof parsed.sessions === 'object') {
-          return { version: parsed.version || 1, sessions: parsed.sessions };
+          const cache: AnalyticsCache = { version: parsed.version || 1, sessions: parsed.sessions };
+          if (this.compactCacheInPlace(cache)) {
+            this.cacheDirty = true;
+          }
+          return cache;
         }
       }
     } catch {}
     return { version: 1, sessions: {} };
   }
 
-  private scheduleSaveCache(resetFailures = true, delayMs = 400): void {
+  private compactCacheInPlace(cache: AnalyticsCache): boolean {
+    const recentCutoffSec = Math.floor(Date.now() / 1000) - 10 * 86400;
+    let latestDateKey = '';
+    for (const entry of Object.values(cache.sessions)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.dailyBreakdown) {
+        for (const dKey of Object.keys(entry.dailyBreakdown)) {
+          if (dKey > latestDateKey) latestDateKey = dKey;
+        }
+      }
+      if (entry.hourlyBreakdown) {
+        for (const hKey of Object.keys(entry.hourlyBreakdown)) {
+          const dKey = hKey.slice(0, 10);
+          if (dKey > latestDateKey) latestDateKey = dKey;
+        }
+      }
+    }
+    const hourlyCutoffKey = latestDateKey ? shiftDateKey(latestDateKey, -6) : '';
+    const latencyRecentCutoffKey = latestDateKey ? shiftDateKey(latestDateKey, -13) : '';
+
+    let compacted = false;
+    for (const entry of Object.values(cache.sessions)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (
+        entry.dailyLatencySamples &&
+        capDailyLatencySamplesMap(entry.dailyLatencySamples, 60, latencyRecentCutoffKey, 24)
+      ) {
+        compacted = true;
+      }
+      if (hourlyCutoffKey) {
+        if (pruneOldHourlyRecords(entry.hourlyBreakdown, hourlyCutoffKey)) compacted = true;
+        if (pruneOldHourlyRecords(entry.hourlyModelStats, hourlyCutoffKey)) compacted = true;
+        if (pruneOldHourlyRecords(entry.hourlyAccountStats, hourlyCutoffKey)) compacted = true;
+        if (pruneOldHourlyRecords(entry.hourlyUserTurns, hourlyCutoffKey)) compacted = true;
+      }
+      if (Array.isArray(entry.recentAccountSteps) && entry.recentAccountSteps.length > 0) {
+        const kept = entry.recentAccountSteps.filter((st) => st && st.ts >= recentCutoffSec);
+        if (kept.length !== entry.recentAccountSteps.length) {
+          if (kept.length === 0) {
+            delete entry.recentAccountSteps;
+          } else {
+            entry.recentAccountSteps = kept;
+          }
+          compacted = true;
+        }
+      }
+    }
+    return compacted;
+  }
+
+  private scheduleSaveCache(resetFailures = true, delayMs = 15_000): void {
     if (resetFailures) {
       this.writeFailureCount = 0;
     }
@@ -592,6 +652,14 @@ export class GlobalAnalyticsEngine {
     });
     result.sources = sourcesSummary;
 
+    if (this.overviewCache.has(cacheKey)) {
+      this.overviewCache.delete(cacheKey);
+    } else if (this.overviewCache.size >= MAX_OVERVIEW_CACHE_ENTRIES) {
+      const oldestKey = this.overviewCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.overviewCache.delete(oldestKey);
+      }
+    }
     this.overviewCache.set(cacheKey, {
       revision: this.revision,
       summariesSig: summariesSig ?? 'missing',

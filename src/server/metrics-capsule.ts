@@ -19,6 +19,8 @@ export interface ParseConversationMetricsOptions {
   registry?: ModelPricingRegistry;
 }
 
+type ParsedMetricRow = ReturnType<typeof extractGenMetadataStep> & { idx: number };
+
 interface MetricsCacheEntry {
   sig: string;
   language: AuraConfig['language'];
@@ -28,6 +30,8 @@ interface MetricsCacheEntry {
   rawModelId: string;
   dbCtxLimit: number;
   contextLimitTokens: number;
+  parsedRows?: ParsedMetricRow[];
+  lastRowIdx?: number;
   payload: LiveMetricsPayload;
 }
 
@@ -257,8 +261,11 @@ export function parseConversationMetrics(
   }
 
   try {
-    const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-    if (!rows || rows.length === 0) {
+    const metaRow = db
+      .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS maxIdx FROM gen_metadata')
+      .get() as { cnt?: number; maxIdx?: number } | undefined;
+    const totalGenCount = Number(metaRow?.cnt ?? 0);
+    if (totalGenCount === 0) {
       const emptyPayload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
       setMetricsCache(dbPath, {
         sig,
@@ -269,9 +276,56 @@ export function parseConversationMetrics(
         rawModelId: '',
         dbCtxLimit: 0,
         contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
+        parsedRows: [],
+        lastRowIdx: -1,
         payload: emptyPayload
       });
       return emptyPayload;
+    }
+
+    let parsedRows: ParsedMetricRow[] | null = null;
+    let latestRowData: Buffer | Uint8Array | undefined;
+
+    if (
+      cached?.parsedRows &&
+      cached.parsedRows.length > 0 &&
+      typeof cached.lastRowIdx === 'number' &&
+      totalGenCount >= cached.parsedRows.length
+    ) {
+      const tailRows = db
+        .prepare('SELECT idx, data FROM gen_metadata WHERE idx >= ? ORDER BY idx ASC')
+        .all(cached.lastRowIdx);
+      const prefixCount = cached.parsedRows.length - 1;
+      if (tailRows && tailRows.length > 0 && prefixCount + tailRows.length === totalGenCount) {
+        parsedRows = cached.parsedRows.slice(0, prefixCount);
+        for (const r of tailRows) {
+          parsedRows.push({ ...extractGenMetadataStep(r.data), idx: Number(r.idx) });
+        }
+        latestRowData = tailRows[tailRows.length - 1]?.data;
+      }
+    }
+
+    if (!parsedRows) {
+      const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
+      if (!rows || rows.length === 0) {
+        const emptyPayload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
+        setMetricsCache(dbPath, {
+          sig,
+          language,
+          activeModel,
+          modelName: '',
+          modelEnum: '',
+          rawModelId: '',
+          dbCtxLimit: 0,
+          contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
+          parsedRows: [],
+          lastRowIdx: -1,
+          payload: emptyPayload
+        });
+        return emptyPayload;
+      }
+      parsedRows = rows.map((r) => ({ ...extractGenMetadataStep(r.data), idx: Number(r.idx) }));
+      latestRowData = rows[rows.length - 1]?.data;
     }
 
     const userStat = db
@@ -290,16 +344,15 @@ export function parseConversationMetrics(
     let totalThink = 0;
     let totalResp = 0;
 
-    const validSteps: Array<ReturnType<typeof extractGenMetadataStep> & { idx: number }> = [];
-    for (const row of rows) {
-      const parsed = extractGenMetadataStep(row.data);
+    const validSteps: ParsedMetricRow[] = [];
+    for (const parsed of parsedRows) {
       totalIn += parsed.inTok;
       totalCache += parsed.cacheRead;
       totalOut += parsed.outTok;
       totalThink += parsed.thinkTok;
       totalResp += parsed.respTok;
       if (parsed.ctx > 0 || parsed.outTok > 0) {
-        validSteps.push({ ...parsed, idx: Number(row.idx) });
+        validSteps.push(parsed);
       }
     }
 
@@ -314,6 +367,8 @@ export function parseConversationMetrics(
         rawModelId: '',
         dbCtxLimit: 0,
         contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
+        parsedRows,
+        lastRowIdx: parsedRows[parsedRows.length - 1]?.idx ?? -1,
         payload: emptyPayload
       });
       return emptyPayload;
@@ -341,7 +396,6 @@ export function parseConversationMetrics(
       last.rawModelId,
       last.ctxLimit
     );
-    const latestRowData = rows[rows.length - 1]?.data;
     const contextBreakdown = latestRowData
       ? (extractContextBreakdown(latestRowData, contextLimitTokens) ?? undefined)
       : undefined;
@@ -445,6 +499,8 @@ export function parseConversationMetrics(
       rawModelId: last.rawModelId,
       dbCtxLimit: last.ctxLimit,
       contextLimitTokens,
+      parsedRows,
+      lastRowIdx: parsedRows[parsedRows.length - 1]?.idx ?? -1,
       payload
     });
     return payload;

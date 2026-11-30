@@ -130,6 +130,44 @@ function getFileSignature(filePath: string): { sig: string; mtimeMs: number } | 
   }
 }
 
+function estimateJsonCharLength(val: unknown, depth = 0): number {
+  if (val === null || val === undefined) return 4;
+  if (typeof val === 'string') return val.length + 2;
+  if (typeof val === 'number' || typeof val === 'boolean') return 6;
+  if (depth > 8) return 16;
+  if (Array.isArray(val)) {
+    let total = 2;
+    for (let i = 0; i < val.length; i++) {
+      total += estimateJsonCharLength(val[i], depth + 1) + 1;
+    }
+    return total;
+  }
+  if (typeof val === 'object') {
+    let total = 2;
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      total += k.length + 4 + estimateJsonCharLength(v, depth + 1);
+    }
+    return total;
+  }
+  return 8;
+}
+
+function forEachJsonlLine(rawText: string, visitor: (line: string, lineIdx: number) => void): void {
+  let start = 0;
+  let lineIdx = 0;
+  const len = rawText.length;
+  while (start < len) {
+    let end = rawText.indexOf('\n', start);
+    if (end === -1) end = len;
+    const line = rawText.slice(start, end).trim();
+    if (line.length > 0) {
+      visitor(line, lineIdx);
+    }
+    lineIdx++;
+    start = end + 1;
+  }
+}
+
 function readJsonFileSafe<T>(filePath: string): T | null {
   try {
     if (!fs.existsSync(filePath)) return null;
@@ -298,7 +336,17 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
 
   private readonly fileEntryCache = new Map<string, { fileSig: string; entry: HarnessSessionEntry | null }>();
   private readonly payloadCache = new Map<string, { fileSig: string; payload: HarnessSessionPayload }>();
+  private readonly sessionIndexCache = new Map<string, { fileSig: string; entries: SessionIndexRecord[] }>();
   private readonly convFileMap = new Map<string, DiscoveredSessionFile>();
+  private watchActive = false;
+  private discoveryCache: {
+    scannedAtMs: number;
+    dirty: boolean;
+    files: DiscoveredSessionFile[];
+    indexBySessionId: Map<string, SessionIndexRecord>;
+    fileByConvId: Map<string, DiscoveredSessionFile>;
+    summariesSig: string;
+  } | null = null;
   private historyCache: { sig: string; bySessionId: Map<string, HistoryIndexRecord> } = {
     sig: '',
     bySessionId: new Map()
@@ -375,7 +423,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       this.payloadCache.delete(conversationId);
     }
     this.payloadCache.set(conversationId, { fileSig, payload });
-    if (this.payloadCache.size > 600) {
+    if (this.payloadCache.size > 40) {
       const oldest = this.payloadCache.keys().next().value;
       if (oldest) this.payloadCache.delete(oldest);
     }
@@ -446,11 +494,19 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       if (!projDirent.isDirectory() || projDirent.name.startsWith('.')) continue;
       const projDir = path.join(this.projectsDir, projDirent.name);
 
-      const indexJson = readJsonFileSafe<{ entries?: SessionIndexRecord[] }>(
-        path.join(projDir, 'sessions-index.json')
-      );
-      if (Array.isArray(indexJson?.entries)) {
-        for (const rec of indexJson.entries) {
+      const indexPath = path.join(projDir, 'sessions-index.json');
+      const idxSig = getFileSignature(indexPath);
+      if (idxSig) {
+        const cachedIdx = this.sessionIndexCache.get(indexPath);
+        let idxEntries: SessionIndexRecord[];
+        if (cachedIdx && cachedIdx.fileSig === idxSig.sig) {
+          idxEntries = cachedIdx.entries;
+        } else {
+          const indexJson = readJsonFileSafe<{ entries?: SessionIndexRecord[] }>(indexPath);
+          idxEntries = Array.isArray(indexJson?.entries) ? indexJson.entries : [];
+          this.sessionIndexCache.set(indexPath, { fileSig: idxSig.sig, entries: idxEntries });
+        }
+        for (const rec of idxEntries) {
           if (rec?.sessionId) {
             indexBySessionId.set(rec.sessionId, rec);
           }
@@ -481,12 +537,15 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           });
         } else if (item.isDirectory() && !item.name.startsWith('.')) {
           const subagentsDir = path.join(fullPath, 'subagents');
-          if (!fs.existsSync(subagentsDir)) continue;
           let subFiles: fs.Dirent[] = [];
           try {
             subFiles = fs.readdirSync(subagentsDir, { withFileTypes: true });
           } catch {
             continue;
+          }
+          const subFileNames = new Set<string>();
+          for (const sub of subFiles) {
+            subFileNames.add(sub.name);
           }
           for (const sub of subFiles) {
             if (!sub.isFile() || !SESSION_JSONL_RE.test(sub.name)) continue;
@@ -494,7 +553,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
             const sigInfo = getFileSignature(subPath);
             if (!sigInfo) continue;
             const subBase = sub.name.slice(0, -'.jsonl'.length);
-            const metaPath = path.join(subagentsDir, `${subBase}.meta.json`);
+            const metaFileName = `${subBase}.meta.json`;
             files.push({
               conversationId: `${item.name}__${subBase}`,
               filePath: subPath,
@@ -503,7 +562,9 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
               encodedProjectName: projDirent.name,
               parentConversationId: item.name,
               isSubagent: true,
-              metaPath: fs.existsSync(metaPath) ? metaPath : undefined
+              metaPath: subFileNames.has(metaFileName)
+                ? path.join(subagentsDir, metaFileName)
+                : undefined
             });
           }
         }
@@ -513,14 +574,51 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return { files, indexBySessionId };
   }
 
-  public getSummariesSignature(): string | null {
-    if (!fs.existsSync(this.projectsDir)) return null;
-    const { files } = this.discoverSessionFiles();
+  private static computeSummariesSig(files: DiscoveredSessionFile[]): string {
     if (files.length === 0) return 'empty';
     return files
       .map((f) => `${f.conversationId}:${f.fileSig}`)
       .sort()
       .join('|');
+  }
+
+  private getDiscoverySnapshot(): {
+    files: DiscoveredSessionFile[];
+    indexBySessionId: Map<string, SessionIndexRecord>;
+    summariesSig: string;
+  } {
+    const now = Date.now();
+    if (
+      this.watchActive &&
+      this.discoveryCache &&
+      !this.discoveryCache.dirty &&
+      now - this.discoveryCache.scannedAtMs < 30_000
+    ) {
+      return this.discoveryCache;
+    }
+
+    const { files, indexBySessionId } = this.discoverSessionFiles();
+    const fileByConvId = new Map<string, DiscoveredSessionFile>();
+    for (const f of files) {
+      fileByConvId.set(f.conversationId, f);
+      this.convFileMap.set(f.conversationId, f);
+    }
+    const summariesSig = ClaudeCodeHarnessAdapter.computeSummariesSig(files);
+    const snapshot = {
+      scannedAtMs: now,
+      dirty: false,
+      files,
+      indexBySessionId,
+      fileByConvId,
+      summariesSig
+    };
+    this.discoveryCache = snapshot;
+    return snapshot;
+  }
+
+  public getSummariesSignature(): string | null {
+    if (!fs.existsSync(this.projectsDir)) return null;
+    return this.getDiscoverySnapshot().summariesSig;
   }
 
   private resolveDiscoveredFile(conversationId: string): DiscoveredSessionFile | undefined {
@@ -556,7 +654,6 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
     if (!rawText.trim()) return null;
 
-    const lines = rawText.split('\n');
     let sessionId = '';
     let cwd = '';
     let customTitle = '';
@@ -571,15 +668,14 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     const groupOrder: string[] = [];
     const fallbackTsSec = Math.floor(fallbackMtimeMs / 1000);
 
-    for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-      const line = lines[lineIdx].trim();
-      if (!line || SKIP_NON_CONVERSATION_LINE_RE.test(line)) continue;
+    forEachJsonlLine(rawText, (line, lineIdx) => {
+      if (SKIP_NON_CONVERSATION_LINE_RE.test(line)) return;
 
       let rec: Record<string, unknown>;
       try {
         rec = JSON.parse(line) as Record<string, unknown>;
       } catch {
-        continue;
+        return;
       }
 
       if (!sessionId && typeof rec.sessionId === 'string' && rec.sessionId.trim()) {
@@ -609,7 +705,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           apiRequestStarts.set(reqId, { tsMs: recTsMs, effort: reqEffort });
         }
         if (recTsMs > 0) lastPrecedingEventTsMs = recTsMs;
-        continue;
+        return;
       }
 
       if (rec.type === 'user') {
@@ -627,20 +723,20 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
             }
           }
         }
-        continue;
+        return;
       }
 
       if (rec.type === 'system') {
         if (recTsMs > 0) lastPrecedingEventTsMs = recTsMs;
-        continue;
+        return;
       }
 
       if (rec.type === 'assistant') {
         const msg = rec.message as Record<string, unknown> | undefined;
-        if (!msg) continue;
+        if (!msg) return;
 
         const rawModel = typeof msg.model === 'string' ? msg.model.trim() : '';
-        if (rawModel === '<synthetic>') continue;
+        if (rawModel === '<synthetic>') return;
 
         const msgId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim() : '';
         const reqRef = typeof rec.requestRef === 'string' && rec.requestRef.trim() ? rec.requestRef.trim() : '';
@@ -754,21 +850,14 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
               if (!group.seenToolIds.has(toolId)) {
                 group.seenToolIds.add(toolId);
                 group.tools.push(toolName);
-                let inputLen = 0;
-                if (b.input !== undefined) {
-                  try {
-                    inputLen = JSON.stringify(b.input).length;
-                  } catch {
-                    inputLen = 16;
-                  }
-                }
+                const inputLen = b.input !== undefined ? estimateJsonCharLength(b.input) : 0;
                 group.responseChars += toolName.length + inputLen;
               }
             }
           }
         }
       }
-    }
+    });
 
     const steps: HarnessStepRecord[] = [];
     const userTurnStepIndices: number[] = [];
@@ -885,7 +974,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   public listSessions(): HarnessSessionEntry[] {
     if (!fs.existsSync(this.projectsDir)) return [];
 
-    const { files, indexBySessionId } = this.discoverSessionFiles();
+    const { files, indexBySessionId } = this.getDiscoverySnapshot();
     const historyBySession = this.refreshHistoryCache();
 
     this.convFileMap.clear();
@@ -1092,15 +1181,12 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     let cumAttachmentChars = 0;
     let latestShapeHash = '';
 
-    for (let lineIdx = 0, lines = rawText.split('\n'); lineIdx < lines.length; lineIdx++) {
-      const line = lines[lineIdx].trim();
-      if (!line) continue;
-
+    forEachJsonlLine(rawText, (line, lineIdx) => {
       let rec: Record<string, unknown>;
       try {
         rec = JSON.parse(line) as Record<string, unknown>;
       } catch {
-        continue;
+        return;
       }
 
       if (rec.type === 'api-request-shape') {
@@ -1125,7 +1211,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
             for (const t of shape.tools) {
               if (!t || typeof t !== 'object') continue;
               const name = typeof (t as { name?: unknown }).name === 'string' ? (t as { name: string }).name : '';
-              const chars = JSON.stringify(t).length;
+              const chars = estimateJsonCharLength(t);
               if (name.startsWith('mcp__')) {
                 mcpTools.push({ name, chars });
                 const parts = name.split('__');
@@ -1143,7 +1229,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           });
           latestShapeHash = shapeHash;
         }
-        continue;
+        return;
       }
 
       if (rec.type === 'api-request') {
@@ -1151,32 +1237,30 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
         const sh = typeof rec.shapeHash === 'string' ? rec.shapeHash : '';
         if (id && sh) reqShapeMap.set(id, sh);
         if (sh) latestShapeHash = sh;
-        continue;
+        return;
       }
 
       if (rec.type === 'attachment') {
-        try {
-          cumAttachmentChars += JSON.stringify(rec.attachment || '').length;
-        } catch {}
-        continue;
+        cumAttachmentChars += estimateJsonCharLength(rec.attachment || '');
+        return;
       }
 
       if (rec.type === 'user') {
         const msg = rec.message as Record<string, unknown> | undefined;
         if (msg?.content !== undefined) {
-          try {
-            cumChatChars +=
-              typeof msg.content === 'string' ? msg.content.length : JSON.stringify(msg.content).length;
-          } catch {}
+          cumChatChars +=
+            typeof msg.content === 'string'
+              ? msg.content.length
+              : estimateJsonCharLength(msg.content);
         }
-        continue;
+        return;
       }
 
       if (rec.type === 'assistant') {
         const msg = rec.message as Record<string, unknown> | undefined;
-        if (!msg) continue;
+        if (!msg) return;
         const rawModel = typeof msg.model === 'string' ? msg.model.trim() : '';
-        if (rawModel === '<synthetic>') continue;
+        if (rawModel === '<synthetic>') return;
 
         const msgId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim() : '';
         const reqRef = typeof rec.requestRef === 'string' && rec.requestRef.trim() ? rec.requestRef.trim() : '';
@@ -1220,13 +1304,11 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
             if (!b || typeof b !== 'object') continue;
             const blk = b as Record<string, unknown>;
             if (blk.type === 'tool_use') entry.hasTools = true;
-            try {
-              cumChatChars += JSON.stringify(blk).length;
-            } catch {}
+            cumChatChars += estimateJsonCharLength(blk);
           }
         }
       }
-    }
+    });
 
     const filteredSteps = stepsMeta.filter((s) => s.hasUsage || s.hasTools);
     const target = filteredSteps[genSeq] || filteredSteps[Math.max(0, stepIdx - 1)];
@@ -1321,9 +1403,11 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     if (!fs.existsSync(this.projectsDir)) {
       return () => {};
     }
+    this.watchActive = true;
 
     const emitForFilename = (filename: string | null) => {
       if (!filename) {
+        if (this.discoveryCache) this.discoveryCache.dirty = true;
         onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
         return;
       }
@@ -1339,13 +1423,34 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           convId = parts[parts.length - 1].slice(0, -'.jsonl'.length);
         }
 
-        onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
-        if (convId) {
+        const cachedFile = convId ? this.discoveryCache?.fileByConvId.get(convId) ?? this.convFileMap.get(convId) : undefined;
+        if (convId && cachedFile) {
+          const nextSig = getFileSignature(cachedFile.filePath);
+          if (nextSig) {
+            if (nextSig.sig !== cachedFile.fileSig) {
+              cachedFile.fileSig = nextSig.sig;
+              cachedFile.mtimeMs = nextSig.mtimeMs;
+              if (this.discoveryCache) {
+                this.discoveryCache.summariesSig = ClaudeCodeHarnessAdapter.computeSummariesSig(
+                  this.discoveryCache.files
+                );
+              }
+            }
+          } else if (this.discoveryCache) {
+            this.discoveryCache.dirty = true;
+          }
           onEvent({ harnessId: this.descriptor.id, kind: 'session', sessionId: convId });
+        } else {
+          if (this.discoveryCache) this.discoveryCache.dirty = true;
+          onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
+          if (convId) {
+            onEvent({ harnessId: this.descriptor.id, kind: 'session', sessionId: convId });
+          }
         }
         return;
       }
       if (normalized.endsWith('.meta.json') || normalized.endsWith('sessions-index.json')) {
+        if (this.discoveryCache) this.discoveryCache.dirty = true;
         onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
       }
     };
@@ -1376,6 +1481,8 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
 
     return () => {
+      this.watchActive = false;
+      this.discoveryCache = null;
       while (watchers.length > 0) {
         const w = watchers.pop();
         if (w) {

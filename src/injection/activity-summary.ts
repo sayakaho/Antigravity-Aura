@@ -180,23 +180,38 @@ export function initActivitySummary(enabled: boolean, localeOrPkg?: LocalePackag
   updateAll();
 
   const scheduleUpdate = () => {
-    if (rafId !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
+    if (debounceTimer !== null) return;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          updateAll();
+        });
+      } else {
         updateAll();
-      });
-    } else if (debounceTimer === null) {
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
-        updateAll();
-      }, 50);
-    }
+      }
+    }, 120);
   };
 
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    const observer = new MutationObserver(() => {
-      scheduleUpdate();
+    const observer = new MutationObserver((mutations) => {
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.addedNodes.length === 0) continue;
+        for (let j = 0; j < m.addedNodes.length; j++) {
+          const n = m.addedNodes[j];
+          if (n.nodeType !== 1) continue;
+          const el = n as Element;
+          if (
+            el.getAttribute?.('data-testid') === 'worked-for-collapsible' ||
+            el.querySelector?.('[data-testid="worked-for-collapsible"]')
+          ) {
+            scheduleUpdate();
+            return;
+          }
+        }
+      }
     });
 
     observer.observe(document.body, {

@@ -139,6 +139,19 @@ export function resolveWebLogoPath(): string | null {
   return null;
 }
 
+function writeTextIfChanged(filePath: string, content: string): void {
+  if (!content) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      const st = fs.statSync(filePath);
+      if (st.size === Buffer.byteLength(content, 'utf8') && fs.readFileSync(filePath, 'utf8') === content) {
+        return;
+      }
+    }
+  } catch {}
+  fs.writeFileSync(filePath, content, 'utf8');
+}
+
 export function materializeWebOfflineBundle(opts: {
   userDir: string;
   analyticsEngine: GlobalAnalyticsEngine;
@@ -154,17 +167,22 @@ export function materializeWebOfflineBundle(opts: {
   const webDir = path.join(opts.userDir, 'web');
   fs.mkdirSync(webDir, { recursive: true });
 
-  const webHtml = readWebAssetText('index.html');
-  const webJs = readWebAssetText('web.js');
-  const webCss = readWebAssetText('web.css');
-
-  if (webHtml) fs.writeFileSync(path.join(webDir, 'index.html'), webHtml, 'utf8');
-  if (webJs) fs.writeFileSync(path.join(webDir, 'web.js'), webJs, 'utf8');
-  if (webCss) fs.writeFileSync(path.join(webDir, 'web.css'), webCss, 'utf8');
+  writeTextIfChanged(path.join(webDir, 'index.html'), readWebAssetText('index.html'));
+  writeTextIfChanged(path.join(webDir, 'web.js'), readWebAssetText('web.js'));
+  writeTextIfChanged(path.join(webDir, 'web.css'), readWebAssetText('web.css'));
 
   const logoSrc = resolveWebLogoPath();
   if (logoSrc) {
-    fs.copyFileSync(logoSrc, path.join(webDir, 'logo.webp'));
+    const logoDest = path.join(webDir, 'logo.webp');
+    try {
+      const srcStat = fs.statSync(logoSrc);
+      const destStat = fs.existsSync(logoDest) ? fs.statSync(logoDest) : null;
+      if (!destStat || destStat.size !== srcStat.size || destStat.mtimeMs < srcStat.mtimeMs) {
+        fs.copyFileSync(logoSrc, logoDest);
+      }
+    } catch {
+      fs.copyFileSync(logoSrc, logoDest);
+    }
   }
 
   const accountsData = {

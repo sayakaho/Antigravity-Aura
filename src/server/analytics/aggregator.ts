@@ -23,12 +23,14 @@ import type {
   ProjectStatItem,
   RangePerfFields,
   SubagentDailyStat,
-  SubagentStatItem
+  SubagentStatItem,
+  TurnLatencySample
 } from '../../types';
 import {
   accumulateAccountDailyStat,
   accumulateAccountHourlyStat,
-  accumulateModelDailyStat
+  accumulateModelDailyStat,
+  shiftDateKey
 } from './session-loader';
 import type { CacheEntry, ModelBucket } from './types';
 
@@ -130,6 +132,26 @@ export interface BuildOverviewOptions {
   homeDir: string;
 }
 
+const MAX_RECENT_LATENCY_SAMPLES_PER_DAY = 120;
+const MAX_HISTORIC_LATENCY_SAMPLES_PER_DAY = 24;
+const RECENT_LATENCY_WINDOW_DAYS = 14;
+const HOURLY_OVERVIEW_WINDOW_DAYS = 7;
+const TPS_HIST_FAST_MAX = 2000;
+
+function downsampleLatencySamples(
+  samples: TurnLatencySample[],
+  maxPoints = MAX_RECENT_LATENCY_SAMPLES_PER_DAY
+): TurnLatencySample[] {
+  if (samples.length <= maxPoints) return samples;
+  if (maxPoints <= 1) return [samples[0]];
+  const out: TurnLatencySample[] = [];
+  const step = samples.length / maxPoints;
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(samples[Math.floor(i * step)]);
+  }
+  return out;
+}
+
 export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalyticsOverview {
   const { summaries, sessionTree, entries, accountTracker, quotaTracker, homeDir } = opts;
 
@@ -142,7 +164,9 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
   let ttftCount = 0;
   let globalEffOutTokens = 0;
   let globalEffSeconds = 0;
-  const globalTpsList: number[] = [];
+  const tpsCounts = new Uint32Array(TPS_HIST_FAST_MAX + 1);
+  let tpsOverflow: Map<number, number> | null = null;
+  let totalTpsCount = 0;
   let globalTurnDurSum = 0;
   let globalValidTurnCount = 0;
 
@@ -185,7 +209,16 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
       ttftCount++;
     }
     if (entry.tpsList && entry.tpsList.length > 0) {
-      globalTpsList.push(...entry.tpsList);
+      for (let i = 0; i < entry.tpsList.length; i++) {
+        const v = Math.round(entry.tpsList[i]);
+        if (v >= 0 && v <= TPS_HIST_FAST_MAX) {
+          tpsCounts[v] += 1;
+        } else {
+          if (!tpsOverflow) tpsOverflow = new Map<number, number>();
+          tpsOverflow.set(v, (tpsOverflow.get(v) || 0) + 1);
+        }
+        totalTpsCount += 1;
+      }
     }
     if (entry.effSec && entry.effSec > 0) {
       globalEffOutTokens += entry.effOutTok || 0;
@@ -581,9 +614,48 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
 
   const avgRate = computeWeightedTps(globalEffOutTokens, globalEffSeconds);
   let p50Rate = avgRate;
-  if (globalTpsList.length > 0) {
-    globalTpsList.sort((a, b) => a - b);
-    p50Rate = globalTpsList[Math.floor(globalTpsList.length * 0.5)];
+  if (totalTpsCount > 0) {
+    const targetIdx = Math.floor(totalTpsCount * 0.5);
+    let seen = 0;
+    let found = false;
+    if (tpsOverflow) {
+      const negKeys = Array.from(tpsOverflow.keys())
+        .filter((k) => k < 0)
+        .sort((a, b) => a - b);
+      for (const k of negKeys) {
+        seen += tpsOverflow.get(k) || 0;
+        if (seen > targetIdx) {
+          p50Rate = k;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (!found) {
+      for (let v = 0; v <= TPS_HIST_FAST_MAX; v++) {
+        const c = tpsCounts[v];
+        if (c > 0) {
+          seen += c;
+          if (seen > targetIdx) {
+            p50Rate = v;
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!found && tpsOverflow) {
+      const posKeys = Array.from(tpsOverflow.keys())
+        .filter((k) => k > TPS_HIST_FAST_MAX)
+        .sort((a, b) => a - b);
+      for (const k of posKeys) {
+        seen += tpsOverflow.get(k) || 0;
+        if (seen > targetIdx) {
+          p50Rate = k;
+          break;
+        }
+      }
+    }
   }
 
   const avgTurnLatency =
@@ -608,12 +680,49 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     tokenCount: p.tokenCount
   }));
 
-  const timeRangeSeries = Object.values(dateSeries).sort((a, b) =>
-    a.date.localeCompare(b.date)
-  );
-  const hourlySeries = Object.values(hourSeries).sort((a, b) =>
-    a.hourKey.localeCompare(b.hourKey)
-  );
+  const sortedDatesDescKeys = Object.keys(dateSeries).sort();
+  const latestDateKey =
+    sortedDatesDescKeys.length > 0 ? sortedDatesDescKeys[sortedDatesDescKeys.length - 1] : '';
+  const latencyRecentCutoffKey = latestDateKey
+    ? shiftDateKey(latestDateKey, -(RECENT_LATENCY_WINDOW_DAYS - 1))
+    : '';
+
+  const timeRangeSeries = Object.values(dateSeries)
+    .map((pt) => {
+      if (!pt.latencySamples || pt.latencySamples.length === 0) return pt;
+      const cap =
+        !latencyRecentCutoffKey || pt.date >= latencyRecentCutoffKey
+          ? MAX_RECENT_LATENCY_SAMPLES_PER_DAY
+          : MAX_HISTORIC_LATENCY_SAMPLES_PER_DAY;
+      return pt.latencySamples.length > cap
+        ? { ...pt, latencySamples: downsampleLatencySamples(pt.latencySamples, cap) }
+        : pt;
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  const sortedHourKeys = Object.keys(hourSeries).sort();
+  const latestHourDateKey =
+    sortedHourKeys.length > 0 ? sortedHourKeys[sortedHourKeys.length - 1].slice(0, 10) : '';
+  const hourlyCutoffDateKey = latestHourDateKey
+    ? shiftDateKey(latestHourDateKey, -(HOURLY_OVERVIEW_WINDOW_DAYS - 1))
+    : '';
+
+  const hourlySeries = Object.values(hourSeries)
+    .filter((h) => !hourlyCutoffDateKey || h.hourKey.slice(0, 10) >= hourlyCutoffDateKey)
+    .sort((a, b) => a.hourKey.localeCompare(b.hourKey));
+
+  if (hourlyCutoffDateKey) {
+    for (const hKey of Object.keys(globalHourlyModelStats)) {
+      if (hKey.slice(0, 10) < hourlyCutoffDateKey) {
+        delete globalHourlyModelStats[hKey];
+      }
+    }
+    for (const hKey of Object.keys(globalHourlyAccountStats)) {
+      if (hKey.slice(0, 10) < hourlyCutoffDateKey) {
+        delete globalHourlyAccountStats[hKey];
+      }
+    }
+  }
 
   const modelDistribution = Object.values(globalModelMap)
     .filter(

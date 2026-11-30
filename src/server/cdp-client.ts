@@ -30,6 +30,7 @@ interface AttachedTargetEntry {
   title: string;
   url: string;
   ws: WebSocket;
+  lastInjectCheckMs: number;
   send: (method: string, params?: Record<string, unknown>) => Promise<any>;
   inject: () => Promise<boolean>;
   checkAndInject: () => Promise<void>;
@@ -286,9 +287,14 @@ export class CdpManager {
               source: snap.injectScript
             });
             await existing.inject();
+            existing.lastInjectCheckMs = Date.now();
             await existing.syncMetricsForSession(true);
           } else {
-            await existing.checkAndInject();
+            const now = Date.now();
+            if (now - existing.lastInjectCheckMs >= 10_000) {
+              existing.lastInjectCheckMs = now;
+              await existing.checkAndInject();
+            }
           }
           await existing.syncMetricsForSession(false);
         }
@@ -551,6 +557,7 @@ export class CdpManager {
             title: target.title || '',
             url: target.url || '',
             ws,
+            lastInjectCheckMs: Date.now(),
             send,
             inject,
             checkAndInject,

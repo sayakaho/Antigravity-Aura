@@ -544,6 +544,9 @@ export class AuraWebAppElement extends LitElement {
   private readonly visitedTabs = new Set<WebTab>();
   private mediaQuery: MediaQueryList | null = null;
   private onMediaChange = () => this.syncRootThemeSurface();
+  private lastThemeSyncKey = '';
+  private cachedBreaksSessionRef: SessionAnalyticsData | null = null;
+  private cachedRecentBreaks = 0;
 
   declare activeTab: WebTab;
   declare railExpanded: boolean;
@@ -605,8 +608,12 @@ export class AuraWebAppElement extends LitElement {
     this.mediaQuery = null;
   }
 
-  updated(): void {
-    this.syncRootThemeSurface();
+  updated(changedProps: Map<PropertyKey, unknown>): void {
+    const themeKey = `${this.seedColor}|${this.scheme}`;
+    if (changedProps.has('seedColor') || changedProps.has('scheme') || themeKey !== this.lastThemeSyncKey) {
+      this.lastThemeSyncKey = themeKey;
+      this.syncRootThemeSurface();
+    }
   }
 
   private syncRootThemeSurface() {
@@ -797,9 +804,13 @@ export class AuraWebAppElement extends LitElement {
   render() {
     const info = this.client.getRuntimeInfo();
     const ov = this.overview;
-    const recentBreaks = this.sessionData?.steps?.length
-      ? buildSessionOverviewSeries(this.sessionData.steps).filter((s) => s.isCacheBreak).length
-      : 0;
+    if (this.sessionData !== this.cachedBreaksSessionRef) {
+      this.cachedBreaksSessionRef = this.sessionData;
+      this.cachedRecentBreaks = this.sessionData?.steps?.length
+        ? buildSessionOverviewSeries(this.sessionData.steps).filter((s) => s.isCacheBreak).length
+        : 0;
+    }
+    const recentBreaks = this.cachedRecentBreaks;
     const modeLabel =
       this.mode === 'live'
         ? this.standalone

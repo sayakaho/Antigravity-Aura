@@ -180,6 +180,7 @@ export class ModelPricingRegistry {
   private inFlightFetch: Promise<boolean> | null = null;
   private inFlightModelsFetch: Promise<void> | null = null;
   private modelsLoaded = false;
+  private lastModelsFetchAttemptMs = 0;
   private storagePath?: string;
   private availableModelIds: string[] = OFFICIAL_AVAILABLE_MODEL_IDS;
   private availableModelNames = new Map<string, string>();
@@ -204,6 +205,8 @@ export class ModelPricingRegistry {
 
   public async ensureAvailableModelsLoaded(): Promise<void> {
     if (this.modelsLoaded) return;
+    const now = Date.now();
+    if (now - this.lastModelsFetchAttemptMs < 30_000) return;
     await this.fetchAvailableModels();
   }
 
@@ -298,6 +301,7 @@ export class ModelPricingRegistry {
     if (this.inFlightModelsFetch) {
       return this.inFlightModelsFetch;
     }
+    this.lastModelsFetchAttemptMs = Date.now();
 
     const lsAddress =
       typeof process !== 'undefined'

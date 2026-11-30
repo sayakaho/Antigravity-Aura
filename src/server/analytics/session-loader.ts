@@ -29,6 +29,71 @@ import type {
 
 export type { CacheEntry, ModelBucket, TokenBreakdown };
 
+const MAX_SESSION_DAY_LATENCY_SAMPLES = 60;
+const MAX_HISTORIC_SESSION_DAY_LATENCY_SAMPLES = 24;
+
+export function shiftDateKey(dateKey: string, deltaDays: number): string {
+  const parts = dateKey.split('-');
+  if (parts.length !== 3) return dateKey;
+  const ms =
+    Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])) + deltaDays * 86_400_000;
+  if (!Number.isFinite(ms)) return dateKey;
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function downsampleSessionDayLatencySamples(
+  samples: TurnLatencySample[],
+  maxPoints = MAX_SESSION_DAY_LATENCY_SAMPLES
+): TurnLatencySample[] {
+  if (samples.length <= maxPoints) return samples;
+  if (maxPoints <= 1) return [samples[0]];
+  const out: TurnLatencySample[] = [];
+  const lastIdx = samples.length - 1;
+  for (let i = 0; i < maxPoints; i++) {
+    const idx = Math.round((i * lastIdx) / (maxPoints - 1));
+    out.push(samples[idx]);
+  }
+  return out;
+}
+
+export function capDailyLatencySamplesMap(
+  map: Record<string, TurnLatencySample[]>,
+  maxPerDay = MAX_SESSION_DAY_LATENCY_SAMPLES,
+  recentCutoffDateKey?: string,
+  historicMaxPerDay = MAX_HISTORIC_SESSION_DAY_LATENCY_SAMPLES
+): boolean {
+  let modified = false;
+  for (const [dateKey, list] of Object.entries(map)) {
+    if (!Array.isArray(list)) continue;
+    const cap =
+      recentCutoffDateKey && dateKey < recentCutoffDateKey ? historicMaxPerDay : maxPerDay;
+    if (list.length > cap) {
+      map[dateKey] = downsampleSessionDayLatencySamples(list, cap);
+      modified = true;
+    }
+  }
+  return modified;
+}
+
+export function pruneOldHourlyRecords(
+  map: Record<string, unknown> | undefined,
+  cutoffDateKey: string
+): boolean {
+  if (!map || !cutoffDateKey) return false;
+  let modified = false;
+  for (const hourKey of Object.keys(map)) {
+    if (hourKey.slice(0, 10) < cutoffDateKey) {
+      delete map[hourKey];
+      modified = true;
+    }
+  }
+  return modified;
+}
+
 export function createEmptyBreakdown(): TokenBreakdown {
   return {
     inTok: 0,
@@ -480,6 +545,8 @@ export function buildCacheEntryFromPayload(
     }
   }
 
+  capDailyLatencySamplesMap(dailyLatencySamples);
+
   return {
     sig,
     source,
@@ -816,6 +883,8 @@ export function parseSessionCacheEntry(
         });
       }
     }
+
+    capDailyLatencySamplesMap(dailyLatencySamples);
 
     return {
       sig,

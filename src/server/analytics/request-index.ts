@@ -332,6 +332,8 @@ export class RequestIndexStore {
         PRAGMA synchronous = NORMAL;
         PRAGMA temp_store = MEMORY;
         PRAGMA busy_timeout = 3000;
+        PRAGMA wal_autocheckpoint = 1000;
+        PRAGMA journal_size_limit = 8388608;
 
         CREATE TABLE IF NOT EXISTS schema_meta (
           key TEXT PRIMARY KEY,
@@ -376,6 +378,9 @@ export class RequestIndexStore {
     if (this.db) {
       try {
         this.db.flushToDisk?.();
+        try {
+          this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+        } catch {}
         this.db.close();
       } catch {}
       this.db = null;
@@ -409,6 +414,15 @@ export class RequestIndexStore {
 
     const activeConvIds = new Set<string>();
     const deleteReqStmt = db.prepare('DELETE FROM requests WHERE conversation_id = ?');
+    const deleteTailReqStmt = db.prepare(
+      'DELETE FROM requests WHERE conversation_id = ? AND gen_seq >= ?'
+    );
+    const countReqStmt = db.prepare(
+      'SELECT COUNT(*) AS cnt, COALESCE(MAX(gen_seq), -1) AS maxSeq FROM requests WHERE conversation_id = ?'
+    );
+    const tailRowsStmt = db.prepare(
+      'SELECT gen_seq, step_idx, conversation_title, project_key, in_tok, out_tok, cache_read FROM requests WHERE conversation_id = ? ORDER BY gen_seq DESC LIMIT 2'
+    );
     const deleteSyncStmt = db.prepare('DELETE FROM session_sync_state WHERE conversation_id = ?');
     const upsertSyncStmt = db.prepare(
       'INSERT OR REPLACE INTO session_sync_state (conversation_id, source, sig, last_synced_ts) VALUES (?, ?, ?, ?)'
@@ -511,11 +525,48 @@ export class RequestIndexStore {
         const projInfo = resolveSummaryProjectInfo(summaryForProject, homeDir);
         const title = (summary.title || '').trim() || convId.slice(0, 8);
 
+        let startIdx = 0;
+        let tailDeleteFromSeq: number | null = null;
+        if (parsedSteps.length >= 2) {
+          const cntRow = countReqStmt.get(convId) as { cnt?: number; maxSeq?: number } | undefined;
+          const existingCnt = Number(cntRow?.cnt || 0);
+          const existingMaxSeq = Number(cntRow?.maxSeq ?? -1);
+          if (
+            existingCnt >= 2 &&
+            parsedSteps.length >= existingCnt &&
+            existingMaxSeq === parsedSteps[existingCnt - 1]?.genSeq
+          ) {
+            const tailRows = tailRowsStmt.all(convId) as Array<Record<string, any>>;
+            const lastRow = tailRows?.[0];
+            const prevRow = tailRows?.[1];
+            const prevStep = parsedSteps[existingCnt - 2];
+            if (
+              lastRow &&
+              prevRow &&
+              Number(lastRow.gen_seq) === existingMaxSeq &&
+              Number(prevRow.gen_seq) === prevStep.genSeq &&
+              Number(prevRow.step_idx) === prevStep.stepIdx &&
+              String(prevRow.conversation_title || '') === title &&
+              String(prevRow.project_key || '') === projInfo.projectKey &&
+              Number(prevRow.in_tok) === prevStep.step.inTok &&
+              Number(prevRow.out_tok) === prevStep.step.outTok &&
+              Number(prevRow.cache_read) === prevStep.step.cacheRead
+            ) {
+              startIdx = existingCnt - 1;
+              tailDeleteFromSeq = existingMaxSeq;
+            }
+          }
+        }
+
         db.exec('BEGIN IMMEDIATE');
         try {
-          runStmt(deleteReqStmt, convId);
+          if (tailDeleteFromSeq !== null) {
+            runStmt(deleteTailReqStmt, convId, tailDeleteFromSeq);
+          } else {
+            runStmt(deleteReqStmt, convId);
+          }
 
-          for (let i = 0; i < parsedSteps.length; i++) {
+          for (let i = startIdx; i < parsedSteps.length; i++) {
             const st = parsedSteps[i];
             const stepTools = st.step.tools.slice(0, 12);
 
@@ -637,6 +688,9 @@ export class RequestIndexStore {
 
     if (anyMutated) {
       db.flushToDisk?.();
+      try {
+        db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+      } catch {}
     }
     this.lastSyncKey = input.syncKey;
     return anyMutated;

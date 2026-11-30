@@ -24,6 +24,7 @@ if (typeof window !== 'undefined') {
 
 const origTextMap = new WeakMap<Node, string>();
 const origAttrMap = new WeakMap<Element, Record<string, string>>();
+let hasAppliedNonDefaultLang = currentLang !== 'default';
 
 export const PANEL_TRANSLATIONS_ZH: PanelTranslations = {
   "* Client-side toggles only. Feature availability depends on Google server-side support.": "* 仅为客户端功能开关，具体特性是否可用取决于 Google 服务端支持。",
@@ -920,9 +921,16 @@ export function applyPanelTranslations(language?: AuraConfig['language']): void 
   if (language) {
     currentLang =
       language === 'zh-CN' || language === 'ja-JP' || language === 'ko-KR' ? language : 'default';
+    if (currentLang !== 'default') {
+      hasAppliedNonDefaultLang = true;
+    }
     try {
       window.localStorage?.setItem('aura.panel.language', currentLang);
     } catch {}
+  }
+
+  if (currentLang === 'default' && !hasAppliedNonDefaultLang) {
+    return;
   }
 
   if (
@@ -934,6 +942,9 @@ export function applyPanelTranslations(language?: AuraConfig['language']): void 
   }
 
   const dict = getPanelDictionary(currentLang);
+  if (dict) {
+    hasAppliedNonDefaultLang = true;
+  }
   const root = document.querySelector('.settings-container');
   if (!root) return;
 
@@ -944,9 +955,17 @@ export function applyPanelTranslations(language?: AuraConfig['language']): void 
       acceptNode(node) {
         if (node.nodeType === Node.ELEMENT_NODE) {
           const el = node as Element;
+          const tag = el.tagName?.toUpperCase();
           if (
-            el.tagName === 'SCRIPT' ||
-            el.tagName === 'STYLE' ||
+            tag === 'SCRIPT' ||
+            tag === 'STYLE' ||
+            tag === 'SVG' ||
+            el.hasAttribute?.('data-ag-no-i18n') ||
+            el.classList?.contains('quota-heatmap-grid') ||
+            el.classList?.contains('chart-stage') ||
+            el.id === 'analytics-activity-chart' ||
+            el.id === 'analytics-model-tps-chart' ||
+            el.id === 'analytics-latency-ttft-chart' ||
             el.id === 'select-language' ||
             el.id === 'select-font-sans-primary' ||
             el.id === 'select-font-sans-fallback' ||

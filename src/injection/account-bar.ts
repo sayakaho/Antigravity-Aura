@@ -590,24 +590,27 @@ function ensurePopoverDom(): void {
 
 
 
-  // Close on outside click
-  document.addEventListener('click', (e) => {
-    if (!isPopoverOpen) return;
-    const target = e.target as HTMLElement | null;
-    if (
-      !target?.closest('#ag-gaccount-popover') &&
-      !target?.closest('#ag-sidebar-account-btn')
-    ) {
-      closePopover();
-    }
-  });
+  // Close on outside click & Escape (bind once globally across hot re-injections)
+  const win = window as any;
+  if (!win.__ag_gaccount_doc_listeners_bound) {
+    win.__ag_gaccount_doc_listeners_bound = true;
+    document.addEventListener('click', (e) => {
+      if (!isPopoverOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        !target?.closest('#ag-gaccount-popover') &&
+        !target?.closest('#ag-sidebar-account-btn')
+      ) {
+        closePopover();
+      }
+    });
 
-  // Close on Escape
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isPopoverOpen) {
-      closePopover();
-    }
-  });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && isPopoverOpen) {
+        closePopover();
+      }
+    });
+  }
 }
 
 /**
@@ -682,6 +685,21 @@ export function mountSidebarAccountButton(): void {
  */
 export function initHostAccountBridge(): void {
   const win = window as any;
+  if (win.__ag_account_probe_interval) {
+    clearInterval(win.__ag_account_probe_interval);
+    win.__ag_account_probe_interval = null;
+  }
+  if (win.__ag_account_bar_observer) {
+    try {
+      win.__ag_account_bar_observer.disconnect();
+    } catch {}
+    win.__ag_account_bar_observer = null;
+  }
+  if (win.__ag_account_bar_mount_timer) {
+    clearTimeout(win.__ag_account_bar_mount_timer);
+    win.__ag_account_bar_mount_timer = null;
+  }
+
   win.__ag_render_accounts = (data: AccountsVaultPayload) => {
     if (data && Array.isArray(data.accounts)) {
       if (
@@ -701,16 +719,36 @@ export function initHostAccountBridge(): void {
   mountSidebarAccountButton();
 
   // Periodic subtle probe to catch profile changes / dynamic login transitions
-  setInterval(() => {
+  win.__ag_account_probe_interval = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return;
     probeAndSyncProfile();
-  }, 3000);
+  }, 4000);
 
-  // Watch for sidebar DOM changes (e.g. navigation / React re-renders)
-  const observer = new MutationObserver(() => {
-    if (!document.getElementById('ag-sidebar-account-btn') && document.querySelector('[data-testid="settings-button"]')) {
-      mountSidebarAccountButton();
-    }
-  });
+  // Watch for sidebar DOM changes (e.g. navigation / React re-renders) with debounce
+  const scheduleMountCheck = () => {
+    if (win.__ag_account_bar_mount_timer) return;
+    win.__ag_account_bar_mount_timer = setTimeout(() => {
+      win.__ag_account_bar_mount_timer = null;
+      if (
+        !document.getElementById('ag-sidebar-account-btn') &&
+        document.querySelector('[data-testid="settings-button"]')
+      ) {
+        mountSidebarAccountButton();
+      }
+    }, 150);
+  };
 
-  observer.observe(document.body, { childList: true, subtree: true });
+  const observerTarget = document.querySelector('aside') || document.body;
+  if (observerTarget && typeof MutationObserver !== 'undefined') {
+    const observer = new MutationObserver((mutations) => {
+      for (let i = 0; i < mutations.length; i++) {
+        if (mutations[i].addedNodes.length > 0 || mutations[i].removedNodes.length > 0) {
+          scheduleMountCheck();
+          return;
+        }
+      }
+    });
+    observer.observe(observerTarget, { childList: true, subtree: true });
+    win.__ag_account_bar_observer = observer;
+  }
 }

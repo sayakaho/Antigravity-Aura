@@ -26,6 +26,7 @@ import {
   buildYAxisGridSvg,
   computeNiceYScale,
   computePercentile,
+  hasRenderedCacheKey,
   positionTooltipNearAnchor,
   renderEmptyChartCard,
   setRenderedHtmlIfChanged,
@@ -267,6 +268,12 @@ function renderSessionOverviewArea(
   const totalTurns = steps.length;
   if (totalTurns === 0) return;
 
+  const lastStep = steps[steps.length - 1];
+  const dataKey = `ov:${session.cascadeId}:${totalTurns}:${session.totalTokens.total}:${lastStep?.inTok ?? 0}:${lastStep?.outTok ?? 0}:${lastStep?.cacheRead ?? 0}:${lastStep?.totDur ?? 0}:${range}:${rangeTitle}:${sessionViewMode}`;
+  if (hasRenderedCacheKey(chartWrapper, dataKey)) {
+    return;
+  }
+
   const sanitizedSteps = buildSessionOverviewSeries(steps);
 
   const rawMax = sanitizedSteps.reduce((m, s) => Math.max(m, s.effectiveCtx), 0);
@@ -427,8 +434,6 @@ function renderSessionOverviewArea(
     </div>
   `;
 
-  const lastStep = steps[steps.length - 1];
-  const dataKey = `${html}\0${session.cascadeId}:${steps.length}:${session.totalTokens.total}:${lastStep?.outTok ?? 0}:${lastStep?.totDur ?? 0}`;
   if (!setRenderedHtmlIfChanged(chartWrapper, html, dataKey)) {
     return;
   }
@@ -844,11 +849,11 @@ function renderStandardTimelineChart(
   `;
 
   const colSum = columns.reduce(
-    (sum, c) => sum + c.inputTok + c.outTok + c.cacheRead + c.requests,
+    (sum, c) => sum + c.inputTok + c.outTok + c.cacheRead + c.requests + (c.ctx || 0),
     0
   );
   const lastCol = columns[columns.length - 1];
-  const dataKey = `${html}\0${columns.length}:${colSum}:${lastCol?.subText ?? ''}:${focusColumnIdx ?? ''}:${activeSessionData?.cascadeId ?? ''}`;
+  const dataKey = `tl:${range}:${rangeTitle}:${isSession ? '1' : '0'}:${sessionViewMode}:${columns.length}:${colSum}:${lastCol?.label ?? ''}:${lastCol?.subText ?? ''}:${focusColumnIdx ?? ''}:${activeSessionData?.cascadeId ?? ''}`;
   if (!setRenderedHtmlIfChanged(chartWrapper, html, dataKey)) {
     return;
   }
@@ -912,88 +917,99 @@ function attachStandardTimelineTooltipListeners(
 
   let activeIdx = -1;
 
-  chartWrapper.querySelectorAll('.chart-column-group').forEach((group) => {
-    group.addEventListener('mouseenter', () => {
-      const target = group as SVGElement;
-      const idx = Number(target.getAttribute('data-idx') || '-1');
-      if (idx < 0 || idx >= columns.length || idx === activeIdx) return;
-      activeIdx = idx;
+  const activateBarGroup = (target: SVGElement) => {
+    const idx = Number(target.getAttribute('data-idx') || '-1');
+    if (idx < 0 || idx >= columns.length || idx === activeIdx) return;
+    activeIdx = idx;
 
-      if (focusBand) {
-        focusBand.style.display = 'none';
-      }
+    if (focusBand) {
+      focusBand.style.display = 'none';
+    }
 
-      const col = columns[idx];
-      const total = col.inputTok + col.outTok + col.cacheRead;
-      const slotX = parseFloat(target.getAttribute('data-slot-x') || '0');
-      const slotW = parseFloat(target.getAttribute('data-slot-w') || '0');
+    const col = columns[idx];
+    const total = col.inputTok + col.outTok + col.cacheRead;
+    const slotX = parseFloat(target.getAttribute('data-slot-x') || '0');
+    const slotW = parseFloat(target.getAttribute('data-slot-w') || '0');
 
-      if (hoverBand) {
-        hoverBand.setAttribute('x', String(slotX));
-        hoverBand.setAttribute('width', String(slotW));
-        hoverBand.style.display = 'block';
-        hoverBand.style.opacity = '1';
-      }
+    if (hoverBand) {
+      hoverBand.setAttribute('x', String(slotX));
+      hoverBand.setAttribute('width', String(slotW));
+      hoverBand.style.display = 'block';
+      hoverBand.style.opacity = '1';
+    }
 
-      const ctxRowHtml = col.ctx
-        ? `
-          <div class="tooltip-row ctx-row">
-            <span class="tooltip-dot" style="background: #3B82F6"></span>
-            <span class="tooltip-label">Context Window</span>
-            <span class="tooltip-val">${formatCompactNumber(col.ctx)} (${formatFullNumber(col.ctx)})</span>
-          </div>
-        `
-        : '';
-
-      tooltip.innerHTML = `
-        <div class="tooltip-header">${escapeHtml(col.tooltipHeader)}</div>
-        ${ctxRowHtml}
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: var(--aura-primary)"></span>
-          <span class="tooltip-label">Output Tokens</span>
-          <span class="tooltip-val">${formatFullNumber(col.outTok)}</span>
+    const ctxRowHtml = col.ctx
+      ? `
+        <div class="tooltip-row ctx-row">
+          <span class="tooltip-dot" style="background: #3B82F6"></span>
+          <span class="tooltip-label">Context Window</span>
+          <span class="tooltip-val">${formatCompactNumber(col.ctx)} (${formatFullNumber(col.ctx)})</span>
         </div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #6366F1"></span>
-          <span class="tooltip-label">Input Tokens</span>
-          <span class="tooltip-val">${formatFullNumber(col.inputTok)}</span>
-        </div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #00A67E"></span>
-          <span class="tooltip-label">Cache Read</span>
-          <span class="tooltip-val">${formatFullNumber(col.cacheRead)}</span>
-        </div>
-        <div class="tooltip-divider"></div>
-        <div class="tooltip-row total-row">
-          <span class="tooltip-label">Total Tokens</span>
-          <span class="tooltip-val">${formatFullNumber(total)}</span>
-        </div>
-        <div class="tooltip-subline">${(() => {
-          const reqCount = total > 0 ? col.requests || 1 : col.requests;
-          return `${formatFullNumber(reqCount)} ${reqCount === 1 ? 'generation request' : 'generation requests'}`;
-        })()}${col.subText ? ' · ' + escapeHtml(col.subText) : ''}</div>
-      `;
+      `
+      : '';
 
-      tooltip.style.display = 'block';
-      tooltip.style.opacity = '1';
+    tooltip.innerHTML = `
+      <div class="tooltip-header">${escapeHtml(col.tooltipHeader)}</div>
+      ${ctxRowHtml}
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: var(--aura-primary)"></span>
+        <span class="tooltip-label">Output Tokens</span>
+        <span class="tooltip-val">${formatFullNumber(col.outTok)}</span>
+      </div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #6366F1"></span>
+        <span class="tooltip-label">Input Tokens</span>
+        <span class="tooltip-val">${formatFullNumber(col.inputTok)}</span>
+      </div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #00A67E"></span>
+        <span class="tooltip-label">Cache Read</span>
+        <span class="tooltip-val">${formatFullNumber(col.cacheRead)}</span>
+      </div>
+      <div class="tooltip-divider"></div>
+      <div class="tooltip-row total-row">
+        <span class="tooltip-label">Total Tokens</span>
+        <span class="tooltip-val">${formatFullNumber(total)}</span>
+      </div>
+      <div class="tooltip-subline">${(() => {
+        const reqCount = total > 0 ? col.requests || 1 : col.requests;
+        return `${formatFullNumber(reqCount)} ${reqCount === 1 ? 'generation request' : 'generation requests'}`;
+      })()}${col.subText ? ' · ' + escapeHtml(col.subText) : ''}</div>
+    `;
 
-      const stageRect = stage.getBoundingClientRect();
-      const bandEl = (target.querySelector('.bar-bg-band') || target) as SVGGraphicsElement;
-      const bandRect = bandEl.getBoundingClientRect();
-      const bandLeft = bandRect.left - stageRect.left + stage.scrollLeft;
-      const bandRight = bandRect.right - stageRect.left + stage.scrollLeft;
+    tooltip.style.display = 'block';
+    tooltip.style.opacity = '1';
 
-      positionTooltipNearAnchor({
-        tooltip,
-        stageWidth: stageRect.width,
-        stageHeight: stageRect.height,
-        viewLeft: stage.scrollLeft,
-        anchorLeft: bandLeft,
-        anchorRight: bandRight,
-        preferredTop: 10
+    const stageRect = stage.getBoundingClientRect();
+    const bandEl = (target.querySelector('.bar-bg-band') || target) as SVGGraphicsElement;
+    const bandRect = bandEl.getBoundingClientRect();
+    const bandLeft = bandRect.left - stageRect.left + stage.scrollLeft;
+    const bandRight = bandRect.right - stageRect.left + stage.scrollLeft;
+
+    positionTooltipNearAnchor({
+      tooltip,
+      stageWidth: stageRect.width,
+      stageHeight: stageRect.height,
+      viewLeft: stage.scrollLeft,
+      anchorLeft: bandLeft,
+      anchorRight: bandRight,
+      preferredTop: 10
+    });
+  };
+
+  if (typeof Element !== 'undefined' && stage instanceof Element) {
+    stage.addEventListener('mouseover', (e) => {
+      const target = (e.target as Element | null)?.closest?.('.chart-column-group') as SVGElement | null;
+      if (!target) return;
+      activateBarGroup(target);
+    });
+  } else {
+    chartWrapper.querySelectorAll('.chart-column-group').forEach((group) => {
+      group.addEventListener('mouseenter', () => {
+        activateBarGroup(group as SVGElement);
       });
     });
-  });
+  }
 
   stage.addEventListener('mouseleave', () => {
     activeIdx = -1;
@@ -1631,7 +1647,8 @@ export function renderModelTpsChart(
     (sum, s) => sum + s.items.reduce((acc, item) => acc + item.tps + item.reqs, 0),
     0
   );
-  if (!setRenderedHtmlIfChanged(chartWrapper, html, `${html}\0${slotMeta.length}:${slotSum}`)) {
+  const tpsKey = `tps:${range}:${subtitle}:${series.length}:${slotMeta.length}:${slotSum}:${slotMeta[0]?.title ?? ''}:${slotMeta[slotMeta.length - 1]?.title ?? ''}`;
+  if (!setRenderedHtmlIfChanged(chartWrapper, html, tpsKey)) {
     return;
   }
 
@@ -1649,63 +1666,87 @@ function attachTpsTooltipListeners(
   const tooltip = chartWrapper.querySelector('#tps-floating-tooltip') as HTMLElement | null;
   if (!stage || !tooltip || !scrubber) return;
 
-  chartWrapper.querySelectorAll('.tps-hover-slot').forEach((slot) => {
-    slot.addEventListener('mouseenter', () => {
-      const idx = Number(slot.getAttribute('data-slot-idx') || '-1');
-      const meta = slotMeta[idx];
-      if (!meta) return;
+  let activeSlotIdx = -1;
+  let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-      scrubber.setAttribute('x1', String(meta.centerX));
-      scrubber.setAttribute('x2', String(meta.centerX));
-      scrubber.style.display = 'block';
+  const activateSlot = (idx: number) => {
+    if (idx === activeSlotIdx) return;
+    const meta = slotMeta[idx];
+    if (!meta) return;
 
-      const rowsHtml =
-        meta.items.length > 0
-          ? meta.items
-              .map(
-                (m) => `
-                  <div class="tooltip-row">
-                    <span class="tooltip-dot" style="background: ${escapeHtml(m.color)}"></span>
-                    <span class="tooltip-label">${escapeHtml(m.model)}</span>
-                    <span class="tooltip-val">${m.tps} tok/s (${formatFullNumber(m.reqs)} ${m.reqs === 1 ? 'req' : 'reqs'})</span>
-                  </div>
-                `
-              )
-              .join('')
-          : '<div class="tooltip-subline">No activity on this date</div>';
+    activeSlotIdx = idx;
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
 
-      const sublineHtml = meta.subline
-        ? `<div class="tooltip-subline">${escapeHtml(meta.subline)}</div>`
-        : '';
+    scrubber.setAttribute('x1', String(meta.centerX));
+    scrubber.setAttribute('x2', String(meta.centerX));
+    scrubber.style.display = 'block';
 
-      tooltip.innerHTML = `
-        <div class="tooltip-header">${escapeHtml(meta.title)}</div>
-        ${rowsHtml}
-        ${sublineHtml}
-      `;
+    const rowsHtml =
+      meta.items.length > 0
+        ? meta.items
+            .map(
+              (m) => `
+                <div class="tooltip-row">
+                  <span class="tooltip-dot" style="background: ${escapeHtml(m.color)}"></span>
+                  <span class="tooltip-label">${escapeHtml(m.model)}</span>
+                  <span class="tooltip-val">${m.tps} tok/s (${formatFullNumber(m.reqs)} ${m.reqs === 1 ? 'req' : 'reqs'})</span>
+                </div>
+              `
+            )
+            .join('')
+        : '<div class="tooltip-subline">No activity on this date</div>';
 
-      tooltip.style.display = 'block';
-      tooltip.style.opacity = '1';
+    const sublineHtml = meta.subline
+      ? `<div class="tooltip-subline">${escapeHtml(meta.subline)}</div>`
+      : '';
 
-      const stageRect = stage.getBoundingClientRect();
-      const pxRatio = stageRect.width / svgWidth;
-      const screenX = meta.centerX * pxRatio;
+    tooltip.innerHTML = `
+      <div class="tooltip-header">${escapeHtml(meta.title)}</div>
+      ${rowsHtml}
+      ${sublineHtml}
+    `;
 
-      positionTooltipNearAnchor({
-        tooltip,
-        stageWidth: stageRect.width,
-        stageHeight: stageRect.height,
-        anchorLeft: screenX,
-        anchorRight: screenX,
-        preferredTop: 16
+    tooltip.style.display = 'block';
+    tooltip.style.opacity = '1';
+
+    const stageRect = stage.getBoundingClientRect();
+    const pxRatio = stageRect.width / svgWidth;
+    const screenX = meta.centerX * pxRatio;
+
+    positionTooltipNearAnchor({
+      tooltip,
+      stageWidth: stageRect.width,
+      stageHeight: stageRect.height,
+      anchorLeft: screenX,
+      anchorRight: screenX,
+      preferredTop: 16
+    });
+  };
+
+  if (typeof Element !== 'undefined' && stage instanceof Element) {
+    stage.addEventListener('mouseover', (e) => {
+      const slot = (e.target as Element | null)?.closest?.('.tps-hover-slot') as Element | null;
+      if (!slot) return;
+      activateSlot(Number(slot.getAttribute('data-slot-idx') || '-1'));
+    });
+  } else {
+    chartWrapper.querySelectorAll('.tps-hover-slot').forEach((slot) => {
+      slot.addEventListener('mouseenter', () => {
+        activateSlot(Number(slot.getAttribute('data-slot-idx') || '-1'));
       });
     });
-  });
+  }
 
   stage.addEventListener('mouseleave', () => {
+    activeSlotIdx = -1;
     scrubber.style.display = 'none';
     tooltip.style.opacity = '0';
-    setTimeout(() => {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
       if (tooltip.style.opacity === '0') tooltip.style.display = 'none';
     }, 120);
   });
@@ -1940,13 +1981,8 @@ export function renderLatencyTtftDistributionChart(
   `;
 
   const scatterSum = plottedPoints.reduce((sum, p) => sum + p.ttft + p.totDur + p.speed, 0);
-  if (
-    !setRenderedHtmlIfChanged(
-      chartWrapper,
-      html,
-      `${html}\0${range}:${totalInBoundsCount}:${plottedPoints.length}:${scatterSum.toFixed(2)}`
-    )
-  ) {
+  const scatterKey = `sc:${range}:${subtitle}:${activeSessionData?.cascadeId ?? ''}:${totalInBoundsCount}:${plottedPoints.length}:${scatterSum.toFixed(2)}:${p50Ttft.toFixed(2)}:${p95Lat.toFixed(2)}`;
+  if (!setRenderedHtmlIfChanged(chartWrapper, html, scatterKey)) {
     return;
   }
 
@@ -1963,65 +1999,90 @@ function attachLatencyScatterTooltipListeners(
   const tooltip = chartWrapper.querySelector('#latency-ttft-floating-tooltip') as HTMLElement | null;
   if (!stage || !tooltip) return;
 
-  chartWrapper.querySelectorAll('.latency-scatter-pt').forEach((circle) => {
-    circle.addEventListener('mouseenter', () => {
-      const pt = points[Number(circle.getAttribute('data-pt-idx') || '-1')];
-      if (!pt) return;
+  let activePtIdx = -1;
+  let hideTimer: ReturnType<typeof setTimeout> | null = null;
 
-      if (cursor) {
-        cursor.setAttribute('cx', String(pt.cx));
-        cursor.setAttribute('cy', String(pt.cy));
-        cursor.style.display = 'block';
-      }
+  const activatePoint = (ptIdx: number) => {
+    if (ptIdx === activePtIdx) return;
+    const pt = points[ptIdx];
+    if (!pt) return;
 
-      tooltip.innerHTML = `
-        <div class="tooltip-header">${escapeHtml(pt.header)}</div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #3B82F6"></span>
-          <span class="tooltip-label">TTFT:</span>
-          <span class="tooltip-val">${pt.ttft.toFixed(2)}s</span>
-        </div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #F59E0B"></span>
-          <span class="tooltip-label">Total Latency:</span>
-          <span class="tooltip-val">${pt.totDur.toFixed(2)}s</span>
-        </div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #00A67E"></span>
-          <span class="tooltip-label">Stream Gen:</span>
-          <span class="tooltip-val">${pt.stream.toFixed(2)}s (${formatFullNumber(pt.outTok)} tok)</span>
-        </div>
-        <div class="tooltip-row">
-          <span class="tooltip-dot" style="background: #8B5CF6"></span>
-          <span class="tooltip-label">Speed:</span>
-          <span class="tooltip-val">${pt.speed} tok/s</span>
-        </div>
-      `;
+    activePtIdx = ptIdx;
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
 
-      tooltip.style.display = 'block';
-      tooltip.style.opacity = '1';
+    if (cursor) {
+      cursor.setAttribute('cx', String(pt.cx));
+      cursor.setAttribute('cy', String(pt.cy));
+      cursor.style.display = 'block';
+    }
 
-      const stageRect = stage.getBoundingClientRect();
-      const pxRatio = stageRect.width / svgWidth;
-      const screenX = pt.cx * pxRatio;
-      const screenY = pt.cy * pxRatio;
+    tooltip.innerHTML = `
+      <div class="tooltip-header">${escapeHtml(pt.header)}</div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #3B82F6"></span>
+        <span class="tooltip-label">TTFT:</span>
+        <span class="tooltip-val">${pt.ttft.toFixed(2)}s</span>
+      </div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #F59E0B"></span>
+        <span class="tooltip-label">Total Latency:</span>
+        <span class="tooltip-val">${pt.totDur.toFixed(2)}s</span>
+      </div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #00A67E"></span>
+        <span class="tooltip-label">Stream Gen:</span>
+        <span class="tooltip-val">${pt.stream.toFixed(2)}s (${formatFullNumber(pt.outTok)} tok)</span>
+      </div>
+      <div class="tooltip-row">
+        <span class="tooltip-dot" style="background: #8B5CF6"></span>
+        <span class="tooltip-label">Speed:</span>
+        <span class="tooltip-val">${pt.speed} tok/s</span>
+      </div>
+    `;
 
-      positionTooltipNearAnchor({
-        tooltip,
-        stageWidth: stageRect.width,
-        stageHeight: stageRect.height,
-        anchorLeft: screenX,
-        anchorRight: screenX,
-        preferredTop: screenY < 34 ? screenY + 12 : screenY - 24,
-        minWidthFallback: 190
+    tooltip.style.display = 'block';
+    tooltip.style.opacity = '1';
+
+    const stageRect = stage.getBoundingClientRect();
+    const pxRatio = stageRect.width / svgWidth;
+    const screenX = pt.cx * pxRatio;
+    const screenY = pt.cy * pxRatio;
+
+    positionTooltipNearAnchor({
+      tooltip,
+      stageWidth: stageRect.width,
+      stageHeight: stageRect.height,
+      anchorLeft: screenX,
+      anchorRight: screenX,
+      preferredTop: screenY < 34 ? screenY + 12 : screenY - 24,
+      minWidthFallback: 190
+    });
+  };
+
+  if (typeof Element !== 'undefined' && stage instanceof Element) {
+    stage.addEventListener('mouseover', (e) => {
+      const circle = (e.target as Element | null)?.closest?.('.latency-scatter-pt') as Element | null;
+      if (!circle) return;
+      activatePoint(Number(circle.getAttribute('data-pt-idx') || '-1'));
+    });
+  } else {
+    chartWrapper.querySelectorAll('.latency-scatter-pt').forEach((circle) => {
+      circle.addEventListener('mouseenter', () => {
+        activatePoint(Number(circle.getAttribute('data-pt-idx') || '-1'));
       });
     });
-  });
+  }
 
   stage.addEventListener('mouseleave', () => {
+    activePtIdx = -1;
     if (cursor) cursor.style.display = 'none';
     tooltip.style.opacity = '0';
-    setTimeout(() => {
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
       if (tooltip.style.opacity === '0') tooltip.style.display = 'none';
     }, 120);
   });

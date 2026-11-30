@@ -60,6 +60,9 @@ let pendingRefreshOptions: Required<RefreshAnalyticsOptions> | null = null;
 let overviewDirty = false;
 let pricingHydratedOnline = false;
 let pricingLastFetchMs = 0;
+let lastAutoRefreshMs = 0;
+let deferredAutoRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+const AUTO_REFRESH_MIN_INTERVAL_MS = 1200;
 
 export function getActiveSessionId(): string | null {
   return activeSessionData?.cascadeId ?? null;
@@ -388,9 +391,28 @@ async function runRefreshPass(initialOptions: Required<RefreshAnalyticsOptions>)
 
 export async function refreshAnalytics(options: RefreshAnalyticsOptions = {}): Promise<void> {
   const normalized = normalizeRefreshOptions(options);
+  if (normalized.mode === 'auto' && !normalized.force) {
+    const elapsed = Date.now() - lastAutoRefreshMs;
+    if (elapsed < AUTO_REFRESH_MIN_INTERVAL_MS && !activeRefreshPromise) {
+      if (!deferredAutoRefreshTimer) {
+        deferredAutoRefreshTimer = setTimeout(() => {
+          deferredAutoRefreshTimer = null;
+          void refreshAnalytics({ mode: 'auto', force: false, preserveScroll: true });
+        }, AUTO_REFRESH_MIN_INTERVAL_MS - elapsed);
+      }
+      return;
+    }
+  }
+  if (deferredAutoRefreshTimer) {
+    clearTimeout(deferredAutoRefreshTimer);
+    deferredAutoRefreshTimer = null;
+  }
   if (activeRefreshPromise) {
     pendingRefreshOptions = mergeRefreshOptions(pendingRefreshOptions, normalized);
     return activeRefreshPromise;
+  }
+  if (normalized.mode === 'auto') {
+    lastAutoRefreshMs = Date.now();
   }
   activeRefreshPromise = runRefreshPass(normalized).finally(() => {
     activeRefreshPromise = null;

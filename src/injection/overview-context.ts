@@ -696,10 +696,19 @@ export function initOverviewContext(
 
   if (typeof MutationObserver !== 'undefined' && document.body) {
     const observer = new MutationObserver((mutations) => {
-      for (const m of mutations) {
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
         const target = m.target as Element | null;
-        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}`)) continue;
-        scheduleRender();
+        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill`)) {
+          continue;
+        }
+        if (
+          document.getElementById(OVERVIEW_CONTEXT_SECTION_ID) ||
+          document.querySelector('[data-testid="overview-panel"]')
+        ) {
+          scheduleRender();
+        }
         return;
       }
     });

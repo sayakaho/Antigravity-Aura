@@ -755,21 +755,25 @@ export class AuraOverviewViewElement extends LitElement {
     });
   }
 
-  render() {
-    if (this.loading && !this.overview) {
-      return html`
-        <div class="loading-box" role="status">
-          <m3e-loading-indicator variant="contained"></m3e-loading-indicator>
-          <span>Loading telemetry overview...</span>
-        </div>
-      `;
-    }
+  private cachedSlicesVmRef: OverviewViewModel | null = null;
+  private cachedSlicesMemo: {
+    visibleModels: OverviewViewModel['models'];
+    modelColors: string[];
+    totalModelTok: number;
+    modelSlices: DonutSliceItem[];
+    totalToolCalls: number;
+    toolSlices: DonutSliceItem[];
+    tokenMixSlices: DonutSliceItem[];
+    totalMixTok: number;
+    totalAccTok: number;
+    accountSlices: DonutSliceItem[];
+    maxProjTok: number;
+  } | null = null;
 
-    const vm = this.cachedVm;
-    if (!vm) {
-      return html`<div class="loading-box">No analytics data found yet.</div>`;
+  private getChartSlices(vm: OverviewViewModel) {
+    if (this.cachedSlicesVmRef === vm && this.cachedSlicesMemo) {
+      return this.cachedSlicesMemo;
     }
-
     const visibleModels = vm.models.filter((m) => m.totalTokens > 0);
     const usedModelColors = new Set<string>();
     const modelColors = visibleModels.map((m, idx) => getModelColor(m.modelId, idx, usedModelColors));
@@ -806,6 +810,51 @@ export class AuraOverviewViewElement extends LitElement {
     }));
 
     const maxProjTok = Math.max(1, ...vm.projects.map((p) => p.totalTokens));
+    this.cachedSlicesVmRef = vm;
+    this.cachedSlicesMemo = {
+      visibleModels,
+      modelColors,
+      totalModelTok,
+      modelSlices,
+      totalToolCalls,
+      toolSlices,
+      tokenMixSlices,
+      totalMixTok,
+      totalAccTok,
+      accountSlices,
+      maxProjTok
+    };
+    return this.cachedSlicesMemo;
+  }
+
+  render() {
+    if (this.loading && !this.overview) {
+      return html`
+        <div class="loading-box" role="status">
+          <m3e-loading-indicator variant="contained"></m3e-loading-indicator>
+          <span>Loading telemetry overview...</span>
+        </div>
+      `;
+    }
+
+    const vm = this.cachedVm;
+    if (!vm) {
+      return html`<div class="loading-box">No analytics data found yet.</div>`;
+    }
+
+    const {
+      visibleModels,
+      modelColors,
+      totalModelTok,
+      modelSlices,
+      totalToolCalls,
+      toolSlices,
+      tokenMixSlices,
+      totalMixTok,
+      totalAccTok,
+      accountSlices,
+      maxProjTok
+    } = this.getChartSlices(vm);
     const hasGlobalHistory = (this.overview?.totalRequests || 0) > 0;
     const isEmptyWindow = vm.requests === 0 && hasGlobalHistory;
     const isEmptySession = this.range === 'session' && !(this.sessionData?.steps?.length);

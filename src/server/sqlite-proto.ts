@@ -265,9 +265,17 @@ export function getDbSignature(dbPath: string): string | null {
 
 export function readVarintBigInt(buf: Uint8Array, startPos: number): { value: bigint; nextPos: number } | null {
   let pos = startPos;
+  const len = buf.length;
+  // Fast path: 1-byte varint (covers almost all protobuf tags and small counts/lengths)
+  if (pos < len) {
+    const b0 = buf[pos];
+    if ((b0 & 0x80) === 0) {
+      return { value: BigInt(b0), nextPos: pos + 1 };
+    }
+  }
   let value = 0n;
   let shift = 0n;
-  while (pos < buf.length && shift <= 63n) {
+  while (pos < len && shift <= 63n) {
     const byte = buf[pos++];
     value |= BigInt(byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) {
@@ -276,6 +284,32 @@ export function readVarintBigInt(buf: Uint8Array, startPos: number): { value: bi
     shift += 7n;
   }
   return null;
+}
+
+function readVarintNumber(buf: Uint8Array, startPos: number): { value: number; nextPos: number } | null {
+  let pos = startPos;
+  const len = buf.length;
+  if (pos >= len) return null;
+  const b0 = buf[pos++];
+  if ((b0 & 0x80) === 0) return { value: b0, nextPos: pos };
+  if (pos >= len) return null;
+  const b1 = buf[pos++];
+  if ((b1 & 0x80) === 0) return { value: (b0 & 0x7f) | ((b1 & 0x7f) << 7), nextPos: pos };
+  if (pos >= len) return null;
+  const b2 = buf[pos++];
+  if ((b2 & 0x80) === 0) {
+    return { value: (b0 & 0x7f) | ((b1 & 0x7f) << 7) | ((b2 & 0x7f) << 14), nextPos: pos };
+  }
+  if (pos >= len) return null;
+  const b3 = buf[pos++];
+  if ((b3 & 0x80) === 0) {
+    return {
+      value: (b0 & 0x7f) | ((b1 & 0x7f) << 7) | ((b2 & 0x7f) << 14) | ((b3 & 0x7f) << 21),
+      nextPos: pos
+    };
+  }
+  const bigRes = readVarintBigInt(buf, startPos);
+  return bigRes ? { value: Number(bigRes.value), nextPos: bigRes.nextPos } : null;
 }
 
 export type ProtoValue = number | Buffer;
@@ -295,24 +329,24 @@ export function parseProtoEntries(buf: Buffer | Uint8Array | null | undefined): 
   let pos = 0;
 
   while (pos < b.length) {
-    const tagRes = readVarintBigInt(b, pos);
+    const tagRes = readVarintNumber(b, pos);
     if (!tagRes) break;
     pos = tagRes.nextPos;
 
-    const wireType = Number(tagRes.value & 7n);
-    const fieldNum = Number(tagRes.value >> 3n);
+    const wireType = tagRes.value & 7;
+    const fieldNum = tagRes.value >>> 3;
     if (fieldNum <= 0 || fieldNum > 10000) break;
 
     if (wireType === 0) {
-      const valRes = readVarintBigInt(b, pos);
+      const valRes = readVarintNumber(b, pos);
       if (!valRes) break;
       pos = valRes.nextPos;
-      entries.push({ fieldNum, value: Number(valRes.value) });
+      entries.push({ fieldNum, value: valRes.value });
     } else if (wireType === 2) {
-      const lenRes = readVarintBigInt(b, pos);
+      const lenRes = readVarintNumber(b, pos);
       if (!lenRes) break;
       pos = lenRes.nextPos;
-      const len = Number(lenRes.value);
+      const len = lenRes.value;
       if (!Number.isSafeInteger(len) || len < 0 || pos + len > b.length) break;
       entries.push({ fieldNum, value: b.subarray(pos, pos + len) });
       pos += len;
@@ -396,22 +430,22 @@ function extractChatMetadataTag(chatBuf: Buffer | null, targetKey: string): stri
   if (!chatBuf || chatBuf.length === 0) return '';
   let pos = 0;
   while (pos < chatBuf.length) {
-    const tagRes = readVarintBigInt(chatBuf, pos);
+    const tagRes = readVarintNumber(chatBuf, pos);
     if (!tagRes) break;
     pos = tagRes.nextPos;
-    const wireType = Number(tagRes.value & 7n);
-    const fieldNum = Number(tagRes.value >> 3n);
+    const wireType = tagRes.value & 7;
+    const fieldNum = tagRes.value >>> 3;
     if (fieldNum <= 0 || fieldNum > 10000) break;
 
     if (wireType === 0) {
-      const valRes = readVarintBigInt(chatBuf, pos);
+      const valRes = readVarintNumber(chatBuf, pos);
       if (!valRes) break;
       pos = valRes.nextPos;
     } else if (wireType === 2) {
-      const lenRes = readVarintBigInt(chatBuf, pos);
+      const lenRes = readVarintNumber(chatBuf, pos);
       if (!lenRes) break;
       pos = lenRes.nextPos;
-      const len = Number(lenRes.value);
+      const len = lenRes.value;
       if (!Number.isSafeInteger(len) || len < 0 || pos + len > chatBuf.length) break;
       if (fieldNum === 20) {
         const entry = parseProto(chatBuf.subarray(pos, pos + len));

@@ -338,18 +338,11 @@ export function initI18n(
     }
     if (dirtyRoots.size === 0) return;
 
-    if (dirtyRoots.size > 200) {
-      dirtyRoots.clear();
-      try {
-        scanAndTranslate(document.body);
-      } catch {}
-      return;
-    }
-
     const roots = Array.from(dirtyRoots);
     const rootSet = new Set(roots);
     dirtyRoots.clear();
 
+    const dedupedRoots: Node[] = [];
     for (const r of roots) {
       if (!r || !r.isConnected) continue;
       let covered = false;
@@ -360,10 +353,21 @@ export function initI18n(
         }
       }
       if (!covered) {
-        try {
-          scanAndTranslate(r);
-        } catch {}
+        dedupedRoots.push(r);
       }
+    }
+
+    if (dedupedRoots.length > 200) {
+      try {
+        scanAndTranslate(document.body);
+      } catch {}
+      return;
+    }
+
+    for (const r of dedupedRoots) {
+      try {
+        scanAndTranslate(r);
+      } catch {}
     }
   }
 
@@ -407,7 +411,11 @@ export function initI18n(
         }
         for (let j = 0; j < m.addedNodes.length; j++) {
           const n = m.addedNodes[j];
-          if (n.nodeType === Node.ELEMENT_NODE || n.nodeType === Node.TEXT_NODE) {
+          if (n.nodeType === Node.ELEMENT_NODE) {
+            if (!isExcludedElement(n as Element)) {
+              dirtyRoots.add(n);
+            }
+          } else if (n.nodeType === Node.TEXT_NODE) {
             dirtyRoots.add(n);
           }
         }

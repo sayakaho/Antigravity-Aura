@@ -51,6 +51,10 @@ export function buildStickyYAxisSvg(
 
 const renderedHtmlCache = new WeakMap<object, string>();
 
+export function hasRenderedCacheKey(el: HTMLElement, cacheKey: string): boolean {
+  return renderedHtmlCache.get(el) === cacheKey && el.innerHTML !== '';
+}
+
 export function setRenderedHtmlIfChanged(
   el: HTMLElement,
   html: string,
