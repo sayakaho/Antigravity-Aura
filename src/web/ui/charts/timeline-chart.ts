@@ -1,9 +1,12 @@
 import { css, html, svg } from 'lit';
 import { live } from 'lit/directives/live.js';
-import '@m3e/web/segmented-button';
-import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
+import '@m3e/web/button';
+import type { M3eButtonElement } from '@m3e/web/button';
+import '@m3e/web/button-group';
+import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
 import { formatCompactNumber, formatFullNumber } from '../../../shared/format';
-import { ResponsiveSvgChartElement, SHARED_CHART_STYLES } from './shared';
+import { ResponsiveSvgChartElement, SHARED_CHART_STYLES, SHARED_CHART_TOOLBAR_STYLES } from './shared';
 import type {
   TimelineBarItem,
   TimelineDimensionEntry,
@@ -51,63 +54,43 @@ function formatMetricDetail(val: number, metric: TimelineMetricMode): string {
   return formatFullNumber(Math.round(val));
 }
 
-const TIMELINE_EXTRA_STYLES = css`
-  .controls-bar {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    margin-bottom: 0.75rem;
-  }
-  .control-group {
-    display: inline-flex;
-    align-items: center;
-    max-width: 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .control-group::-webkit-scrollbar {
-    display: none;
-  }
-  .controls-bar m3e-segmented-button {
-    --m3e-segmented-button-height: 1.875rem;
-  }
-`;
-
 export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
   static properties = {
     ...ResponsiveSvgChartElement.properties,
     items: { type: Array },
-    title: { type: String },
+    heading: { type: String },
     subtitle: { type: String },
     showCacheOverlay: { type: Boolean },
     showControls: { type: Boolean },
     metricMode: { type: String },
     stackMode: { type: String },
-    hoverIdx: { type: Number, state: true }
+    hoverIdx: { type: Number, state: true },
+    cacheLineEnabled: { type: Boolean, state: true }
   };
 
-  static styles = [SHARED_CHART_STYLES, TIMELINE_EXTRA_STYLES];
+  static styles = [SHARED_CHART_STYLES, SHARED_CHART_TOOLBAR_STYLES];
 
   declare items: TimelineBarItem[];
-  declare title: string;
+  declare heading: string;
   declare subtitle: string;
   declare showCacheOverlay: boolean;
   declare showControls: boolean;
   declare metricMode: TimelineMetricMode;
   declare stackMode: TimelineStackMode;
   declare hoverIdx: number;
+  declare cacheLineEnabled: boolean;
 
   constructor() {
     super();
     this.items = [];
-    this.title = 'Activity Timeline';
+    this.heading = 'Activity Timeline';
     this.subtitle = '';
     this.showCacheOverlay = false;
     this.showControls = false;
     this.metricMode = 'tokens';
     this.stackMode = 'mix';
     this.hoverIdx = -1;
+    this.cacheLineEnabled = true;
   }
 
   private setMetricMode(next: TimelineMetricMode) {
@@ -275,86 +258,107 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
     }
   }
 
-  private renderControls() {
-    if (!this.showControls) return null;
-    const mixLabel = this.metricMode === 'tokens' ? 'Token Mix' : 'Total';
-    return html`
-      <div class="controls-bar">
-        <div class="control-group" role="group" aria-label="Timeline metric">
-          <m3e-segmented-button hide-selection-indicator>
-            <m3e-button-segment
-              value="tokens"
-              .checked=${live(this.metricMode === 'tokens')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setMetricMode('tokens');
-                }
-              }}
-            >
-              Tokens
-            </m3e-button-segment>
-            <m3e-button-segment
-              value="cost"
-              .checked=${live(this.metricMode === 'cost')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setMetricMode('cost');
-                }
-              }}
-            >
-              Cost
-            </m3e-button-segment>
-            <m3e-button-segment
-              value="requests"
-              .checked=${live(this.metricMode === 'requests')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setMetricMode('requests');
-                }
-              }}
-            >
-              Requests
-            </m3e-button-segment>
-          </m3e-segmented-button>
-        </div>
+  private renderToolbar(showCacheToggle: boolean) {
+    if (!this.showControls && !showCacheToggle) return null;
+    const metricOptions: ReadonlyArray<{ value: TimelineMetricMode; label: string }> = [
+      { value: 'tokens', label: 'Tokens' },
+      { value: 'cost', label: 'Cost' },
+      { value: 'requests', label: 'Requests' }
+    ];
+    const stackOptions: ReadonlyArray<{ value: Exclude<TimelineStackMode, 'mix'>; label: string }> = [
+      { value: 'models', label: 'By Model' },
+      { value: 'accounts', label: 'By Account' }
+    ];
 
-        <div class="control-group" role="group" aria-label="Timeline stacking dimension">
-          <m3e-segmented-button hide-selection-indicator>
-            <m3e-button-segment
-              value="mix"
-              .checked=${live(this.stackMode === 'mix')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setStackMode('mix');
-                }
-              }}
-            >
-              ${mixLabel}
-            </m3e-button-segment>
-            <m3e-button-segment
-              value="models"
-              .checked=${live(this.stackMode === 'models')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setStackMode('models');
-                }
-              }}
-            >
-              Models
-            </m3e-button-segment>
-            <m3e-button-segment
-              value="accounts"
-              .checked=${live(this.stackMode === 'accounts')}
-              @change=${(e: Event) => {
-                if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                  this.setStackMode('accounts');
-                }
-              }}
-            >
-              Accounts
-            </m3e-button-segment>
-          </m3e-segmented-button>
-        </div>
+    return html`
+      <div
+        class="chart-toolbar"
+        role="toolbar"
+        aria-label="Timeline chart options"
+        aria-controls="timeline-plot"
+      >
+        ${this.showControls
+          ? html`
+              <div class="toolbar-group" role="group" aria-label="Primary metric">
+                <m3e-button-group class="metric-group" variant="connected" size="extra-small">
+                  ${metricOptions.map(
+                    (opt) => html`
+                      <m3e-button
+                        variant="tonal"
+                        size="extra-small"
+                        toggle
+                        value=${opt.value}
+                        .selected=${live(this.metricMode === opt.value)}
+                        @beforeinput=${(e: Event) => {
+                          if (this.metricMode === opt.value) e.preventDefault();
+                        }}
+                        @change=${(e: Event) => {
+                          if ((e.currentTarget as M3eButtonElement).selected) {
+                            this.setMetricMode(opt.value);
+                          }
+                        }}
+                      >
+                        ${opt.label}
+                      </m3e-button>
+                    `
+                  )}
+                </m3e-button-group>
+              </div>
+              <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+              <div class="toolbar-group" role="group" aria-label="Breakdown and overlays">
+                <m3e-filter-chip-set
+                  class="breakdown-chips"
+                  aria-label="Stack bars by dimension"
+                >
+                  ${stackOptions.map(
+                    (opt) => html`
+                      <m3e-filter-chip
+                        value=${opt.value}
+                        .selected=${live(this.stackMode === opt.value)}
+                        @change=${(e: Event) => {
+                          const chip = e.currentTarget as M3eFilterChipElement;
+                          this.setStackMode(chip.selected ? opt.value : 'mix');
+                        }}
+                      >
+                        ${opt.label}
+                      </m3e-filter-chip>
+                    `
+                  )}
+                </m3e-filter-chip-set>
+                ${showCacheToggle
+                  ? html`
+                      <m3e-filter-chip
+                        class="overlay-chip"
+                        variant="outlined"
+                        .selected=${live(this.cacheLineEnabled)}
+                        @change=${(e: Event) => {
+                          this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                        }}
+                      >
+                        <span slot="icon" class="line-swatch" aria-hidden="true"></span>
+                        Cache Hit %
+                      </m3e-filter-chip>
+                    `
+                  : null}
+              </div>
+            `
+          : showCacheToggle
+            ? html`
+                <div class="toolbar-group" role="group" aria-label="Chart overlays">
+                  <m3e-filter-chip
+                    class="overlay-chip"
+                    variant="outlined"
+                    .selected=${live(this.cacheLineEnabled)}
+                    @change=${(e: Event) => {
+                      this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                    }}
+                  >
+                    <span slot="icon" class="line-swatch" aria-hidden="true"></span>
+                    Cache Hit %
+                  </m3e-filter-chip>
+                </div>
+              `
+            : null}
       </div>
     `;
   }
@@ -364,12 +368,12 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
       return html`
         <div class="chart-shell">
           <div class="header">
-            <div>
-              <h2 class="title">${this.title}</h2>
+            <div class="title-block">
+              <h2 class="title">${this.heading}</h2>
               ${this.subtitle ? html`<div class="subtitle">${this.subtitle}</div>` : null}
             </div>
+            ${this.renderToolbar(false)}
           </div>
-          ${this.renderControls()}
           <div class="svg-measure">
             <div class="empty">No timeline activity in this range.</div>
           </div>
@@ -392,12 +396,12 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
       return html`
         <div class="chart-shell">
           <div class="header">
-            <div>
-              <h2 class="title">${this.title}</h2>
+            <div class="title-block">
+              <h2 class="title">${this.heading}</h2>
               ${this.subtitle ? html`<div class="subtitle">${this.subtitle}</div>` : null}
             </div>
+            ${this.renderToolbar(false)}
           </div>
-          ${this.renderControls()}
           <div class="svg-measure">
             <div class="empty">
               No ${this.stackMode === 'models' ? 'model' : 'account'} activity recorded in this range.
@@ -407,10 +411,15 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
       `;
     }
 
+    const hasCacheData =
+      this.showCacheOverlay &&
+      this.items.some((it) => it.cacheHitPct !== null && it.cacheHitPct !== undefined);
+    const overlayActive = hasCacheData && this.cacheLineEnabled;
+
     const yAxisW = 48;
     const boxW = Math.max(260, this.containerWidth - yAxisW);
     const padL = 6;
-    const padR = this.showCacheOverlay ? 42 : 20;
+    const padR = overlayActive ? 42 : 20;
     const padT = 16;
     const padB = 26;
     const minSlot = this.items.length > 80 ? 5 : 10;
@@ -450,10 +459,14 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
     return html`
       <div class="chart-shell">
         <div class="header">
-          <div>
-            <h2 class="title">${this.title}</h2>
+          <div class="title-block">
+            <h2 class="title">${this.heading}</h2>
             ${this.subtitle ? html`<div class="subtitle">${this.subtitle}</div>` : null}
           </div>
+          ${this.renderToolbar(hasCacheData)}
+        </div>
+
+        <div class="legend-bar">
           <div class="legend">
             ${isDimensionStack
               ? dimMeta.series.map(
@@ -474,18 +487,14 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
                 : html`
                     <span class="legend-item">
                       <i class="dot" aria-hidden="true" style="background:var(--md-sys-color-primary)"></i>
-                      ${this.metricMode === 'cost' ? 'Estimated Cost' : 'Requests'}
+                      ${this.metricMode === 'cost' ? 'Estimated Cost (All)' : 'Requests (All)'}
                     </span>
                   `}
-            ${this.showCacheOverlay
-              ? html`<span class="legend-item"><i class="dot" aria-hidden="true" style="background:var(--md-sys-color-primary)"></i>Cache Hit %</span>`
-              : null}
           </div>
         </div>
 
-        ${this.renderControls()}
-
         <div
+          id="timeline-plot"
           class="svg-measure"
           @mouseleave=${() => {
             this.hoverIdx = -1;
@@ -520,14 +529,14 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
                 viewBox="0 0 ${svgW} ${height}"
                 preserveAspectRatio="xMidYMid meet"
                 role="img"
-                aria-label="${this.title} chart (${this.stackMode} ${metricUnitLabel}) with ${this.items.length} time buckets, peak ${formatAxisTick(maxVal, this.metricMode)} ${metricUnitLabel}"
+                aria-label="${this.heading} chart (${this.stackMode} ${metricUnitLabel}) with ${this.items.length} time buckets, peak ${formatAxisTick(maxVal, this.metricMode)} ${metricUnitLabel}"
               >
                 ${[0.25, 0.5, 0.75, 1].map((frac) => {
                   const y = padT + plotH * (1 - frac);
                   return svg`
                     <line x1="${padL}" y1="${y}" x2="${svgW - padR}" y2="${y}"
                       stroke="var(--md-sys-color-outline-variant, #cac4d0)" stroke-opacity="0.35" stroke-dasharray="3 3" />
-                    ${this.showCacheOverlay
+                    ${overlayActive
                       ? svg`<text x="${svgW - padR + 6}" y="${y + 3.5}" text-anchor="start" font-size="10"
                           fill="var(--md-sys-color-primary)">${Math.round(frac * 100)}%</text>`
                       : null}
@@ -568,11 +577,11 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
                 `;
               })}
 
-              ${this.showCacheOverlay && cachePts.length > 1
+              ${overlayActive && cachePts.length > 1
                 ? svg`<polyline fill="none" stroke="var(--md-sys-color-primary, #6750a4)" stroke-width="2"
                     stroke-linecap="round" stroke-linejoin="round" points="${cachePts.join(' ')}" />`
                 : null}
-              ${this.showCacheOverlay &&
+              ${overlayActive &&
               hovered &&
               hovered.cacheHitPct !== null &&
               hovered.cacheHitPct !== undefined

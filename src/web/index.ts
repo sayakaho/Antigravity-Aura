@@ -7,6 +7,7 @@ import '@m3e/web/snackbar';
 import '@m3e/web/theme';
 import './ui/tooltip';
 import { M3eSnackbar } from '@m3e/web/snackbar';
+import { AnalyticsAutoRefreshController } from '../shared/analytics';
 import { buildSessionOverviewSeries } from '../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../shared/format';
 import type { GlobalAnalyticsOverview, HarnessId, RequestsQueryParams, SessionAnalyticsData } from '../types';
@@ -547,6 +548,13 @@ export class AuraWebAppElement extends LitElement {
   private lastThemeSyncKey = '';
   private cachedBreaksSessionRef: SessionAnalyticsData | null = null;
   private cachedRecentBreaks = 0;
+  private autoRefresh: AnalyticsAutoRefreshController | null = null;
+  private statusPollTimer: ReturnType<typeof setInterval> | null = null;
+  private statusPollInFlight = false;
+  private autoRefreshInFlight = false;
+  private readonly onDocVisibilityChange = () => {
+    this.autoRefresh?.onVisibilityChange(typeof document !== 'undefined' ? document.hidden : false);
+  };
 
   declare activeTab: WebTab;
   declare railExpanded: boolean;
@@ -598,6 +606,15 @@ export class AuraWebAppElement extends LitElement {
       this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
       this.mediaQuery.addEventListener('change', this.onMediaChange);
     }
+    this.autoRefresh = new AnalyticsAutoRefreshController({
+      initialTabActive: this.activeTab === 'overview',
+      initialHidden: typeof document !== 'undefined' ? document.hidden : false,
+      interactionGraceMs: 250,
+      onRefresh: () => void this.runSilentOverviewRefresh()
+    });
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onDocVisibilityChange);
+    }
     this.syncDocumentTitle();
     void this.bootstrap();
   }
@@ -606,6 +623,15 @@ export class AuraWebAppElement extends LitElement {
     super.disconnectedCallback();
     this.mediaQuery?.removeEventListener('change', this.onMediaChange);
     this.mediaQuery = null;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onDocVisibilityChange);
+    }
+    if (this.statusPollTimer) {
+      clearInterval(this.statusPollTimer);
+      this.statusPollTimer = null;
+    }
+    this.autoRefresh?.dispose();
+    this.autoRefresh = null;
   }
 
   updated(changedProps: Map<PropertyKey, unknown>): void {
@@ -668,14 +694,86 @@ export class AuraWebAppElement extends LitElement {
         return sessionData;
       });
       await Promise.allSettled([overviewPromise, sessionPromise, this.client.getPricing(false)]);
+      if (this.mode === 'live') {
+        void this.pollStatus();
+        if (!this.statusPollTimer) {
+          this.statusPollTimer = setInterval(() => void this.pollStatus(), 2500);
+        }
+      }
     } finally {
       this.loading = false;
     }
   }
 
+  private async pollStatus() {
+    if (
+      this.mode !== 'live' ||
+      this.activeTab !== 'overview' ||
+      this.statusPollInFlight ||
+      this.autoRefreshInFlight ||
+      (typeof document !== 'undefined' && document.hidden)
+    ) {
+      return;
+    }
+    this.statusPollInFlight = true;
+    try {
+      const status = await this.client.getStatus();
+      if (!status) return;
+      this.autoRefresh?.onStatusSnapshot({
+        analyticsRevision:
+          typeof status.analyticsRevision === 'number' ? status.analyticsRevision : undefined,
+        activeCascadeId: typeof status.activeCascadeId === 'string' ? status.activeCascadeId : '',
+        renderedSessionId: this.sessionData?.cascadeId ?? null
+      });
+    } finally {
+      this.statusPollInFlight = false;
+    }
+  }
+
+  private async runSilentOverviewRefresh() {
+    if (this.mode !== 'live' || this.autoRefreshInFlight) return;
+    this.autoRefreshInFlight = true;
+    try {
+      const [overview, sessionData] = await Promise.all([
+        this.client.getOverview(false, this.overviewSource || undefined),
+        this.client.getSessionDetails(undefined, false)
+      ]);
+      if (overview) this.overview = overview;
+      if (sessionData) this.sessionData = sessionData;
+    } finally {
+      this.autoRefreshInFlight = false;
+    }
+  }
+
+  private handleOverviewPointerActivity(ev: Event) {
+    if (!this.autoRefresh) return;
+    if (ev.type === 'pointerleave') {
+      this.autoRefresh.onInteractionChange(false);
+      return;
+    }
+    const path = typeof ev.composedPath === 'function' ? ev.composedPath() : [];
+    const interactiveTags = new Set([
+      'AURA-TIMELINE-CHART',
+      'AURA-SPEED-TREND-CHART',
+      'AURA-LATENCY-SCATTER-CHART',
+      'AURA-DONUT-CHART',
+      'AURA-QUOTA-HEATMAP'
+    ]);
+    const isInteractive = path.some((node) => {
+      if (!(node instanceof Element)) return false;
+      return (
+        interactiveTags.has(node.tagName) ||
+        node.classList.contains('info-pill') ||
+        node.classList.contains('pricing-popover')
+      );
+    });
+    this.autoRefresh.onInteractionChange(isInteractive);
+  }
+
   private switchTab(tab: WebTab) {
     this.visitedTabs.add(tab);
     this.activeTab = tab;
+    this.autoRefresh?.onTabChange(tab === 'overview');
     this.syncDocumentTitle();
     try {
       localStorage.setItem('aura.web.tab', tab);
@@ -1095,6 +1193,8 @@ export class AuraWebAppElement extends LitElement {
                         .sessionData=${this.sessionData}
                         .sourceFilter=${this.overviewSource}
                         .loading=${this.loading}
+                        @pointerover=${(e: Event) => this.handleOverviewPointerActivity(e)}
+                        @pointerleave=${(e: Event) => this.handleOverviewPointerActivity(e)}
                         @source-change=${(e: CustomEvent<HarnessId>) =>
                           void this.handleOverviewSourceChange(e.detail)}
                         @switch-tab=${(e: CustomEvent<WebTab>) => this.switchTab(e.detail)}

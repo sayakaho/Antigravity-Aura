@@ -56,6 +56,19 @@ describe('Web Console Icon Tooltip Guidance & ARIA', () => {
     expect(prefs).toContain('id="btn-copy-offline-path"');
     expect(prefs).toContain('<aura-tooltip for="btn-copy-offline-path"');
     expect(prefs).not.toMatch(/\btitle="/);
+
+    const overviewView = fs.readFileSync(path.join(WEB_ROOT, 'views', 'overview-view.ts'), 'utf8');
+    const heatmap = fs.readFileSync(path.join(WEB_ROOT, 'components', 'quota-heatmap.ts'), 'utf8');
+    const timelineChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'timeline-chart.ts'), 'utf8');
+    const speedChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'speed-trend-chart.ts'), 'utf8');
+    const scatterChart = fs.readFileSync(path.join(WEB_ROOT, 'ui', 'charts', 'latency-scatter-chart.ts'), 'utf8');
+    expect(overviewView).not.toMatch(/\btitle="/);
+    expect(overviewView).not.toContain('m3e-tooltip');
+    expect(overviewView).toContain('<aura-tooltip for=${openBtnId}');
+    expect(heatmap).not.toMatch(/\btitle="/);
+    expect(timelineChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
+    expect(speedChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
+    expect(scatterChart).not.toMatch(/\btitle:\s*\{\s*type:\s*String/);
   });
 
   test('computeChartTooltipAnchorPosition anchors beside data element and flips left when near right edge', () => {

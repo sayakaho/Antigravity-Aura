@@ -15,7 +15,9 @@ import type {
   AccountTokenStat,
   GlobalAnalyticsOverview,
   ModelDailyStat,
-  SessionAnalyticsData
+  SessionAnalyticsData,
+  SubagentBreakdownSummary,
+  SubagentStatItem
 } from '../../types';
 import {
   createTimeFilterContext,
@@ -107,17 +109,15 @@ export interface OverviewToolSummary {
   percentage: number;
 }
 
-export interface OverviewSubagentSummary {
-  agentName: string;
-  runs: number;
-  totalTokens: number;
-  requests: number;
-}
+export interface OverviewSubagentSummary extends SubagentStatItem {}
 
 export interface OverviewProjectSummary {
   projectKey: string;
   name: string;
+  fullPath: string;
   displayPath: string;
+  badgeText?: string;
+  isWorkspace: boolean;
   totalTokens: number;
   requests: number;
   conversations: number;
@@ -151,6 +151,7 @@ export interface OverviewViewModel {
   scatterSamples: OverviewScatterSample[];
   tools: OverviewToolSummary[];
   subagents: OverviewSubagentSummary[];
+  subagentSummary?: SubagentBreakdownSummary;
   projects: OverviewProjectSummary[];
   accounts: AccountTokenStat[];
 }
@@ -617,6 +618,27 @@ export function buildOverviewViewModel(
         speed: Math.round(computeStepTps(s.outTok, s.ttft, s.stream, s.totDur).displayTps)
       }));
 
+    const baseAccountMap = new Map((overview.accountDistribution || []).map((a) => [a.account, a]));
+    const sessionAccounts: AccountTokenStat[] = (sess?.accounts || []).map((a) => {
+      const base = baseAccountMap.get(a.account);
+      if (!base) return a;
+      return {
+        ...a,
+        isCurrent: a.isCurrent ?? base.isCurrent,
+        activeClients: a.activeClients || base.activeClients,
+        userTier: a.userTier || base.userTier,
+        planName: a.planName || base.planName,
+        planDetails: a.planDetails || base.planDetails,
+        quotaCapacity: a.quotaCapacity || base.quotaCapacity
+      };
+    });
+
+    const sessionSubagents = sess?.subagents?.items
+      ? [...sess.subagents.items].sort(
+          (a, b) => b.totalTokens - a.totalTokens || b.runs - a.runs || a.agentName.localeCompare(b.agentName)
+        )
+      : [];
+
     return {
       timeCtx,
       tokens: sess?.totalTokens || { input: 0, output: 0, cacheRead: 0, thinking: 0, total: 0 },
@@ -634,20 +656,27 @@ export function buildOverviewViewModel(
       speedSeries,
       scatterSamples,
       tools: sess?.tools || [],
-      subagents: sess?.subagents?.items || [],
+      subagents: sessionSubagents,
+      subagentSummary:
+        sess?.subagents && sessionSubagents.length > 0
+          ? { ...sess.subagents, items: sessionSubagents }
+          : undefined,
       projects: sess?.project
         ? [
             {
               projectKey: sess.project.projectKey,
               name: sess.project.name,
+              fullPath: sess.project.fullPath,
               displayPath: sess.project.displayPath,
+              badgeText: sess.project.badgeText,
+              isWorkspace: sess.project.isWorkspace,
               totalTokens: sess.totalTokens.total,
               requests: sess.totalRequests,
               conversations: 1
             }
           ]
         : [],
-      accounts: sess?.accounts || []
+      accounts: sessionAccounts
     };
   }
 
@@ -772,32 +801,62 @@ export function buildOverviewViewModel(
 
   const subMap = new Map<
     string,
-    { agentName: string; runs: number; totalTokens: number; requests: number; convIds: Set<string> }
+    {
+      agentName: string;
+      runs: number;
+      totalTokens: number;
+      inputTok: number;
+      outTok: number;
+      cacheRead: number;
+      thinkTok: number;
+      requests: number;
+      convIds: Set<string>;
+    }
   >();
   for (const [dk, daySubs] of Object.entries(overview.dailySubagentStats || {})) {
     if (!dateSet.has(dk)) continue;
-    for (const [name, st] of Object.entries(daySubs)) {
+    for (const [agentKey, st] of Object.entries(daySubs)) {
+      const name = (st.agentName || agentKey || '').trim() || 'subagent';
       const cur = subMap.get(name) || {
         agentName: name,
         runs: 0,
         totalTokens: 0,
+        inputTok: 0,
+        outTok: 0,
+        cacheRead: 0,
+        thinkTok: 0,
         requests: 0,
         convIds: new Set<string>()
       };
+      cur.inputTok += st.inTok;
+      cur.outTok += st.outTok;
+      cur.cacheRead += st.cacheRead;
+      cur.thinkTok += st.thinkTok || 0;
       cur.totalTokens += st.inTok + st.outTok + st.cacheRead;
       cur.requests += st.requests;
-      for (const cid of st.conversationIds || []) cur.convIds.add(cid);
-      cur.runs = cur.convIds.size || cur.runs + st.runs;
+      if (st.conversationIds && st.conversationIds.length > 0) {
+        for (const cid of st.conversationIds) cur.convIds.add(cid);
+        cur.runs = cur.convIds.size;
+      } else {
+        cur.runs += st.runs;
+      }
       subMap.set(name, cur);
     }
   }
+  const subagents: OverviewSubagentSummary[] = Array.from(subMap.values())
+    .map(({ convIds: _convIds, ...rest }) => rest)
+    .filter((item) => item.totalTokens > 0 || item.requests > 0)
+    .sort((a, b) => b.totalTokens - a.totalTokens || b.runs - a.runs || a.agentName.localeCompare(b.agentName));
 
   const projects: OverviewProjectSummary[] =
     projectScope === 'all-time'
       ? (overview.projects || []).map((p) => ({
           projectKey: p.projectKey,
           name: p.name,
+          fullPath: p.fullPath,
           displayPath: p.displayPath,
+          badgeText: p.badgeText,
+          isWorkspace: p.isWorkspace,
           totalTokens: p.tokenCount,
           requests: p.requests,
           conversations: p.conversationCount
@@ -808,7 +867,10 @@ export function buildOverviewViewModel(
             {
               projectKey: string;
               name: string;
+              fullPath: string;
               displayPath: string;
+              badgeText?: string;
+              isWorkspace: boolean;
               totalTokens: number;
               requests: number;
               convIds: Set<string>;
@@ -818,9 +880,12 @@ export function buildOverviewViewModel(
             if (!dateSet.has(dk)) continue;
             for (const [pk, st] of Object.entries(dayProj)) {
               const cur = pMap.get(pk) || {
-                projectKey: pk,
+                projectKey: st.projectKey || pk,
                 name: st.name,
+                fullPath: st.fullPath,
                 displayPath: st.displayPath,
+                badgeText: st.badgeText,
+                isWorkspace: st.isWorkspace,
                 totalTokens: 0,
                 requests: 0,
                 convIds: new Set<string>()
@@ -835,14 +900,18 @@ export function buildOverviewViewModel(
             .map((p) => ({
               projectKey: p.projectKey,
               name: p.name,
+              fullPath: p.fullPath,
               displayPath: p.displayPath,
+              badgeText: p.badgeText,
+              isWorkspace: p.isWorkspace,
               totalTokens: p.totalTokens,
               requests: p.requests,
               conversations: p.convIds.size
             }))
-            .sort((a, b) => b.totalTokens - a.totalTokens);
+            .sort((a, b) => b.totalTokens - a.totalTokens || b.conversations - a.conversations);
         })();
 
+  const baseAccountMap = new Map((overview.accountDistribution || []).map((a) => [a.account, a]));
   const accounts: AccountTokenStat[] =
     accountScope === 'all-time'
       ? overview.accountDistribution || []
@@ -887,11 +956,39 @@ export function buildOverviewViewModel(
             }
           }
           return Array.from(aMap.values())
-            .map((a) => ({
-              ...a,
-              conversationCount: a.convIds.size
-            }))
-            .sort((a, b) => (b.cost || 0) - (a.cost || 0) || b.totalTokens - a.totalTokens);
+            .map((a): AccountTokenStat => {
+              const base = baseAccountMap.get(a.account);
+              const isUntracked =
+                Boolean(base?.isUntracked) ||
+                a.account === 'Untracked (Historical)' ||
+                a.account.startsWith('Untracked');
+              return {
+                account: a.account,
+                totalTokens: a.totalTokens,
+                cost: a.cost,
+                inputTok: a.inputTok,
+                outTok: a.outTok,
+                cacheRead: a.cacheRead,
+                thinkTok: a.thinkTok,
+                requests: a.requests,
+                conversationCount: a.convIds.size,
+                isCurrent: Boolean(base?.isCurrent) && !isUntracked,
+                ...(base?.activeClients ? { activeClients: base.activeClients } : {}),
+                isUntracked,
+                ...(base?.userTier ? { userTier: base.userTier } : {}),
+                ...(base?.planName ? { planName: base.planName } : {}),
+                ...(base?.planDetails ? { planDetails: base.planDetails } : {}),
+                ...(base?.quotaCapacity ? { quotaCapacity: base.quotaCapacity } : {})
+              };
+            })
+            .filter(
+              (a) => a.totalTokens > 0 || a.requests > 0 || (typeof a.cost === 'number' && a.cost > 0)
+            )
+            .sort((a, b) => {
+              if (a.isUntracked && !b.isUntracked) return 1;
+              if (!a.isUntracked && b.isUntracked) return -1;
+              return (b.cost || 0) - (a.cost || 0) || b.totalTokens - a.totalTokens;
+            });
         })();
 
   const rawPrompt = inTok + cacheRead;
@@ -976,6 +1073,21 @@ export function buildOverviewViewModel(
     totalCost
   });
 
+  const subagentTokens = subagents.reduce((sum, item) => sum + item.totalTokens, 0);
+  const subagentRequests = subagents.reduce((sum, item) => sum + item.requests, 0);
+  const subagentRuns = subagents.reduce((sum, item) => sum + item.runs, 0);
+  const subagentSummary: SubagentBreakdownSummary | undefined =
+    subagents.length > 0
+      ? {
+          mainTokens: Math.max(0, totalTokens - subagentTokens),
+          subagentTokens,
+          mainRequests: Math.max(0, requests - subagentRequests),
+          subagentRequests,
+          totalRuns: subagentRuns,
+          items: subagents
+        }
+      : undefined;
+
   return {
     timeCtx,
     tokens: {
@@ -1000,7 +1112,8 @@ export function buildOverviewViewModel(
     speedSeries,
     scatterSamples,
     tools,
-    subagents: Array.from(subMap.values()).sort((a, b) => b.totalTokens - a.totalTokens),
+    subagents,
+    subagentSummary,
     projects,
     accounts
   };

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildOverviewViewModel } from '../src/shared/analytics';
+import { buildOverviewViewModel, buildQuotaHeatmapData } from '../src/shared/analytics';
 import type { GlobalAnalyticsOverview, SessionAnalyticsData } from '../src/types';
 
 const SRC_ROOT = path.resolve(import.meta.dir, '..', 'src');
@@ -426,14 +426,131 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     expect(overviewView).toContain('content-visibility: auto');
     expect(overviewView).toContain("val: 'all-time'");
     expect(overviewView).toContain('kpi-delta');
+    expect(overviewView).toContain('aura-quota-heatmap');
+    expect(overviewView).toContain("this.accountScope === 'all-time'");
+    expect(overviewView).toContain('accountViewMode');
+    expect(overviewView).toContain('showAllTools');
+    expect(overviewView).toContain('showAllProjects');
 
     const timelineChart = fs.readFileSync(
       path.join(SRC_ROOT, 'web', 'ui', 'charts', 'timeline-chart.ts'),
       'utf8'
     );
     expect(timelineChart).toContain('timeline-mode-change');
-    expect(timelineChart).toContain('Models');
-    expect(timelineChart).toContain('Accounts');
+    expect(timelineChart).toContain('m3e-button-group');
+    expect(timelineChart).toContain('m3e-filter-chip-set');
+    expect(timelineChart).toContain('By Model');
+    expect(timelineChart).toContain('By Account');
+    expect(timelineChart).toContain('Cache Hit %');
+    expect(timelineChart).toContain('cacheLineEnabled');
+
+    const reqTrendChart = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'request-trend-chart.ts'),
+      'utf8'
+    );
+    const speedTrendChart = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'speed-trend-chart.ts'),
+      'utf8'
+    );
+    const scatterChart = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'latency-scatter-chart.ts'),
+      'utf8'
+    );
+    for (const src of [timelineChart, reqTrendChart, speedTrendChart, scatterChart]) {
+      expect(src).toContain('SHARED_CHART_TOOLBAR_STYLES');
+      expect(src).toContain('role="toolbar"');
+    }
+    expect(reqTrendChart).toContain('m3e-button-group');
+    expect(reqTrendChart).toContain('lineOverlayEnabled');
+    expect(reqTrendChart).not.toContain('mode-pills');
+    expect(speedTrendChart).toContain('focusedModelId');
+    expect(speedTrendChart).toContain('Data Points');
+    expect(scatterChart).toContain('m3e-button-group');
+    expect(scatterChart).toContain('P95 Focus');
+    expect(scatterChart).toContain('All Turns');
+  });
+
+  test('buildOverviewViewModel preserves quota/plan metadata and buildQuotaHeatmapData builds 364-day grid', () => {
+    const base = makeOverview();
+    const richOverview: GlobalAnalyticsOverview = {
+      ...base,
+      accountDistribution: [
+        {
+          account: 'day@example.com',
+          totalTokens: 13000,
+          cost: 0.4,
+          inputTok: 4000,
+          outTok: 1000,
+          cacheRead: 8000,
+          thinkTok: 150,
+          requests: 4,
+          conversationCount: 1,
+          isCurrent: true,
+          activeClients: ['app', 'cli'],
+          planName: 'Google AI Pro',
+          planDetails: {
+            planName: 'Google AI Pro',
+            teamsTier: 'TEAMS_TIER_PRO',
+            monthlyPromptCredits: 50000,
+            monthlyFlowCredits: 150000
+          },
+          quotaCapacity: {
+            status: 'calibrated',
+            fiveHourCost: 35,
+            sevenDayCost: 100,
+            fiveHourFraction: 0.85,
+            weeklyFraction: 0.92,
+            history: [
+              {
+                timestamp: 1700000000,
+                dateKey: '2026-11-08',
+                fiveHourCost: 35,
+                sevenDayCost: 100,
+                deltaCost: 0.2,
+                deltaTokens: 5000,
+                planName: 'Google AI Pro'
+              }
+            ]
+          }
+        }
+      ]
+    };
+
+    const fixedNow = new Date('2026-11-09T12:00:00');
+    const vm = buildOverviewViewModel(richOverview, null, {
+      range: 'last-7-days',
+      projectScope: 'follow',
+      accountScope: 'follow',
+      now: fixedNow
+    });
+    expect(vm!.accounts[0]?.isCurrent).toBe(true);
+    expect(vm!.accounts[0]?.activeClients).toEqual(['app', 'cli']);
+    expect(vm!.accounts[0]?.quotaCapacity?.fiveHourFraction).toBe(0.85);
+    expect(vm!.accounts[0]?.planDetails?.planName).toBe('Google AI Pro');
+    expect(vm!.projects[0]?.fullPath).toBe('/day/repo');
+    expect(vm!.projects[0]?.isWorkspace).toBe(true);
+    expect(vm!.subagentSummary).toMatchObject({
+      subagentTokens: 350,
+      mainTokens: 19150,
+      totalRuns: 1
+    });
+    expect(vm!.subagents[0]).toMatchObject({
+      agentName: 'research',
+      inputTok: 100,
+      outTok: 50,
+      cacheRead: 200
+    });
+
+    const heatmap = buildQuotaHeatmapData(richOverview, fixedNow);
+    expect(heatmap.cells).toHaveLength(364);
+    expect(heatmap.endDate).toBe('2026-11-09');
+    const todayCell = heatmap.cells[heatmap.cells.length - 1];
+    expect(todayCell.date).toBe('2026-11-09');
+    expect(todayCell.hasActivity).toBe(true);
+    expect(todayCell.cost).toBeCloseTo(0.4, 5);
+    expect(todayCell.fiveHourCost).toBe(35);
+    expect(todayCell.sevenDayCost).toBe(100);
+    expect(todayCell.level).toBeGreaterThanOrEqual(1);
   });
 
   test('enforces clean dependency direction across web, panel, and shared/analytics', () => {

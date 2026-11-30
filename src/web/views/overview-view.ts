@@ -13,7 +13,12 @@ import '@m3e/web/icon-button';
 import '@m3e/web/loading-indicator';
 import '@m3e/web/segmented-button';
 import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
+import { M3eSnackbar } from '@m3e/web/snackbar';
 import '../ui/tooltip';
+import '../ui/chart-tooltip';
+import type { AuraChartTooltipElement } from '../ui/chart-tooltip';
+import { computeChartTooltipAnchorPosition } from '../ui/chart-tooltip';
+import '../components/quota-heatmap';
 import {
   buildOverviewViewModel,
   createTimeFilterContext,
@@ -26,7 +31,14 @@ import {
 import { ACCOUNT_PALETTE, getModelColor } from '../../shared/catalog';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import { formatHarnessLabel } from '../../shared/harness';
-import type { GlobalAnalyticsOverview, HarnessId, SessionAnalyticsData } from '../../types';
+import { getModelPricingRates, ModelPricingRegistry } from '../../shared/pricing';
+import type {
+  AccountQuotaCapacity,
+  AccountTokenStat,
+  GlobalAnalyticsOverview,
+  HarnessId,
+  SessionAnalyticsData
+} from '../../types';
 import type { DonutSliceItem, TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
@@ -82,10 +94,14 @@ export class AuraOverviewViewElement extends LitElement {
     sourceFilter: { type: String },
     hoverModelKey: { type: String, state: true },
     hoverToolKey: { type: String, state: true },
-    hoverAccountKey: { type: String, state: true },
     hoverTokenMixKey: { type: String, state: true },
     timelineMetric: { type: String, state: true },
-    timelineStack: { type: String, state: true }
+    timelineStack: { type: String, state: true },
+    accountViewMode: { type: String, state: true },
+    showAllTools: { type: Boolean, state: true },
+    showAllProjects: { type: Boolean, state: true },
+    richTip: { type: Object, state: true },
+    pricingTipExpanded: { type: Boolean, state: true }
   };
 
   static styles = css`
@@ -566,6 +582,360 @@ export class AuraOverviewViewElement extends LitElement {
       padding-top: 1rem;
       border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
     }
+    .kpi-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.375rem;
+    }
+    .kpi-info-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 1.375rem;
+      height: 1.375rem;
+      padding: 0;
+      border: none;
+      border-radius: 9999px;
+      background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 10%, transparent);
+      color: var(--md-sys-color-on-surface-variant);
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 140ms ease, color 140ms ease;
+    }
+    .kpi-info-btn:hover,
+    .kpi-info-btn:focus-visible {
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+    .pricing-popover {
+      margin: 0;
+      padding: 0.75rem 0.875rem;
+      max-width: min(24rem, calc(100vw - 1.5rem));
+      border-radius: var(--aura-shape-md, 16px);
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 96%, transparent);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      color: var(--md-sys-color-on-surface);
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 42%, transparent);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+      font-size: 0.75rem;
+      line-height: 1.4;
+      font-variant-numeric: tabular-nums;
+      z-index: 9998;
+    }
+    .pricing-popover::backdrop {
+      background: transparent;
+    }
+    @supports (position-area: block-end) {
+      .pricing-popover {
+        inset: auto;
+        margin: 0;
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      }
+    }
+    .pricing-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      margin-bottom: 0.5rem;
+      padding-bottom: 0.375rem;
+      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+      font-weight: 700;
+    }
+    .pricing-badge {
+      font-size: 0.65625rem;
+      font-weight: 600;
+      padding: 0.125rem 0.4375rem;
+      border-radius: 9999px;
+      background: var(--md-sys-color-secondary-container);
+      color: var(--md-sys-color-on-secondary-container);
+    }
+    .pricing-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.6875rem;
+    }
+    .pricing-table th {
+      text-align: end;
+      font-weight: 600;
+      color: var(--md-sys-color-on-surface-variant);
+      padding: 0.1875rem 0.375rem;
+    }
+    .pricing-table th:first-child {
+      text-align: start;
+      padding-left: 0;
+    }
+    .pricing-table td {
+      text-align: end;
+      padding: 0.25rem 0.375rem;
+      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 18%, transparent);
+    }
+    .pricing-table td:first-child {
+      text-align: start;
+      padding-left: 0;
+      display: flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-weight: 600;
+    }
+    .pricing-foot {
+      margin-top: 0.5rem;
+      padding-top: 0.375rem;
+      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+      font-size: 0.6875rem;
+      color: var(--md-sys-color-on-surface-variant);
+      display: flex;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+    .mono-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.0625rem 0.375rem;
+      border-radius: 6px;
+      font-family: var(--aura-mono);
+      font-size: 0.65625rem;
+      font-weight: 500;
+      color: var(--md-sys-color-on-surface-variant);
+      background: var(--md-sys-color-surface-container-highest);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tool-row-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3125rem;
+      padding: 0.4375rem 0.6875rem;
+      border-radius: 14px;
+      background: var(--md-sys-color-surface-container);
+      transition: background 140ms ease;
+    }
+    .tool-row-card.active,
+    .tool-row-card:hover {
+      background: var(--md-sys-color-surface-container-high);
+    }
+    .tool-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem;
+    }
+    .tool-title-line {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+      min-width: 0;
+    }
+    .tool-cat-badge {
+      font-size: 0.625rem;
+      font-weight: 700;
+      padding: 0.0625rem 0.4375rem;
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      flex-shrink: 0;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+    .tool-track {
+      width: 100%;
+      height: 3px;
+      border-radius: 9999px;
+      background: var(--md-sys-color-surface-container-highest);
+      overflow: hidden;
+    }
+    .tool-fill {
+      height: 100%;
+      border-radius: 9999px;
+    }
+    .show-more-row {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 0.375rem;
+    }
+    .account-card {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      padding: 0.5rem 0.625rem;
+      border-radius: 14px;
+      background: var(--md-sys-color-surface-container);
+      transition: background 140ms ease;
+    }
+    .account-card:hover {
+      background: var(--md-sys-color-surface-container-high);
+    }
+    .account-card .legend-row {
+      background: transparent;
+      padding: 0.125rem 0.25rem;
+      min-block-size: 0;
+    }
+    .account-card .legend-row:hover,
+    .account-card .legend-row.active {
+      background: transparent;
+      transform: none;
+    }
+    .account-bar-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--md-sys-color-surface-container-highest);
+      overflow: hidden;
+    }
+    .account-bar-fill {
+      height: 100%;
+      border-radius: 9999px;
+      transition: width 220ms var(--aura-ease-emph, ease);
+    }
+    .card-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .account-heatmap-chips {
+      display: flex;
+      flex-direction: column;
+      gap: 0.375rem;
+      margin-top: 0.75rem;
+    }
+    .account-heatmap-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding: 0.4375rem 0.625rem;
+      border-radius: 12px;
+      background: var(--md-sys-color-surface-container);
+      font-size: 0.75rem;
+    }
+    .account-badges-inline {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.3125rem;
+    }
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.0625rem 0.4375rem;
+      border-radius: 9999px;
+      font-size: 0.625rem;
+      font-weight: 700;
+      background: color-mix(in oklab, var(--aura-tier-healthy) 16%, transparent);
+      color: light-dark(#047857, #34d399);
+    }
+    .status-badge.muted {
+      background: var(--md-sys-color-surface-container-highest);
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .account-meta-bar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.375rem;
+      padding: 0.125rem 0.25rem 0.0625rem 0.25rem;
+    }
+    .info-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 42%, transparent);
+      background: var(--md-sys-color-surface-container-low);
+      color: var(--md-sys-color-on-surface-variant);
+      border-radius: 9999px;
+      padding: 0.125rem 0.5rem;
+      font: inherit;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      cursor: default;
+    }
+    .info-pill strong {
+      color: var(--md-sys-color-on-surface);
+      font-weight: 700;
+    }
+    .info-pill.plan {
+      background: color-mix(in srgb, var(--md-sys-color-secondary-container) 75%, transparent);
+      color: var(--md-sys-color-on-secondary-container);
+      border-color: transparent;
+    }
+    .info-pill.calibrating {
+      opacity: 0.78;
+      font-style: italic;
+    }
+    .info-pill:focus-visible {
+      outline: 2px solid var(--md-sys-color-primary);
+      outline-offset: 1px;
+    }
+    .proj-card {
+      display: flex;
+      align-items: stretch;
+      gap: 0.375rem;
+      width: 100%;
+      border-radius: 14px;
+      background: var(--md-sys-color-surface-container);
+      transition: background 140ms ease;
+    }
+    .proj-card:hover {
+      background: var(--md-sys-color-surface-container-high);
+    }
+    .proj-card .rank-row {
+      flex: 1 1 auto;
+      background: transparent;
+    }
+    .proj-card .rank-row:hover {
+      background: transparent;
+    }
+    .proj-open-wrap {
+      display: flex;
+      align-items: center;
+      padding-right: 0.5rem;
+      flex-shrink: 0;
+    }
+    .subagent-summary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.625rem;
+      margin-bottom: 0.5rem;
+      font-size: 0.75rem;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .subagent-legend {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.875rem;
+    }
+    .subagent-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+    }
+    .subagent-split-track {
+      display: flex;
+      width: 100%;
+      height: 6px;
+      border-radius: 9999px;
+      overflow: hidden;
+      background: var(--md-sys-color-surface-container-highest);
+      margin-bottom: 0.875rem;
+    }
+    .subagent-split-main {
+      height: 100%;
+      background: var(--md-sys-color-primary);
+    }
+    .subagent-split-sub {
+      height: 100%;
+      background: var(--aura-tok-think);
+    }
   `;
 
   declare client: AuraWebDataClient;
@@ -580,14 +950,22 @@ export class AuraOverviewViewElement extends LitElement {
   declare sourceFilter: HarnessId;
   declare hoverModelKey: string;
   declare hoverToolKey: string;
-  declare hoverAccountKey: string;
   declare hoverTokenMixKey: string;
   declare timelineMetric: TimelineMetricMode;
   declare timelineStack: TimelineStackMode;
+  declare accountViewMode: 'bar' | 'heatmap';
+  declare showAllTools: boolean;
+  declare showAllProjects: boolean;
+  declare richTip:
+    | { kind: 'plan'; account: AccountTokenStat }
+    | { kind: 'quota-5h' | 'quota-7d'; account: AccountTokenStat; cap: AccountQuotaCapacity }
+    | null;
+  declare pricingTipExpanded: boolean;
 
   private cachedVm: OverviewViewModel | null = null;
   private segScrollObs: IntersectionObserver | null = null;
   private observedSegScroller: Element | null = null;
+  private pricingHintSetupDone = false;
 
   constructor() {
     super();
@@ -602,10 +980,14 @@ export class AuraOverviewViewElement extends LitElement {
     this.sourceFilter = '';
     this.hoverModelKey = '';
     this.hoverToolKey = '';
-    this.hoverAccountKey = '';
     this.hoverTokenMixKey = '';
     this.timelineMetric = 'tokens';
     this.timelineStack = 'mix';
+    this.accountViewMode = 'bar';
+    this.showAllTools = false;
+    this.showAllProjects = false;
+    this.richTip = null;
+    this.pricingTipExpanded = false;
   }
 
   disconnectedCallback(): void {
@@ -632,6 +1014,97 @@ export class AuraOverviewViewElement extends LitElement {
 
   protected updated(): void {
     this.setupScrollAffordanceFallback();
+    this.setupPricingToggletip();
+  }
+
+  private setupPricingToggletip(): void {
+    const tip = this.renderRoot.querySelector('#ov-pricing-tip') as
+      | (HTMLElement & { popover?: string; showPopover?: () => void; hidePopover?: () => void })
+      | null;
+    const btn = this.renderRoot.querySelector('#btn-cost-pricing-info') as HTMLElement | null;
+    if (!tip || !btn) return;
+
+    if (!this.pricingHintSetupDone) {
+      this.pricingHintSetupDone = true;
+
+      // Switch `popover="hint"` toggletips to `auto` before opening where `hint` is unsupported
+      const probe = document.createElement('div') as HTMLDivElement & { popover?: string };
+      let supportsHint = false;
+      try {
+        probe.popover = 'hint';
+        supportsHint = probe.popover === 'hint';
+      } catch {}
+
+      if (!supportsHint) {
+        tip.addEventListener('beforetoggle', (ev: Event) => {
+          const toggleEv = ev as Event & { newState?: string };
+          if (toggleEv.newState === 'open' && tip.getAttribute('popover') === 'hint') {
+            tip.setAttribute('popover', 'auto');
+          }
+        });
+      }
+
+      tip.addEventListener('toggle', (ev: Event) => {
+        const toggleEv = ev as Event & { newState?: string };
+        const isOpen = toggleEv.newState === 'open';
+        this.pricingTipExpanded = isOpen;
+        if (isOpen && !window.CSS?.supports?.('position-area', 'block-end')) {
+          this.positionPricingPopoverFallback(btn, tip);
+        }
+      });
+
+      // Progressive hover/focus trigger fallback when native `interestfor` is unavailable
+      if (!('interestForElement' in HTMLButtonElement.prototype)) {
+        let hideTimer: ReturnType<typeof setTimeout> | null = null;
+        const cancelHide = () => {
+          if (hideTimer) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+          }
+        };
+        const openPopover = () => {
+          cancelHide();
+          try {
+            if (!tip.matches(':popover-open')) tip.showPopover?.();
+          } catch {}
+        };
+        const scheduleClose = () => {
+          cancelHide();
+          hideTimer = setTimeout(() => {
+            try {
+              if (tip.matches(':popover-open')) tip.hidePopover?.();
+            } catch {}
+          }, 160);
+        };
+        btn.addEventListener('mouseenter', openPopover);
+        btn.addEventListener('mouseleave', scheduleClose);
+        btn.addEventListener('focusin', openPopover);
+        btn.addEventListener('focusout', scheduleClose);
+        tip.addEventListener('mouseenter', cancelHide);
+        tip.addEventListener('mouseleave', scheduleClose);
+      }
+    }
+  }
+
+  private positionPricingPopoverFallback(anchor: HTMLElement, tip: HTMLElement): void {
+    const rect = anchor.getBoundingClientRect();
+    const tipWidth = tip.offsetWidth || 320;
+    const tipHeight = tip.offsetHeight || 180;
+    const { x, y } = computeChartTooltipAnchorPosition({
+      anchorLeft: rect.left,
+      anchorRight: rect.right,
+      anchorTop: rect.bottom + 8,
+      tipWidth,
+      tipHeight,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      gap: 0,
+      edgePad: 12
+    });
+    tip.style.position = 'fixed';
+    tip.style.inset = '0 auto auto 0';
+    tip.style.left = `${Math.max(12, Math.min(window.innerWidth - tipWidth - 12, Math.round(rect.left)))}px`;
+    tip.style.top = `${y}px`;
   }
 
   private setupScrollAffordanceFallback(): void {
@@ -766,7 +1239,9 @@ export class AuraOverviewViewElement extends LitElement {
     tokenMixSlices: DonutSliceItem[];
     totalMixTok: number;
     totalAccTok: number;
-    accountSlices: DonutSliceItem[];
+    totalAccCost: number;
+    hasAccCost: boolean;
+    maxAccMetric: number;
     maxProjTok: number;
   } | null = null;
 
@@ -786,12 +1261,22 @@ export class AuraOverviewViewElement extends LitElement {
     }));
 
     const totalToolCalls = Math.max(1, vm.tools.reduce((s, t) => s + t.count, 0));
-    const toolSlices: DonutSliceItem[] = vm.tools.slice(0, 8).map((t) => ({
+    const topTools = vm.tools.slice(0, 8);
+    const otherToolCalls = vm.tools.slice(8).reduce((s, t) => s + t.count, 0);
+    const toolSlices: DonutSliceItem[] = topTools.map((t) => ({
       key: t.rawName,
-      label: t.rawName,
+      label: t.name || t.rawName,
       value: t.count,
       color: t.color
     }));
+    if (otherToolCalls > 0) {
+      toolSlices.push({
+        key: '__other__',
+        label: `Other (${vm.tools.length - 8})`,
+        value: otherToolCalls,
+        color: '#94A3B8'
+      });
+    }
 
     const tokenMixSlices: DonutSliceItem[] = [
       { key: 'cache', label: 'Cache Read', value: vm.tokens.cacheRead, color: 'var(--aura-tok-cache)' },
@@ -802,12 +1287,12 @@ export class AuraOverviewViewElement extends LitElement {
     const totalMixTok = Math.max(1, tokenMixSlices.reduce((a, b) => a + b.value, 0));
 
     const totalAccTok = Math.max(1, vm.accounts.reduce((s, a) => s + a.totalTokens, 0));
-    const accountSlices: DonutSliceItem[] = vm.accounts.map((a, idx) => ({
-      key: a.account,
-      label: a.account,
-      value: a.totalTokens,
-      color: ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length]
-    }));
+    const totalAccCost = vm.accounts.reduce((s, a) => s + (a.cost || 0), 0);
+    const hasAccCost = totalAccCost > 0 || vm.accounts.some((a) => (a.cost || 0) > 0);
+    const maxAccMetric = Math.max(
+      1e-6,
+      ...vm.accounts.map((a) => (hasAccCost ? a.cost || 0 : a.totalTokens))
+    );
 
     const maxProjTok = Math.max(1, ...vm.projects.map((p) => p.totalTokens));
     this.cachedSlicesVmRef = vm;
@@ -821,10 +1306,265 @@ export class AuraOverviewViewElement extends LitElement {
       tokenMixSlices,
       totalMixTok,
       totalAccTok,
-      accountSlices,
+      totalAccCost,
+      hasAccCost,
+      maxAccMetric,
       maxProjTok
     };
     return this.cachedSlicesMemo;
+  }
+
+  private get richTooltipEl(): AuraChartTooltipElement | null {
+    return this.renderRoot.querySelector('#ov-rich-tooltip') as AuraChartTooltipElement | null;
+  }
+
+  private showAccountRichTip(
+    tip:
+      | { kind: 'plan'; account: AccountTokenStat }
+      | { kind: 'quota-5h' | 'quota-7d'; account: AccountTokenStat; cap: AccountQuotaCapacity },
+    ev: Event
+  ) {
+    const el = ev.currentTarget as HTMLElement | null;
+    if (!el) return;
+    this.richTip = tip;
+    const rect = el.getBoundingClientRect();
+    this.richTooltipEl?.showNearAnchor({
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      bottom: rect.bottom
+    });
+  }
+
+  private hideRichTip() {
+    this.richTip = null;
+    void this.richTooltipEl?.hide();
+  }
+
+  private async openProjectDir(fullPath: string) {
+    if (!fullPath || !this.client) return;
+    const res = await this.client.openDirectory(fullPath);
+    if (!res.ok) {
+      M3eSnackbar.open(res.error || 'Failed to open directory');
+    }
+  }
+
+  private estimateQuotaBucketCost(cost?: number, tokens?: number): number | undefined {
+    if (typeof cost === 'number') return cost;
+    if (typeof tokens === 'number' && tokens > 0) {
+      return Math.round(((tokens * 0.35) / 1_000_000) * 100) / 100;
+    }
+    return undefined;
+  }
+
+  private renderRichTooltipContent() {
+    const t = this.richTip;
+    if (!t) return null;
+
+    if (t.kind === 'plan') {
+      const p = t.account.planDetails || t.account.quotaCapacity?.planDetails;
+      if (!p?.planName) return null;
+      return html`
+        <div class="tip-head">
+          <span>Account Subscription</span>
+          <span>${p.planName}</span>
+        </div>
+        <div class="tip-row">
+          <span>Teams Tier</span>
+          <strong>${p.teamsTier || 'TEAMS_TIER_PRO'}</strong>
+        </div>
+        <div class="tip-row">
+          <span>Monthly Prompt Credits</span>
+          <strong>${typeof p.monthlyPromptCredits === 'number' ? formatFullNumber(p.monthlyPromptCredits) : '50,000'}</strong>
+        </div>
+        <div class="tip-row">
+          <span>Monthly Flow Credits</span>
+          <strong>${typeof p.monthlyFlowCredits === 'number' ? formatFullNumber(p.monthlyFlowCredits) : '150,000'}</strong>
+        </div>
+        <div class="tip-foot">Tier ID: ${p.userTierId || 'g1-pro-tier'}</div>
+      `;
+    }
+
+    const is5h = t.kind === 'quota-5h';
+    const cap = t.cap;
+    const bucketCost = is5h
+      ? this.estimateQuotaBucketCost(cap.fiveHourCost, cap.fiveHourTokens)
+      : this.estimateQuotaBucketCost(cap.sevenDayCost, cap.sevenDayTokens);
+    const frac = is5h ? cap.fiveHourFraction : cap.weeklyFraction;
+    const usedTok = is5h ? cap.fiveHourUsed : cap.sevenDayUsed;
+    const usedCost = is5h ? cap.fiveHourUsedCost : cap.sevenDayUsedCost;
+    const capTok = is5h ? cap.fiveHourTokens : cap.sevenDayTokens;
+
+    return html`
+      <div class="tip-head">
+        <span>${is5h ? '5-Hour Rolling Budget' : '7-Day Rolling Budget'}</span>
+        <span>${bucketCost !== undefined ? `~$${bucketCost.toFixed(2)}` : 'Calibrated'}</span>
+      </div>
+      ${typeof frac === 'number'
+        ? html`
+            <div class="tip-row">
+              <span>Remaining Quota</span>
+              <strong>${(frac * 100).toFixed(1)}%</strong>
+            </div>
+          `
+        : null}
+      ${typeof usedTok === 'number' || typeof usedCost === 'number'
+        ? html`
+            <div class="tip-row">
+              <span>Window Usage</span>
+              <strong>
+                ${[
+                  typeof usedCost === 'number' ? `$${usedCost.toFixed(2)}` : '',
+                  typeof usedTok === 'number' ? `${formatCompactNumber(usedTok)} tok` : ''
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </strong>
+            </div>
+          `
+        : null}
+      ${typeof capTok === 'number' && capTok > 0
+        ? html`
+            <div class="tip-row">
+              <span>Est. Token Capacity</span>
+              <strong>~${formatCompactNumber(capTok)} tok</strong>
+            </div>
+          `
+        : null}
+      ${cap.activeGroupId
+        ? html`
+            <div class="tip-row">
+              <span>Quota Group</span>
+              <strong>${cap.activeGroupId}</strong>
+            </div>
+          `
+        : null}
+    `;
+  }
+
+  private renderPricingPopover(vm: OverviewViewModel) {
+    const registry = ModelPricingRegistry.getInstance();
+    const meta = registry.getMetadata();
+    const sourceLabel =
+      meta.source === 'online' ? 'Live Online' : meta.source === 'cache' ? 'Cached' : 'Fallback';
+    const usedColors = new Set<string>();
+    const models = vm.models.filter((m) => m.totalTokens > 0 || m.cost > 0);
+
+    return html`
+      <div class="pricing-head">
+        <span>Commercial Model Pricing</span>
+        <span class="pricing-badge">per 1M tok</span>
+      </div>
+      ${models.length > 0
+        ? html`
+            <table class="pricing-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th>Input</th>
+                  <th>Output</th>
+                  <th>Cache</th>
+                  <th>Est.</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${models.map((m, idx) => {
+                  const rates = getModelPricingRates(m.modelId, m.modelName);
+                  const color = getModelColor(m.modelId, idx, usedColors);
+                  return html`
+                    <tr>
+                      <td>
+                        <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
+                        <span>${m.modelName}</span>
+                      </td>
+                      <td>$${rates.inputRate.toFixed(2)}</td>
+                      <td>$${rates.outputRate.toFixed(2)}</td>
+                      <td>$${rates.cacheRate.toFixed(3)}</td>
+                      <td><strong>$${m.cost.toFixed(2)}</strong></td>
+                    </tr>
+                  `;
+                })}
+              </tbody>
+            </table>
+          `
+        : html`<div>No model usage recorded in this window.</div>`}
+      <div class="pricing-foot">
+        <span>Source: ${sourceLabel}</span>
+        <span>Total: $${vm.totalCost.toFixed(2)}</span>
+      </div>
+    `;
+  }
+
+  private renderAccountMetaPills(a: AccountTokenStat) {
+    const plan = a.planDetails || a.quotaCapacity?.planDetails;
+    const cap = a.quotaCapacity;
+    if (!plan?.planName && !cap) return null;
+
+    const cost5h = cap ? this.estimateQuotaBucketCost(cap.fiveHourCost, cap.fiveHourTokens) : undefined;
+    const cost7d = cap ? this.estimateQuotaBucketCost(cap.sevenDayCost, cap.sevenDayTokens) : undefined;
+
+    return html`
+      ${plan?.planName
+        ? html`
+            <button
+              type="button"
+              class="info-pill plan"
+              @mouseenter=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
+              @mouseleave=${() => this.hideRichTip()}
+              @focus=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
+              @blur=${() => this.hideRichTip()}
+            >
+              ${plan.planName}
+            </button>
+          `
+        : null}
+      ${cap
+        ? cap.status === 'calibrated'
+          ? html`
+              ${cost5h !== undefined
+                ? html`
+                    <button
+                      type="button"
+                      class="info-pill"
+                      @mouseenter=${(e: Event) =>
+                        this.showAccountRichTip({ kind: 'quota-5h', account: a, cap }, e)}
+                      @mouseleave=${() => this.hideRichTip()}
+                      @focus=${(e: Event) =>
+                        this.showAccountRichTip({ kind: 'quota-5h', account: a, cap }, e)}
+                      @blur=${() => this.hideRichTip()}
+                    >
+                      <span>5h</span>
+                      <strong>~$${cost5h.toFixed(2)}</strong>
+                      ${typeof cap.fiveHourFraction === 'number'
+                        ? html`<span>· ${Math.round(cap.fiveHourFraction * 100)}%</span>`
+                        : null}
+                    </button>
+                  `
+                : html`<span class="info-pill calibrating">5h: Calibrating...</span>`}
+              ${cost7d !== undefined
+                ? html`
+                    <button
+                      type="button"
+                      class="info-pill"
+                      @mouseenter=${(e: Event) =>
+                        this.showAccountRichTip({ kind: 'quota-7d', account: a, cap }, e)}
+                      @mouseleave=${() => this.hideRichTip()}
+                      @focus=${(e: Event) =>
+                        this.showAccountRichTip({ kind: 'quota-7d', account: a, cap }, e)}
+                      @blur=${() => this.hideRichTip()}
+                    >
+                      <span>7d</span>
+                      <strong>~$${cost7d.toFixed(2)}</strong>
+                      ${typeof cap.weeklyFraction === 'number'
+                        ? html`<span>· ${Math.round(cap.weeklyFraction * 100)}%</span>`
+                        : null}
+                    </button>
+                  `
+                : html`<span class="info-pill calibrating">7d: Calibrating...</span>`}
+            `
+          : html`<span class="info-pill calibrating">Calibrating Quota Capacity...</span>`
+        : null}
+    `;
   }
 
   render() {
@@ -852,7 +1592,9 @@ export class AuraOverviewViewElement extends LitElement {
       tokenMixSlices,
       totalMixTok,
       totalAccTok,
-      accountSlices,
+      totalAccCost,
+      hasAccCost,
+      maxAccMetric,
       maxProjTok
     } = this.getChartSlices(vm);
     const hasGlobalHistory = (this.overview?.totalRequests || 0) > 0;
@@ -1038,7 +1780,24 @@ export class AuraOverviewViewElement extends LitElement {
               ${this.renderDeltaBadge(vm.deltas?.tokens, vm.deltas?.comparisonLabel)}
             </div>
             <div class="kpi-card">
-              <div class="kpi-label">Estimated API Cost</div>
+              <div class="kpi-head-row">
+                <div class="kpi-label">Estimated API Cost</div>
+                <button
+                  type="button"
+                  id="btn-cost-pricing-info"
+                  class="kpi-info-btn"
+                  aria-label="Commercial Model Pricing"
+                  aria-expanded=${this.pricingTipExpanded ? 'true' : 'false'}
+                  interestfor="ov-pricing-tip"
+                  popovertarget="ov-pricing-tip"
+                  popovertargetaction="show"
+                >
+                  <aura-icon name="info" size="14"></aura-icon>
+                </button>
+                <div id="ov-pricing-tip" popover="hint" role="tooltip" class="pricing-popover">
+                  ${this.renderPricingPopover(vm)}
+                </div>
+              </div>
               <div class="kpi-val">$${vm.totalCost.toFixed(2)}</div>
               <div class="kpi-sub">Per-model input, cache & output rates</div>
               ${this.renderDeltaBadge(vm.deltas?.cost, vm.deltas?.comparisonLabel)}
@@ -1082,7 +1841,7 @@ export class AuraOverviewViewElement extends LitElement {
         <div class="stack">
           <aura-timeline-chart
             .items=${vm.bars}
-            title="Activity Timeline · ${getRangeDisplayTitle(this.range)}"
+            heading="Activity Timeline · ${getRangeDisplayTitle(this.range)}"
             subtitle="${vm.timeCtx.startDate} to ${vm.timeCtx.endDate} · Hover bars for breakdown"
             ?showCacheOverlay=${vm.showCacheOverlay}
             ?showControls=${this.range !== 'session'}
@@ -1096,7 +1855,7 @@ export class AuraOverviewViewElement extends LitElement {
 
           <aura-speed-trend-chart
             .series=${vm.speedSeries}
-            title="Model Speed Trends (TPS)"
+            heading="Model Speed Trends (TPS)"
           ></aura-speed-trend-chart>
 
           <aura-latency-scatter-chart
@@ -1130,6 +1889,8 @@ export class AuraOverviewViewElement extends LitElement {
                   ${visibleModels.map((m, idx) => {
                     const pct = ((m.totalTokens / totalModelTok) * 100).toFixed(1);
                     const active = this.hoverModelKey === m.modelId;
+                    const rawPrompt = m.inputTok + m.cacheRead;
+                    const cacheRate = rawPrompt > 0 ? Math.round((m.cacheRead / rawPrompt) * 100) : 0;
                     return html`
                       <button
                         type="button"
@@ -1143,11 +1904,22 @@ export class AuraOverviewViewElement extends LitElement {
                         <div class="legend-left">
                           <i class="swatch-dot" aria-hidden="true" style="background:${modelColors[idx]}"></i>
                           <div class="legend-main">
-                            <div class="legend-title">${m.modelName}</div>
+                            <div class="legend-title" style="display:flex;align-items:center;flex-wrap:wrap;gap:0.375rem;">
+                              <span>${m.modelName}</span>
+                              ${m.modelId && m.modelId !== m.modelName
+                                ? html`<span class="mono-badge">${m.modelId}</span>`
+                                : null}
+                            </div>
                             <div class="legend-sub">
                               <span>${m.requests} reqs</span>
                               <span>TPS ${m.avgTps}</span>
                               <span>TTFT ${m.avgTtft}s</span>
+                            </div>
+                            <div class="legend-sub">
+                              <span>Cache ${cacheRate}% (${formatCompactNumber(m.cacheRead)})</span>
+                              <span>In ${formatCompactNumber(m.inputTok)}</span>
+                              <span>Out ${formatCompactNumber(m.outTok)}</span>
+                              ${m.thinkTok > 0 ? html`<span>Think ${formatCompactNumber(m.thinkTok)}</span>` : null}
                             </div>
                           </div>
                         </div>
@@ -1167,7 +1939,11 @@ export class AuraOverviewViewElement extends LitElement {
               <div class="card-head">
                 <div>
                   <h2 id="ov-mix-heading" class="card-title">Token Mix & Tool Ecosystem</h2>
-                  <div class="card-desc">Prompt cache ratio alongside autonomous tool shares</div>
+                  <div class="card-desc">
+                    Prompt cache ratio alongside ${vm.tools.length > 0
+                      ? `${formatFullNumber(totalToolCalls)} tool calls across ${vm.tools.length} tools`
+                      : 'autonomous tool shares'}
+                  </div>
                 </div>
               </div>
               <div style="display:flex;flex-direction:column;gap:1.125rem;">
@@ -1206,127 +1982,245 @@ export class AuraOverviewViewElement extends LitElement {
                 </div>
 
                 ${toolSlices.length > 0
-                  ? html`
-                      <div class="section-divider donut-split">
-                        <aura-donut-chart
-                          .slices=${toolSlices}
-                          .size=${154}
-                          .thickness=${20}
-                          centerValue="${formatCompactNumber(totalToolCalls)}"
-                          centerLabel="Tool Calls"
-                          .activeKey=${this.hoverToolKey}
-                          @slice-hover=${(e: CustomEvent<{ key: string }>) =>
-                            (this.hoverToolKey = e.detail.key)}
-                        ></aura-donut-chart>
-                        <div class="donut-legend-list" style="flex:1 1 12.5rem;">
-                          ${vm.tools.slice(0, 6).map((t) => html`
-                            <div
-                              class="legend-row compact ${this.hoverToolKey === t.rawName ? 'active' : ''}"
-                              @mouseenter=${() => (this.hoverToolKey = t.rawName)}
-                              @mouseleave=${() => (this.hoverToolKey = '')}
-                            >
-                              <div class="legend-left">
-                                <i class="swatch-dot" aria-hidden="true" style="background:${t.color}"></i>
-                                <div class="legend-main">
-                                  <div class="legend-title">${t.rawName}</div>
-                                  <div class="legend-sub"><span>${t.category}</span></div>
-                                </div>
-                              </div>
-                              <div class="legend-right">
-                                <div class="legend-val">${t.count}</div>
-                                <div class="legend-pct">${t.percentage}%</div>
-                              </div>
+                  ? (() => {
+                      const displayedTools = this.showAllTools ? vm.tools : vm.tools.slice(0, 6);
+                      return html`
+                        <div class="section-divider donut-split" style="align-items:flex-start;">
+                          <aura-donut-chart
+                            .slices=${toolSlices}
+                            .size=${154}
+                            .thickness=${20}
+                            centerValue="${formatCompactNumber(totalToolCalls)}"
+                            centerLabel="Tool Calls"
+                            .activeKey=${this.hoverToolKey}
+                            @slice-hover=${(e: CustomEvent<{ key: string }>) =>
+                              (this.hoverToolKey = e.detail.key)}
+                          ></aura-donut-chart>
+                          <div style="flex:1 1 13.5rem;min-width:0;width:100%;">
+                            <div class="donut-legend-list">
+                              ${displayedTools.map((t) => {
+                                const barPct = Math.max(0.8, t.percentage);
+                                return html`
+                                  <div
+                                    class="tool-row-card ${this.hoverToolKey === t.rawName ? 'active' : ''}"
+                                    @mouseenter=${() => (this.hoverToolKey = t.rawName)}
+                                    @mouseleave=${() => (this.hoverToolKey = '')}
+                                  >
+                                    <div class="tool-row-top">
+                                      <div class="tool-title-line">
+                                        <span
+                                          class="tool-cat-badge"
+                                          style="background:${t.color}20;color:${t.color};border-color:${t.color}44"
+                                        >
+                                          ${t.category}
+                                        </span>
+                                        <span class="legend-title">${t.name}</span>
+                                        ${t.rawName !== t.name
+                                          ? html`<span class="mono-badge">${t.rawName}</span>`
+                                          : null}
+                                      </div>
+                                      <div class="legend-right">
+                                        <div class="legend-val">${formatFullNumber(t.count)}</div>
+                                        <div class="legend-pct">${t.percentage.toFixed(1)}%</div>
+                                      </div>
+                                    </div>
+                                    <div class="tool-track" aria-hidden="true">
+                                      <div class="tool-fill" style="width:${barPct.toFixed(1)}%;background:${t.color}"></div>
+                                    </div>
+                                  </div>
+                                `;
+                              })}
                             </div>
-                          `)}
+                            ${vm.tools.length > 6
+                              ? html`
+                                  <div class="show-more-row">
+                                    <m3e-button
+                                      variant="text"
+                                      size="small"
+                                      aria-expanded=${this.showAllTools ? 'true' : 'false'}
+                                      @click=${() => (this.showAllTools = !this.showAllTools)}
+                                    >
+                                      ${this.showAllTools
+                                        ? 'Show top 6'
+                                        : `Show all ${vm.tools.length} tools`}
+                                    </m3e-button>
+                                  </div>
+                                `
+                              : null}
+                          </div>
                         </div>
-                      </div>
-                    `
+                      `;
+                    })()
                   : html`<div style="font-size:0.8125rem;color:var(--md-sys-color-on-surface-variant);padding:0.75rem;">No tool calls recorded in range.</div>`}
               </div>
             </section>
           </div>
 
           <div class="two-col deferred-section">
-            <!-- Accounts with Donut + Compact Breakdown -->
+            <!-- Accounts Bar Chart & All-Time Capacity Heatmap Switch -->
             <section class="card-panel tabular-nums" aria-labelledby="ov-accounts-heading">
               <div class="card-head">
                 <div>
                   <h2 id="ov-accounts-heading" class="card-title">Account Consumption</h2>
-                  <div class="card-desc">Select an account to filter Request Stream</div>
+                  <div class="card-desc">
+                    ${vm.accounts.length} ${vm.accounts.length === 1 ? 'account' : 'accounts'} ·
+                    ${hasAccCost
+                      ? `$${totalAccCost.toFixed(2)} (${formatCompactNumber(totalAccTok)} tok)`
+                      : `${formatCompactNumber(totalAccTok)} tokens`}
+                  </div>
                 </div>
-                <m3e-segmented-button hide-selection-indicator>
-                  <m3e-button-segment
-                    value="follow"
-                    .checked=${live(this.accountScope === 'follow')}
-                    @change=${(e: Event) => {
-                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                        this.accountScope = 'follow';
-                      }
-                    }}
-                  >
-                    Range
-                  </m3e-button-segment>
-                  <m3e-button-segment
-                    value="all-time"
-                    .checked=${live(this.accountScope === 'all-time')}
-                    @change=${(e: Event) => {
-                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                        this.accountScope = 'all-time';
-                      }
-                    }}
-                  >
-                    All Time
-                  </m3e-button-segment>
-                </m3e-segmented-button>
+                <div class="card-controls">
+                  ${this.accountScope === 'all-time'
+                    ? html`
+                        <m3e-segmented-button hide-selection-indicator aria-label="Account chart mode">
+                          <m3e-button-segment
+                            value="bar"
+                            .checked=${live(this.accountViewMode === 'bar')}
+                            @change=${(e: Event) => {
+                              if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                                this.accountViewMode = 'bar';
+                              }
+                            }}
+                          >
+                            Bar
+                          </m3e-button-segment>
+                          <m3e-button-segment
+                            value="heatmap"
+                            .checked=${live(this.accountViewMode === 'heatmap')}
+                            @change=${(e: Event) => {
+                              if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                                this.accountViewMode = 'heatmap';
+                              }
+                            }}
+                          >
+                            Heatmap
+                          </m3e-button-segment>
+                        </m3e-segmented-button>
+                      `
+                    : null}
+                  <m3e-segmented-button hide-selection-indicator aria-label="Account time scope">
+                    <m3e-button-segment
+                      value="follow"
+                      .checked=${live(this.accountScope === 'follow')}
+                      @change=${(e: Event) => {
+                        if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                          this.accountScope = 'follow';
+                        }
+                      }}
+                    >
+                      Range
+                    </m3e-button-segment>
+                    <m3e-button-segment
+                      value="all-time"
+                      .checked=${live(this.accountScope === 'all-time')}
+                      @change=${(e: Event) => {
+                        if ((e.currentTarget as M3eButtonSegmentElement).checked) {
+                          this.accountScope = 'all-time';
+                        }
+                      }}
+                    >
+                      All Time
+                    </m3e-button-segment>
+                  </m3e-segmented-button>
+                </div>
               </div>
-              <div class="donut-split">
-                <aura-donut-chart
-                  .slices=${accountSlices}
-                  .size=${168}
-                  .thickness=${22}
-                  centerValue="${vm.accounts.length}"
-                  centerLabel="Accounts"
-                  .activeKey=${this.hoverAccountKey}
-                  @slice-hover=${(e: CustomEvent<{ key: string }>) =>
-                    (this.hoverAccountKey = e.detail.key)}
-                  @slice-select=${(e: CustomEvent<DonutSliceItem>) =>
-                    this.filterRequests({ account: e.detail.key })}
-                ></aura-donut-chart>
-                <div class="donut-legend-list">
-                  ${vm.accounts.map((a, idx) => {
-                    const pct = ((a.totalTokens / totalAccTok) * 100).toFixed(1);
-                    const color = ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length];
-                    return html`
-                      <button
-                        type="button"
-                        class="legend-row clickable ${this.hoverAccountKey === a.account ? 'active' : ''}"
-                        @mouseenter=${() => (this.hoverAccountKey = a.account)}
-                        @mouseleave=${() => (this.hoverAccountKey = '')}
-                        @focus=${() => (this.hoverAccountKey = a.account)}
-                        @blur=${() => (this.hoverAccountKey = '')}
-                        @click=${() => this.filterRequests({ account: a.account })}
-                      >
-                        <div class="legend-left">
-                          <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
-                          <div class="legend-main">
-                            <div class="legend-title">${a.account}</div>
-                            <div class="legend-sub">
-                              <span>${a.requests} reqs</span>
-                              <span>${a.conversationCount} sessions</span>
+
+              ${this.accountScope === 'all-time' && this.accountViewMode === 'heatmap'
+                ? html`
+                    <aura-quota-heatmap .overview=${this.overview}></aura-quota-heatmap>
+                    ${vm.accounts.length > 0
+                      ? html`
+                          <div class="account-heatmap-chips">
+                            ${vm.accounts.map((a, idx) => {
+                              const color = ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length];
+                              const isUntracked = Boolean(a.isUntracked) || a.account.startsWith('Untracked');
+                              const activeSuffix =
+                                a.activeClients && a.activeClients.length > 0
+                                  ? ` · ${a.activeClients.map((c) => (c === 'cli' ? 'CLI' : 'App')).join(' + ')}`
+                                  : '';
+                              const pills = this.renderAccountMetaPills(a);
+                              return html`
+                                <div class="account-heatmap-row">
+                                  <span class="account-badges-inline">
+                                    <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
+                                    <strong>${a.account}</strong>
+                                    ${isUntracked
+                                      ? html`<span class="status-badge muted">Pre-tracking</span>`
+                                      : a.isCurrent
+                                        ? html`<span class="status-badge">Active${activeSuffix}</span>`
+                                        : null}
+                                  </span>
+                                  ${pills ? html`<div class="account-badges-inline">${pills}</div>` : null}
+                                </div>
+                              `;
+                            })}
+                          </div>
+                        `
+                      : null}
+                  `
+                : html`
+                    <div class="rank-list">
+                      ${vm.accounts.map((a, idx) => {
+                        const metricVal = hasAccCost ? a.cost || 0 : a.totalTokens;
+                        const sharePct = hasAccCost
+                          ? totalAccCost > 0
+                            ? ((a.cost || 0) / totalAccCost) * 100
+                            : 0
+                          : totalAccTok > 0
+                            ? (a.totalTokens / totalAccTok) * 100
+                            : 0;
+                        const barPct = metricVal > 0 ? Math.max(1.5, (metricVal / maxAccMetric) * 100) : 0;
+                        const color = ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length];
+                        const isUntracked = Boolean(a.isUntracked) || a.account.startsWith('Untracked');
+                        const activeSuffix =
+                          a.activeClients && a.activeClients.length > 0
+                            ? ` · ${a.activeClients.map((c) => (c === 'cli' ? 'CLI' : 'App')).join(' + ')}`
+                            : '';
+                        const pills = this.renderAccountMetaPills(a);
+                        return html`
+                          <div class="account-card">
+                            <button
+                              type="button"
+                              class="legend-row clickable"
+                              @click=${() => this.filterRequests({ account: a.account })}
+                            >
+                              <div class="legend-left">
+                                <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
+                                <div class="legend-main">
+                                  <div class="legend-title account-badges-inline">
+                                    <span>${a.account}</span>
+                                    ${isUntracked
+                                      ? html`<span class="status-badge muted">Pre-tracking</span>`
+                                      : a.isCurrent
+                                        ? html`<span class="status-badge">Active${activeSuffix}</span>`
+                                        : null}
+                                  </div>
+                                  <div class="legend-sub">
+                                    <span>${a.requests} reqs</span>
+                                    <span>${a.conversationCount} sessions</span>
+                                    <span>${formatCompactNumber(a.totalTokens)} tok</span>
+                                  </div>
+                                </div>
+                              </div>
+                              <div class="legend-right">
+                                <div class="legend-val">
+                                  ${hasAccCost ? `$${(a.cost || 0).toFixed(2)}` : formatCompactNumber(a.totalTokens)}
+                                </div>
+                                <div class="legend-pct">${sharePct.toFixed(1)}%</div>
+                              </div>
+                            </button>
+                            <div class="account-bar-track" aria-hidden="true">
+                              <div
+                                class="account-bar-fill"
+                                style="width:${barPct.toFixed(1)}%;background:${isUntracked ? 'var(--aura-tier-neutral)' : color}"
+                              ></div>
                             </div>
+                            ${pills ? html`<div class="account-meta-bar">${pills}</div>` : null}
                           </div>
-                        </div>
-                        <div class="legend-right">
-                          <div class="legend-val">${formatCompactNumber(a.totalTokens)}</div>
-                          <div class="legend-pct">
-                            ${pct}%${a.cost ? ` · $${a.cost.toFixed(2)}` : ''}
-                          </div>
-                        </div>
-                      </button>
-                    `;
-                  })}
-                </div>
-              </div>
+                        `;
+                      })}
+                    </div>
+                  `}
             </section>
 
             <!-- Projects Leaderboard -->
@@ -1362,60 +2256,144 @@ export class AuraOverviewViewElement extends LitElement {
                 </m3e-segmented-button>
               </div>
               <div class="rank-list">
-                ${vm.projects.slice(0, 8).map((p) => {
+                ${(this.showAllProjects ? vm.projects : vm.projects.slice(0, 8)).map((p, idx) => {
                   const pct = (p.totalTokens / maxProjTok) * 100;
+                  const canOpenDir =
+                    Boolean(p.isWorkspace && p.fullPath) &&
+                    this.client?.getRuntimeInfo().mode === 'live';
+                  const openBtnId = `proj-open-btn-${idx}`;
                   return html`
-                    <button
-                      type="button"
-                      class="rank-row"
-                      @click=${() => this.filterRequests({ projectKey: p.projectKey })}
-                    >
-                      <div class="rank-top">
-                        <span class="rank-name">${p.name}</span>
-                        <span class="rank-meta">${formatCompactNumber(p.totalTokens)} · ${p.requests} reqs</span>
-                      </div>
-                      <div class="rank-track" aria-hidden="true">
-                        <div class="rank-fill" style="width:${pct.toFixed(1)}%"></div>
-                      </div>
-                      ${p.displayPath
-                        ? html`<div class="legend-sub" style="margin-top:0">${p.conversations} sessions · ${p.displayPath}</div>`
+                    <div class="proj-card">
+                      <button
+                        type="button"
+                        class="rank-row"
+                        @click=${() => this.filterRequests({ projectKey: p.projectKey })}
+                      >
+                        <div class="rank-top">
+                          <span class="rank-name">${p.name}</span>
+                          <span class="rank-meta">${formatCompactNumber(p.totalTokens)} · ${p.requests} reqs</span>
+                        </div>
+                        <div class="rank-track" aria-hidden="true">
+                          <div class="rank-fill" style="width:${pct.toFixed(1)}%"></div>
+                        </div>
+                        <div class="legend-sub" style="margin-top:0">
+                          <span>${p.conversations} ${p.conversations === 1 ? 'session' : 'sessions'}</span>
+                          <span>${p.displayPath || p.badgeText || 'outside-of-project'}</span>
+                        </div>
+                      </button>
+                      ${canOpenDir
+                        ? html`
+                            <div class="proj-open-wrap">
+                              <m3e-icon-button
+                                id=${openBtnId}
+                                aria-label="Open ${p.name} in file manager"
+                                @click=${() => void this.openProjectDir(p.fullPath)}
+                              >
+                                <aura-icon name="open_in_new" size="16"></aura-icon>
+                              </m3e-icon-button>
+                              <aura-tooltip for=${openBtnId} position="above">
+                                Open ${p.fullPath}
+                              </aura-tooltip>
+                            </div>
+                          `
                         : null}
-                    </button>
+                    </div>
                   `;
                 })}
               </div>
+              ${vm.projects.length > 8
+                ? html`
+                    <div class="show-more-row">
+                      <m3e-button
+                        variant="text"
+                        size="small"
+                        aria-expanded=${this.showAllProjects ? 'true' : 'false'}
+                        @click=${() => (this.showAllProjects = !this.showAllProjects)}
+                      >
+                        ${this.showAllProjects
+                          ? 'Show top 8'
+                          : `Show all ${vm.projects.length} workspaces`}
+                      </m3e-button>
+                    </div>
+                  `
+                : null}
             </section>
           </div>
 
           ${vm.subagents.length > 0
-            ? html`
-                <section class="card-panel deferred-section tabular-nums" aria-labelledby="ov-subagents-heading">
-                  <div class="card-head">
-                    <div>
-                      <h2 id="ov-subagents-heading" class="card-title">Subagent Execution</h2>
-                      <div class="card-desc">Delegated autonomous agent runs & token share</div>
+            ? (() => {
+                const subSum = vm.subagentSummary;
+                const combined = subSum ? subSum.mainTokens + subSum.subagentTokens : 0;
+                const mainPct = combined > 0 && subSum ? (subSum.mainTokens / combined) * 100 : 0;
+                const subPct = combined > 0 && subSum ? (subSum.subagentTokens / combined) * 100 : 0;
+                return html`
+                  <section class="card-panel deferred-section tabular-nums" aria-labelledby="ov-subagents-heading">
+                    <div class="card-head">
+                      <div>
+                        <h2 id="ov-subagents-heading" class="card-title">Subagent Execution</h2>
+                        <div class="card-desc">Delegated autonomous agent runs & token share</div>
+                      </div>
+                      ${subSum
+                        ? html`<span class="pricing-badge">${formatFullNumber(subSum.totalRuns)} ${subSum.totalRuns === 1 ? 'run' : 'runs'}</span>`
+                        : null}
                     </div>
-                  </div>
-                  <div class="subagent-grid">
-                    ${vm.subagents.map(
-                      (s) => html`
-                        <div class="legend-row">
-                          <div class="legend-main">
-                            <div class="legend-title">${s.agentName}</div>
-                            <div class="legend-sub">
-                              <span>${s.runs} runs</span>
-                              <span>${s.requests} requests</span>
+                    ${subSum && combined > 0
+                      ? html`
+                          <div class="subagent-summary-bar">
+                            <div class="subagent-legend">
+                              <span class="subagent-legend-item">
+                                <i class="swatch-dot" aria-hidden="true" style="background:var(--md-sys-color-primary)"></i>
+                                <span>Main Agent <strong>${mainPct.toFixed(1)}%</strong> (${formatCompactNumber(subSum.mainTokens)})</span>
+                              </span>
+                              <span class="subagent-legend-item">
+                                <i class="swatch-dot" aria-hidden="true" style="background:var(--aura-tok-think)"></i>
+                                <span>Subagents <strong>${subPct.toFixed(1)}%</strong> (${formatCompactNumber(subSum.subagentTokens)})</span>
+                              </span>
                             </div>
                           </div>
-                          <div class="legend-val">${formatCompactNumber(s.totalTokens)}</div>
-                        </div>
-                      `
-                    )}
-                  </div>
-                </section>
-              `
+                          <div class="subagent-split-track" aria-label="Main agent vs subagents token share">
+                            <div class="subagent-split-main" style="width:${mainPct.toFixed(2)}%"></div>
+                            <div class="subagent-split-sub" style="width:${subPct.toFixed(2)}%"></div>
+                          </div>
+                        `
+                      : null}
+                    <div class="subagent-grid">
+                      ${vm.subagents.map((s) => {
+                        const rawPrompt = s.inputTok + s.cacheRead;
+                        const cacheRate = rawPrompt > 0 ? Math.round((s.cacheRead / rawPrompt) * 100) : 0;
+                        const sharePct =
+                          subSum && subSum.subagentTokens > 0
+                            ? ((s.totalTokens / subSum.subagentTokens) * 100).toFixed(1)
+                            : '';
+                        return html`
+                          <div class="legend-row">
+                            <div class="legend-main">
+                              <div class="legend-title">${s.agentName}</div>
+                              <div class="legend-sub">
+                                <span>${s.runs} ${s.runs === 1 ? 'run' : 'runs'}</span>
+                                <span>${s.requests} ${s.requests === 1 ? 'req' : 'reqs'}</span>
+                                <span>Cache ${cacheRate}%</span>
+                              </div>
+                              <div class="legend-sub">
+                                <span>In ${formatCompactNumber(s.inputTok)}</span>
+                                <span>Out ${formatCompactNumber(s.outTok)}</span>
+                                ${s.thinkTok > 0 ? html`<span>Think ${formatCompactNumber(s.thinkTok)}</span>` : null}
+                              </div>
+                            </div>
+                            <div class="legend-right">
+                              <div class="legend-val">${formatCompactNumber(s.totalTokens)}</div>
+                              ${sharePct ? html`<div class="legend-pct">${sharePct}%</div>` : null}
+                            </div>
+                          </div>
+                        `;
+                      })}
+                    </div>
+                  </section>
+                `;
+              })()
             : null}
         </div>
+        <aura-chart-tooltip id="ov-rich-tooltip">${this.renderRichTooltipContent()}</aura-chart-tooltip>
       </div>
     `;
   }

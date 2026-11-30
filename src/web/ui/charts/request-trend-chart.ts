@@ -1,7 +1,13 @@
 import { css, html, svg } from 'lit';
+import { live } from 'lit/directives/live.js';
+import '@m3e/web/button';
+import type { M3eButtonElement } from '@m3e/web/button';
+import '@m3e/web/button-group';
+import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
 import { formatCompactNumber } from '../../../shared/format';
 import type { RequestsChartPoint } from '../../../types';
-import { ResponsiveSvgChartElement, SHARED_CHART_STYLES } from './shared';
+import { ResponsiveSvgChartElement, SHARED_CHART_STYLES, SHARED_CHART_TOOLBAR_STYLES } from './shared';
 
 export type TrendChartMode = 'requests_ttft' | 'tokens_cost' | 'cache_breaks' | 'tps_dur';
 
@@ -50,51 +56,14 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
     series: { type: Array },
     selectedBucketTs: { type: Number },
     metricMode: { type: String, state: true },
-    hoverIdx: { type: Number, state: true }
+    hoverIdx: { type: Number, state: true },
+    lineOverlayEnabled: { type: Boolean, state: true }
   };
 
   static styles = [
     SHARED_CHART_STYLES,
+    SHARED_CHART_TOOLBAR_STYLES,
     css`
-      .header-actions {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 0.5rem;
-      }
-      .mode-pills {
-        display: inline-flex;
-        flex-wrap: wrap;
-        gap: 0.25rem;
-        padding: 0.1875rem;
-        border-radius: 9999px;
-        background: var(--md-sys-color-surface-container);
-        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
-      }
-      .mode-btn {
-        border: none;
-        background: transparent;
-        color: var(--md-sys-color-on-surface-variant);
-        font: inherit;
-        font-size: 0.6875rem;
-        font-weight: 600;
-        padding: 0.25rem 0.625rem;
-        border-radius: 9999px;
-        cursor: pointer;
-        transition: background 140ms ease, color 140ms ease;
-      }
-      .mode-btn:hover {
-        color: var(--md-sys-color-on-surface);
-        background: color-mix(in srgb, var(--md-sys-color-on-surface) 6%, transparent);
-      }
-      .mode-btn[aria-pressed='true'] {
-        background: var(--md-sys-color-secondary-container);
-        color: var(--md-sys-color-on-secondary-container);
-      }
-      .mode-btn:focus-visible {
-        outline: 2px solid var(--md-sys-color-primary);
-        outline-offset: 2px;
-      }
       .bucket-hit:focus {
         outline: none;
       }
@@ -114,6 +83,7 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
   declare selectedBucketTs: number;
   declare metricMode: TrendChartMode;
   declare hoverIdx: number;
+  declare lineOverlayEnabled: boolean;
 
   constructor() {
     super();
@@ -121,6 +91,7 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
     this.selectedBucketTs = 0;
     this.metricMode = 'requests_ttft';
     this.hoverIdx = -1;
+    this.lineOverlayEnabled = true;
     try {
       const saved = localStorage.getItem(CHART_MODE_KEY) as TrendChartMode | null;
       if (saved && CHART_MODES.some((m) => m.id === saved)) {
@@ -262,6 +233,66 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
     }
   }
 
+  private renderToolbar(modeMeta: (typeof CHART_MODES)[number], showLineToggle: boolean) {
+    return html`
+      <div
+        class="chart-toolbar"
+        role="toolbar"
+        aria-label="Request trend chart options"
+        aria-controls="req-trend-plot"
+      >
+        <div class="toolbar-group" role="group" aria-label="Trend chart metric">
+          <m3e-button-group class="metric-group" variant="connected" size="extra-small">
+            ${CHART_MODES.map(
+              (m) => html`
+                <m3e-button
+                  variant="tonal"
+                  size="extra-small"
+                  toggle
+                  value=${m.id}
+                  .selected=${live(this.metricMode === m.id)}
+                  @beforeinput=${(e: Event) => {
+                    if (this.metricMode === m.id) e.preventDefault();
+                  }}
+                  @change=${(e: Event) => {
+                    if ((e.currentTarget as M3eButtonElement).selected) {
+                      this.setMetricMode(m.id);
+                    }
+                  }}
+                >
+                  ${m.label}
+                </m3e-button>
+              `
+            )}
+          </m3e-button-group>
+        </div>
+        ${showLineToggle
+          ? html`
+              <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+              <div class="toolbar-group" role="group" aria-label="Trend line overlay">
+                <m3e-filter-chip
+                  class="overlay-chip"
+                  variant="outlined"
+                  .selected=${live(this.lineOverlayEnabled)}
+                  @change=${(e: Event) => {
+                    this.lineOverlayEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                  }}
+                >
+                  <span
+                    slot="icon"
+                    class="line-swatch"
+                    style="--swatch-color:var(--md-sys-color-tertiary, #7d5260)"
+                    aria-hidden="true"
+                  ></span>
+                  ${modeMeta.lineLabel}
+                </m3e-filter-chip>
+              </div>
+            `
+          : null}
+      </div>
+    `;
+  }
+
   render() {
     const modeMeta = CHART_MODES.find((m) => m.id === this.metricMode) || CHART_MODES[0];
 
@@ -269,34 +300,22 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
       return html`
         <figure class="chart-shell" style="margin:0;">
           <div class="header">
-            <div>
+            <div class="title-block">
               <h3 class="title">${modeMeta.title}</h3>
               <figcaption class="subtitle">No time-bucket data for current filter</figcaption>
             </div>
-            <div class="mode-pills" role="group" aria-label="Trend chart metrics">
-              ${CHART_MODES.map(
-                (m) => html`
-                  <button
-                    type="button"
-                    class="mode-btn"
-                    aria-pressed="${this.metricMode === m.id}"
-                    @click=${() => this.setMetricMode(m.id)}
-                  >
-                    ${m.label}
-                  </button>
-                `
-              )}
-            </div>
+            ${this.renderToolbar(modeMeta, false)}
           </div>
-          <div class="svg-measure"></div>
+          <div id="req-trend-plot" class="svg-measure"></div>
         </figure>
       `;
     }
 
+    const showLine = this.lineOverlayEnabled && this.series.length > 0;
     const svgW = Math.max(360, this.containerWidth);
     const height = 152;
     const padL = 48;
-    const padR = 48;
+    const padR = showLine ? 48 : 18;
     const padT = 14;
     const padB = 24;
     const plotW = Math.max(40, svgW - padL - padR);
@@ -332,36 +351,24 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
     return html`
       <figure class="chart-shell" style="margin:0;">
         <div class="header">
-          <div>
+          <div class="title-block">
             <h3 class="title">${modeMeta.title}</h3>
             <figcaption class="subtitle">
               Click or press Enter on a bucket to filter that hour · Red dot = Cache Break
             </figcaption>
           </div>
-          <div class="header-actions">
-            <div class="mode-pills" role="group" aria-label="Trend chart metrics">
-              ${CHART_MODES.map(
-                (m) => html`
-                  <button
-                    type="button"
-                    class="mode-btn"
-                    aria-pressed="${this.metricMode === m.id}"
-                    @click=${() => this.setMetricMode(m.id)}
-                  >
-                    ${m.label}
-                  </button>
-                `
-              )}
-            </div>
-            <div class="legend">
-              <span class="legend-item"><i class="dot" style="background:var(--md-sys-color-primary-container)"></i>${modeMeta.barLabel}</span>
-              <span class="legend-item"><i class="dot" style="background:var(--md-sys-color-tertiary)"></i>${modeMeta.lineLabel}</span>
-              <span class="legend-item"><i class="dot" style="background:var(--aura-tier-break)"></i>Break</span>
-            </div>
+          ${this.renderToolbar(modeMeta, true)}
+        </div>
+
+        <div class="legend-bar">
+          <div class="legend">
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:var(--md-sys-color-primary-container)"></i>${modeMeta.barLabel}</span>
+            <span class="legend-item"><i class="dot" aria-hidden="true" style="background:var(--aura-tier-break)"></i>Break</span>
           </div>
         </div>
 
         <div
+          id="req-trend-plot"
           class="svg-measure"
           @mousemove=${(e: MouseEvent) =>
             this.onPointerMove(e, padL, padT, plotW, plotH, slotW, barW, this.series.length)}
@@ -385,8 +392,10 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
               stroke="var(--md-sys-color-outline-variant)" stroke-opacity="0.25" stroke-dasharray="3 3" />
             <text x="${padL - 6}" y="${padT + 9}" text-anchor="end" font-size="10"
               fill="var(--md-sys-color-on-surface-variant)">${this.formatBarAxis(maxBar)}</text>
-            <text x="${svgW - padR + 6}" y="${padT + 9}" text-anchor="start" font-size="10"
-              fill="var(--md-sys-color-tertiary)">${this.formatLineAxis(maxLine)}</text>
+            ${showLine
+              ? svg`<text x="${svgW - padR + 6}" y="${padT + 9}" text-anchor="start" font-size="10"
+                  fill="var(--md-sys-color-tertiary)">${this.formatLineAxis(maxLine)}</text>`
+              : null}
 
             ${this.series.map((p, i) => {
               const barVal = this.getBarValue(p);
@@ -461,11 +470,11 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
               `;
             })}
 
-            ${this.series.length > 1
+            ${showLine && this.series.length > 1
               ? svg`<polyline fill="none" stroke="var(--md-sys-color-tertiary, #7d5260)" stroke-width="2"
                   stroke-linecap="round" stroke-linejoin="round" points="${linePts}" />`
               : null}
-            ${hovered
+            ${showLine && hovered
               ? svg`<circle cx="${padL + this.hoverIdx * slotW + slotW / 2}"
                   cy="${padT + plotH - (this.getLineValue(hovered) / maxLine) * plotH}"
                   r="4" fill="var(--md-sys-color-tertiary)" stroke="var(--md-sys-color-surface)" stroke-width="1.5" />`

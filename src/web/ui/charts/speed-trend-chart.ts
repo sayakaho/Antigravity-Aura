@@ -1,26 +1,35 @@
 import { html, svg } from 'lit';
+import { live } from 'lit/directives/live.js';
+import '@m3e/web/chips';
+import type { M3eFilterChipElement } from '@m3e/web/chips';
 import { getModelColor } from '../../../shared/catalog';
-import { ResponsiveSvgChartElement, SHARED_CHART_STYLES } from './shared';
+import { ResponsiveSvgChartElement, SHARED_CHART_STYLES, SHARED_CHART_TOOLBAR_STYLES } from './shared';
 
 export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
   static properties = {
     ...ResponsiveSvgChartElement.properties,
     series: { type: Array },
-    title: { type: String },
-    hoverIdx: { type: Number, state: true }
+    heading: { type: String },
+    hoverIdx: { type: Number, state: true },
+    focusedModelId: { type: String, state: true },
+    showPoints: { type: Boolean, state: true }
   };
 
-  static styles = [SHARED_CHART_STYLES];
+  static styles = [SHARED_CHART_STYLES, SHARED_CHART_TOOLBAR_STYLES];
 
   declare series: Array<{ label: string; models: Record<string, { modelName: string; tps: number }> }>;
-  declare title: string;
+  declare heading: string;
   declare hoverIdx: number;
+  declare focusedModelId: string;
+  declare showPoints: boolean;
 
   constructor() {
     super();
     this.series = [];
-    this.title = 'Model Speed Trends (TPS)';
+    this.heading = 'Model Speed Trends (TPS)';
     this.hoverIdx = -1;
+    this.focusedModelId = '';
+    this.showPoints = true;
   }
 
   private onPointerMove(
@@ -72,17 +81,19 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
     if (!this.series || this.series.length === 0) {
       return html`
         <div class="chart-shell">
-          <h2 class="title">${this.title}</h2>
+          <div class="header">
+            <div class="title-block">
+              <h2 class="title">${this.heading}</h2>
+            </div>
+          </div>
           <div class="svg-measure"><div class="empty">No throughput samples in range.</div></div>
         </div>
       `;
     }
 
     const modelTotals = new Map<string, { modelName: string; count: number; maxTps: number }>();
-    let globalMaxTps = 20;
     for (const slot of this.series) {
       for (const [mId, val] of Object.entries(slot.models)) {
-        if (val.tps > globalMaxTps) globalMaxTps = val.tps;
         const cur = modelTotals.get(mId) || { modelName: val.modelName, count: 0, maxTps: 0 };
         cur.count++;
         if (val.tps > cur.maxTps) cur.maxTps = val.tps;
@@ -97,6 +108,21 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
     const usedColors = new Set<string>();
     const colorMap = new Map<string, string>();
     topModels.forEach(([mId], i) => colorMap.set(mId, getModelColor(mId, i, usedColors)));
+
+    const activeFocusedId = topModels.some(([mId]) => mId === this.focusedModelId)
+      ? this.focusedModelId
+      : '';
+    const visibleModels = activeFocusedId
+      ? topModels.filter(([mId]) => mId === activeFocusedId)
+      : topModels;
+
+    let globalMaxTps = activeFocusedId ? 10 : 20;
+    for (const slot of this.series) {
+      for (const [mId] of visibleModels) {
+        const val = slot.models[mId];
+        if (val && val.tps > globalMaxTps) globalMaxTps = val.tps;
+      }
+    }
 
     const svgW = Math.max(320, this.containerWidth);
     const height = 236;
@@ -113,7 +139,7 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
     const hovSlot = this.hoverIdx >= 0 ? this.series[this.hoverIdx] : null;
     const hovX = this.hoverIdx >= 0 ? padL + (this.hoverIdx / xDenom) * plotW : 0;
     const hovEntries = hovSlot
-      ? topModels
+      ? visibleModels
           .map(([mId, meta]) => {
             const v = hovSlot.models[mId];
             return v ? { mId, modelName: meta.modelName, tps: v.tps, color: colorMap.get(mId) || '#3b82f6' } : null;
@@ -121,29 +147,85 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
           .filter((x): x is { mId: string; modelName: string; tps: number; color: string } => Boolean(x))
           .sort((a, b) => b.tps - a.tps)
       : [];
+    const focusedMeta = activeFocusedId
+      ? topModels.find(([mId]) => mId === activeFocusedId)?.[1]
+      : undefined;
 
     return html`
       <div class="chart-shell">
         <div class="header">
-          <div>
-            <h2 class="title">${this.title}</h2>
+          <div class="title-block">
+            <h2 class="title">${this.heading}</h2>
             <div class="subtitle">Hover curve points to compare model generation speed (tok/s)</div>
           </div>
-          <div class="legend">
-            ${topModels.map(
-              ([mId, meta]) => html`
-                <span class="legend-item">
-                  <i class="dot" aria-hidden="true" style="background:${colorMap.get(mId)}"></i>
-                  ${meta.modelName}
-                </span>
+          ${topModels.length > 0
+            ? html`
+                <div
+                  class="chart-toolbar"
+                  role="toolbar"
+                  aria-label="Model speed chart options"
+                  aria-controls="speed-trend-plot"
+                >
+                  <div class="toolbar-group" role="group" aria-label="Focus model speed curve">
+                    <m3e-filter-chip-set
+                      class="breakdown-chips"
+                      aria-label="Focus model speed curve"
+                    >
+                      ${topModels.map(
+                        ([mId, meta]) => html`
+                          <m3e-filter-chip
+                            value=${mId}
+                            .selected=${live(activeFocusedId === mId)}
+                            @change=${(e: Event) => {
+                              const chip = e.currentTarget as M3eFilterChipElement;
+                              this.focusedModelId = chip.selected ? mId : '';
+                            }}
+                          >
+                            <span
+                              slot="icon"
+                              class="chip-dot"
+                              style="background:${colorMap.get(mId)}"
+                              aria-hidden="true"
+                            ></span>
+                            ${meta.modelName}
+                          </m3e-filter-chip>
+                        `
+                      )}
+                    </m3e-filter-chip-set>
+                  </div>
+                  <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+                  <div class="toolbar-group" role="group" aria-label="Curve display options">
+                    <m3e-filter-chip
+                      class="overlay-chip"
+                      variant="outlined"
+                      .selected=${live(this.showPoints)}
+                      @change=${(e: Event) => {
+                        this.showPoints = (e.currentTarget as M3eFilterChipElement).selected;
+                      }}
+                    >
+                      Data Points
+                    </m3e-filter-chip>
+                  </div>
+                </div>
               `
-            )}
+            : null}
+        </div>
+
+        <div class="legend-bar">
+          <div class="legend tabular-nums">
+            <span class="legend-item">
+              ${focusedMeta
+                ? `Focused: ${focusedMeta.modelName} (click chip again for all)`
+                : `All ${visibleModels.length} ${visibleModels.length === 1 ? 'model' : 'models'}`}
+              · Peak ${Math.round(globalMaxTps)} tok/s
+            </span>
           </div>
         </div>
 
         <div
+          id="speed-trend-plot"
           class="svg-measure"
-          @mousemove=${(e: MouseEvent) => this.onPointerMove(e, padL, padT, plotW, plotH, topModels)}
+          @mousemove=${(e: MouseEvent) => this.onPointerMove(e, padL, padT, plotW, plotH, visibleModels)}
           @mouseleave=${() => {
             this.hoverIdx = -1;
             this.hideChartTooltip();
@@ -156,7 +238,7 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
             viewBox="0 0 ${svgW} ${height}"
             preserveAspectRatio="xMidYMid meet"
             role="img"
-            aria-label="${this.title} across ${this.series.length} intervals and ${topModels.length} models"
+            aria-label="${this.heading} across ${this.series.length} intervals and ${visibleModels.length} models"
             style="cursor:crosshair"
           >
             ${[0.25, 0.5, 0.75, 1].map((f) => {
@@ -176,7 +258,7 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
                   stroke="var(--md-sys-color-primary)" stroke-opacity="0.4" stroke-width="1.2" stroke-dasharray="3 3" />`
               : null}
 
-            ${topModels.map(([mId]) => {
+            ${visibleModels.map(([mId]) => {
               const color = colorMap.get(mId) || '#3b82f6';
               const segments: string[][] = [];
               let curr: string[] = [];
@@ -196,15 +278,16 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
               return svg`
                 ${segments.map((pts) =>
                   pts.length > 1
-                    ? svg`<polyline fill="none" stroke="${color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(' ')}" />`
+                    ? svg`<polyline fill="none" stroke="${color}" stroke-width="${activeFocusedId ? '2.6' : '2.2'}" stroke-linecap="round" stroke-linejoin="round" points="${pts.join(' ')}" />`
                     : null
                 )}
                 ${this.series.map((slot, idx) => {
                   const m = slot.models[mId];
                   if (!m || m.tps <= 0) return null;
+                  const active = this.hoverIdx === idx;
+                  if (!this.showPoints && !active) return null;
                   const x = padL + (idx / xDenom) * plotW;
                   const y = padT + plotH - (m.tps / globalMaxTps) * plotH;
-                  const active = this.hoverIdx === idx;
                   return svg`
                     <circle cx="${x}" cy="${y}" r="${active ? 5 : 3}" fill="${color}"
                       stroke="${active ? 'var(--md-sys-color-surface)' : 'none'}" stroke-width="1.8" />

@@ -1053,7 +1053,7 @@ export class AuraSessionsViewElement extends LitElement {
                           <div class="wf-chart-slot">
                             <aura-timeline-chart
                               .items=${timelineBars}
-                              title="Session Context & Cache Hit Progression"
+                              heading="Session Context & Cache Hit Progression"
                               ?showCacheOverlay=${true}
                             ></aura-timeline-chart>
                           </div>
