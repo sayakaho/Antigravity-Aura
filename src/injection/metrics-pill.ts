@@ -1,4 +1,5 @@
 import type { AuraConfig, LiveMetricsPayload, SelectorsConfig } from '../types';
+import { readOriginalElementText } from './i18n';
 import { getLocalePackage, type LocalePackage } from './locales';
 import { renderOverviewContextSection } from './overview-context';
 import { agGlobal } from './types';
@@ -21,19 +22,7 @@ function extractCascadeId(): string {
 function extractActiveModelLabel(): string {
   try {
     const btn = document.querySelector('[data-testid="model-selector-trigger"]');
-    if (!btn) return '';
-    const origMap = agGlobal.__ag_orig_text_map;
-    if (origMap && typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
-      const walker = document.createTreeWalker(btn, NodeFilter.SHOW_TEXT);
-      const parts: string[] = [];
-      let node: Node | null;
-      while ((node = walker.nextNode())) {
-        const rec = origMap.get(node as Text);
-        parts.push(rec ? rec.origRaw : (node.nodeValue || ''));
-      }
-      return parts.join(' ').replace(/\s+/g, ' ').trim();
-    }
-    return ((btn as HTMLElement).innerText || btn.textContent || '').replace(/\s+/g, ' ').trim();
+    return btn ? readOriginalElementText(btn) : '';
   } catch {
     return '';
   }

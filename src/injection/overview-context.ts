@@ -12,6 +12,7 @@ import type {
   ContextCategoryKey,
   LiveMetricsPayload
 } from '../types';
+import { readOriginalElementText } from './i18n';
 import { agGlobal } from './types';
 
 interface OverviewContextLocale {
@@ -20,6 +21,7 @@ interface OverviewContextLocale {
   freeSpace: string;
   noData: string;
   drawerTools: string;
+  drawerPrompt: string;
   drawerMcp: string;
   drawerSkills: string;
   drawerAgents: string;
@@ -39,6 +41,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     freeSpace: 'Free space',
     noData: 'Send a message to inspect context usage.',
     drawerTools: 'System tools',
+    drawerPrompt: 'System prompt',
     drawerMcp: 'MCP servers',
     drawerSkills: 'Skills',
     drawerAgents: 'Custom agents',
@@ -56,6 +59,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     freeSpace: '剩余可用',
     noData: '发送消息后将展示当前上下文构成明细。',
     drawerTools: '系统工具',
+    drawerPrompt: '系统提示词',
     drawerMcp: 'MCP 服务',
     drawerSkills: '已装载技能',
     drawerAgents: '子代理',
@@ -73,6 +77,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     freeSpace: '空き容量',
     noData: 'メッセージを送信すると内訳が表示されます。',
     drawerTools: 'システムツール',
+    drawerPrompt: 'システムプロンプト',
     drawerMcp: 'MCP サーバー',
     drawerSkills: 'スキル',
     drawerAgents: 'カスタムエージェント',
@@ -90,6 +95,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     freeSpace: '여유 공간',
     noData: '메시지를 보내면 컨텍스트 세부 내역이 표시됩니다.',
     drawerTools: '시스템 도구',
+    drawerPrompt: '시스템 프롬프트',
     drawerMcp: 'MCP 서버',
     drawerSkills: '스킬',
     drawerAgents: '커스텀 에이전트',
@@ -228,6 +234,16 @@ function buildDrawers(
     });
   }
 
+  const sysPrompt = byKey.get('system_prompt');
+  if (sysPrompt && sysPrompt.items.length > 0) {
+    drawers.push({
+      key: 'drawer:prompt',
+      label: t.drawerPrompt,
+      count: sysPrompt.items.length,
+      items: sysPrompt.items.slice(0, 15).map((item) => ({ name: item.name, tokens: item.tokens }))
+    });
+  }
+
   if (data.loadedSkills.length > 0) {
     drawers.push({
       key: 'drawer:skills',
@@ -257,6 +273,41 @@ function buildDrawers(
   }
 
   return drawers;
+}
+
+type HostSettingsSection = 'Skills' | 'Rules' | 'Plugins';
+
+type CategoryRowAction =
+  | { kind: 'settings'; section: HostSettingsSection }
+  | { kind: 'drawer'; drawerKey: string }
+  | { kind: 'none' };
+
+const CATEGORY_SETTINGS_SECTION: Partial<Record<ContextCategoryKey, HostSettingsSection>> = {
+  skills: 'Skills',
+  memory_files: 'Rules',
+  plugins: 'Plugins'
+};
+
+const CATEGORY_DRAWER_KEY: Partial<Record<ContextCategoryKey, string>> = {
+  mcp_tools: 'drawer:mcp',
+  system_tools: 'drawer:tools',
+  system_prompt: 'drawer:prompt',
+  custom_agents: 'drawer:agents'
+};
+
+function resolveCategoryAction(
+  key: ContextCategoryKey,
+  availableDrawerKeys: Set<string>
+): CategoryRowAction {
+  const section = CATEGORY_SETTINGS_SECTION[key];
+  if (section) {
+    return { kind: 'settings', section };
+  }
+  const drawerKey = CATEGORY_DRAWER_KEY[key];
+  if (drawerKey && availableDrawerKeys.has(drawerKey)) {
+    return { kind: 'drawer', drawerKey };
+  }
+  return { kind: 'none' };
 }
 
 export interface CacheCardInput {
@@ -405,28 +456,29 @@ export function buildOverviewContextHtml(
     })
     .join('');
 
+  const drawers = buildDrawers(data, t);
+  const availableDrawerKeys = new Set(drawers.map((d) => d.key));
+
   const catRowsHtml = orderedCats
     .map((cat) => {
       const color = CONTEXT_CATEGORY_COLORS[cat.key];
       const label = t.categories[cat.key] || cat.label;
-      const canExpand = cat.items.length > 0;
-      const isExpanded = canExpand && expandedKeys.has(`cat:${cat.key}`);
-      const subHtml = isExpanded ? renderSubItemsHtml(cat.items.slice(0, 12)) : '';
-      return [
-        `<div class="ag-ov-ctx-cat-wrap">`,
-        `<button type="button" class="ag-ov-ctx-row${canExpand ? ' is-expandable' : ''}"${
-          canExpand
-            ? ` data-ag-ctx-action="toggle-key" data-ag-ctx-key="cat:${escapeHtml(cat.key)}" aria-expanded="${isExpanded}"`
-            : ' disabled'
-        }>`,
+      const action = resolveCategoryAction(cat.key, availableDrawerKeys);
+      const inner = [
         `<span class="ag-ov-ctx-dot" style="background-color:${color}"></span>`,
         `<span class="ag-ov-ctx-lbl">${escapeHtml(label)}</span>`,
         `<span class="ag-ov-ctx-tok">${formatContextTokens(cat.tokens)}</span>`,
-        `<span class="ag-ov-ctx-pct">${formatPctLabel(cat.pct)}</span>`,
-        `</button>`,
-        subHtml,
-        `</div>`
+        `<span class="ag-ov-ctx-pct">${formatPctLabel(cat.pct)}</span>`
       ].join('');
+
+      if (action.kind === 'settings') {
+        return `<button type="button" class="ag-ov-ctx-row is-clickable" data-ag-ctx-action="open-settings" data-ag-ctx-section="${action.section}">${inner}</button>`;
+      }
+      if (action.kind === 'drawer') {
+        const isExpanded = expandedKeys.has(action.drawerKey);
+        return `<button type="button" class="ag-ov-ctx-row is-clickable" data-ag-ctx-action="toggle-key" data-ag-ctx-key="${escapeHtml(action.drawerKey)}" aria-expanded="${isExpanded}">${inner}</button>`;
+      }
+      return `<div class="ag-ov-ctx-row">${inner}</div>`;
     })
     .join('');
 
@@ -443,7 +495,6 @@ export function buildOverviewContextHtml(
 
   const cacheHtml = cache ? buildCacheHtml(cache, t) : '';
 
-  const drawers = buildDrawers(data, t);
   const drawersHtml =
     drawers.length > 0
       ? `<div class="ag-ov-ctx-drawers">${drawers
@@ -452,7 +503,7 @@ export function buildOverviewContextHtml(
             return [
               `<div class="ag-ov-ctx-drawer">`,
               `<button type="button" class="ag-ov-ctx-drawer-btn" data-ag-ctx-action="toggle-key" data-ag-ctx-key="${escapeHtml(d.key)}" aria-expanded="${isOpen}">`,
-              `<svg class="ag-ov-ctx-drawer-arrow${isOpen ? ' is-open' : ''}" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>`,
+              `<svg class="ag-ov-ctx-drawer-arrow${isOpen ? ' is-open' : ''}" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>`,
               `<span class="ag-ov-ctx-drawer-lbl">${escapeHtml(d.label)}</span>`,
               `<span class="ag-ov-ctx-drawer-cnt">${d.count}</span>`,
               `</button>`,
@@ -532,6 +583,162 @@ export function renderOverviewContextSection(payload?: LiveMetricsPayload | null
   );
 }
 
+const SYSTEM_SETTINGS_NAV_IDS = new Set([
+  'General',
+  'App',
+  'Appearance',
+  'Shortcuts',
+  'Notifications',
+  'Models',
+  'Browser',
+  'Developer',
+  'Running',
+  'Conversations',
+  'Provide Feedback',
+  'Account'
+]);
+
+let settingsNavSeq = 0;
+
+function waitForElement<T>(probe: () => T | null, timeoutMs = 1500): Promise<T | null> {
+  const immediate = probe();
+  if (immediate) return Promise.resolve(immediate);
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const tick = () => {
+      const hit = probe();
+      if (hit || Date.now() >= deadline) {
+        resolve(hit);
+        return;
+      }
+      setTimeout(tick, 25);
+    };
+    setTimeout(tick, 25);
+  });
+}
+
+function findHostSettingsDialog(): HTMLElement | null {
+  const dialogs = document.querySelectorAll<HTMLElement>('[role="dialog"]:not(#ag-live-metrics-tooltip)');
+  for (let i = 0; i < dialogs.length; i++) {
+    if (dialogs[i].querySelector('[data-testid^="settings-nav-item-"]')) {
+      return dialogs[i];
+    }
+  }
+  return null;
+}
+
+function extractSidebarActiveProjectName(): string {
+  const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
+  if (!selected) return '';
+  let cur: Element | null = selected;
+  while (cur && cur.getAttribute('data-testid') !== 'conversation-list-sidebar') {
+    const prev = cur.previousElementSibling;
+    if (prev) {
+      const header = prev.matches('[data-testid="project-header"]')
+        ? prev
+        : prev.querySelector('[data-testid="project-header"]');
+      if (header) {
+        return readOriginalElementText(header);
+      }
+    }
+    cur = cur.parentElement;
+  }
+  return '';
+}
+
+function resolveTargetSettingsNavItem(dialog: HTMLElement): HTMLElement | null {
+  const navItems = Array.from(dialog.querySelectorAll<HTMLElement>('[data-testid^="settings-nav-item-"]'));
+  const hasProjectParam = Boolean(new URLSearchParams(window.location.search).get('project'));
+
+  if (hasProjectParam) {
+    const sidebarProject = extractSidebarActiveProjectName();
+    if (sidebarProject) {
+      const targetId = `settings-nav-item-${sidebarProject}`;
+      const match = navItems.find((el) => el.getAttribute('data-testid') === targetId);
+      if (match) return match;
+    }
+    const title = document.title || '';
+    const byTitle = navItems.find((el) => {
+      const id = (el.getAttribute('data-testid') || '').slice('settings-nav-item-'.length);
+      return id && !SYSTEM_SETTINGS_NAV_IDS.has(id) && title.includes(` - ${id} - `);
+    });
+    if (byTitle) return byTitle;
+  }
+
+  return navItems.find((el) => el.getAttribute('data-testid') === 'settings-nav-item-Conversations') || null;
+}
+
+function findVisibleSettingsSectionButton(
+  dialog: HTMLElement,
+  sectionName: HostSettingsSection
+): HTMLButtonElement | null {
+  const target = sectionName.toLowerCase();
+  const buttons = dialog.querySelectorAll<HTMLButtonElement>('button[aria-expanded]');
+  for (let i = 0; i < buttons.length; i++) {
+    const btn = buttons[i];
+    if (btn.getBoundingClientRect().height <= 0) continue;
+    const h3 = btn.querySelector('h3');
+    if (!h3) continue;
+    if (readOriginalElementText(h3).toLowerCase() === target) {
+      return btn;
+    }
+  }
+  return null;
+}
+
+/** 打开宿主 Settings 弹窗并跳转展开当前项目（或 Conversations）的对应章节。 */
+async function openHostSettingsSection(sectionName: HostSettingsSection): Promise<void> {
+  const seq = ++settingsNavSeq;
+  let dialog = findHostSettingsDialog();
+  if (!dialog) {
+    const settingsBtn = document.querySelector<HTMLElement>('[data-testid="settings-button"]');
+    if (!settingsBtn) return;
+    settingsBtn.click();
+    dialog = await waitForElement(findHostSettingsDialog, 1500);
+    if (!dialog || seq !== settingsNavSeq) return;
+  }
+
+  const navItem = resolveTargetSettingsNavItem(dialog);
+  if (navItem && !navItem.classList.contains('bg-sidebar-secondary')) {
+    navItem.click();
+  }
+
+  const sectionBtn = await waitForElement(
+    () => (dialog ? findVisibleSettingsSectionButton(dialog, sectionName) : null),
+    1000
+  );
+  if (!sectionBtn || seq !== settingsNavSeq) return;
+
+  if (sectionBtn.getAttribute('aria-expanded') === 'false') {
+    sectionBtn.click();
+  }
+
+  const alignToSection = (behavior: ScrollBehavior) => {
+    if (seq !== settingsNavSeq || !sectionBtn.isConnected) return;
+    sectionBtn.style.scrollMarginTop = '28px';
+    sectionBtn.scrollIntoView({ behavior, block: 'start' });
+  };
+
+  const scrollerTop = () => dialog?.getBoundingClientRect().top ?? 0;
+  const runAlignedScroll = () => {
+    alignToSection('auto');
+    // 宿主项目页会在切页后异步展开 breakdown/Skills 列表，延时二次校准一次落点
+    setTimeout(() => {
+      if (seq !== settingsNavSeq || !sectionBtn.isConnected) return;
+      const offset = sectionBtn.getBoundingClientRect().top - scrollerTop();
+      if (Math.abs(offset - 28) > 12) {
+        alignToSection('smooth');
+      }
+    }, 200);
+  };
+
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(runAlignedScroll);
+  } else {
+    setTimeout(runAlignedScroll, 16);
+  }
+}
+
 function bindSectionInteractions(): void {
   if (typeof document === 'undefined') return;
   if (agGlobal.__ag_overview_context_cleanup) return;
@@ -550,12 +757,29 @@ function bindSectionInteractions(): void {
     } else if (action === 'toggle-key') {
       const key = btn.getAttribute('data-ag-ctx-key');
       if (!key) return;
-      if (state.expandedKeys.has(key)) {
+      const wasOpen = state.expandedKeys.has(key);
+      if (wasOpen) {
         state.expandedKeys.delete(key);
       } else {
         state.expandedKeys.add(key);
       }
       renderOverviewContextSection();
+      if (!wasOpen && !btn.classList.contains('ag-ov-ctx-drawer-btn')) {
+        const drawers = document.querySelectorAll<HTMLElement>(
+          `#${OVERVIEW_CONTEXT_SECTION_ID} .ag-ov-ctx-drawer-btn`
+        );
+        for (let i = 0; i < drawers.length; i++) {
+          if (drawers[i].getAttribute('data-ag-ctx-key') === key) {
+            drawers[i].scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+            break;
+          }
+        }
+      }
+    } else if (action === 'open-settings') {
+      const section = btn.getAttribute('data-ag-ctx-section') as HostSettingsSection | null;
+      if (section === 'Skills' || section === 'Rules' || section === 'Plugins') {
+        void openHostSettingsSection(section);
+      }
     }
   };
 

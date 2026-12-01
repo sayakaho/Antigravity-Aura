@@ -53,13 +53,76 @@ describe('overview context card', () => {
     expect(html).toContain('360.3K');
     expect((html.match(/ag-ov-ctx-seg"/g) ?? []).length).toBe(2);
     expect(html).not.toContain('ag-ov-ctx-sublist');
+
+    const withAllCategories: ContextBreakdownData = {
+      ...sample,
+      categories: [
+        ...sample.categories,
+        {
+          id: 1,
+          key: 'system_prompt',
+          label: 'System Prompt',
+          tokens: 3_500,
+          pct: 0.7,
+          items: [{ name: '<artifacts>', tokens: 1_300 }]
+        },
+        {
+          id: 3,
+          key: 'memory_files',
+          label: 'Rules',
+          tokens: 11_400,
+          pct: 2.2,
+          items: [{ name: 'user_rules', tokens: 11_400 }]
+        },
+        {
+          id: 5,
+          key: 'skills',
+          label: 'Skills',
+          tokens: 5_900,
+          pct: 1.2,
+          items: [{ name: 'skills', tokens: 5_900 }]
+        },
+        {
+          id: 6,
+          key: 'custom_agents',
+          label: 'Subagents',
+          tokens: 2_900,
+          pct: 0.6,
+          items: [{ name: 'subagents', tokens: 2_900 }]
+        },
+        {
+          id: 9,
+          key: 'plugins',
+          label: 'Plugins',
+          tokens: 1_600,
+          pct: 0.3,
+          items: [{ name: 'featured_plugins', tokens: 1_600 }]
+        },
+        {
+          id: 7,
+          key: 'chat_messages',
+          label: 'Chat Messages',
+          tokens: 11_900,
+          pct: 2.4,
+          items: [{ name: '6: GENERIC', tokens: 7_300 }]
+        }
+      ]
+    };
+    const fullHtml = buildOverviewContextHtml(withAllCategories, 'default', false, new Set());
+    expect(fullHtml).toContain('drawer:prompt');
+    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Rules"');
+    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Skills"');
+    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Plugins"');
+    expect(fullHtml).toContain('<div class="ag-ov-ctx-row"><span class="ag-ov-ctx-dot" style="background-color:#D97757"></span><span class="ag-ov-ctx-lbl">Chat messages</span>');
+    expect(fullHtml).not.toContain('cat:chat_messages');
   });
 
-  test('expands sub-items on demand and escapes names', () => {
-    const html = buildOverviewContextHtml(sample, 'default', false, new Set(['cat:system_tools']));
+  test('expands lower drawers on demand and escapes names', () => {
+    const html = buildOverviewContextHtml(sample, 'default', false, new Set(['drawer:tools']));
     expect(html).toContain('ag-ov-ctx-sublist');
     expect(html).toContain('&lt;read_file&gt;');
     expect(html).not.toContain('<read_file>');
+    expect(html).toContain('data-ag-ctx-key="drawer:tools" aria-expanded="true"');
   });
 
   test('renders collapsed header only and localized empty state', () => {

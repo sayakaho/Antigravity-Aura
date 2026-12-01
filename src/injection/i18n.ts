@@ -37,6 +37,22 @@ function getOrigTextMap(): WeakMap<Text, TextNodeRecord> {
   return agGlobal.__ag_orig_text_map as WeakMap<Text, TextNodeRecord>;
 }
 
+/** 读取元素在动态 i18n 替换前的原始文本。 */
+export function readOriginalElementText(el: Element): string {
+  const origMap = agGlobal.__ag_orig_text_map;
+  if (origMap && typeof document.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    const parts: string[] = [];
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const rec = origMap.get(node as Text);
+      parts.push(rec ? rec.origRaw : (node.nodeValue || ''));
+    }
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+  return ((el as HTMLElement).innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+}
+
 function restoreAriaLabels(root: Element | null = document.body || document.documentElement): void {
   if (!root) return;
   try {
