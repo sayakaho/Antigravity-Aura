@@ -1,4 +1,5 @@
 import { escapeHtml } from './format';
+import { resolveAuraStorageDirs } from './storage-paths';
 
 export interface ModelPricingRates {
   inputRate: number;
@@ -190,9 +191,25 @@ export class ModelPricingRegistry {
 
   constructor(storageDir?: string, options?: ModelPricingRegistryOptions) {
     if (storageDir) {
-      this.storagePath = `${storageDir}/model_pricing_cache.json`;
-    } else if (isNodeRuntime() && process.env?.HOME) {
-      this.storagePath = `${process.env.HOME}/.gemini/antigravity/model_pricing_cache.json`;
+      if (isNodeRuntime()) {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        const path = require('node:path');
+        this.storagePath = path.join(storageDir, 'model_pricing_cache.json');
+      } else {
+        this.storagePath = `${storageDir}/model_pricing_cache.json`;
+      }
+    } else if (isNodeRuntime()) {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const os = require('node:os');
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const path = require('node:path');
+      const { cacheDir } = resolveAuraStorageDirs(
+        process.platform,
+        process.env,
+        os.homedir(),
+        path
+      );
+      this.storagePath = path.join(cacheDir, 'model_pricing_cache.json');
     }
     this.initFallback();
     this.loadFromCache();

@@ -72,12 +72,14 @@ const MAX_OVERVIEW_CACHE_ENTRIES = 2;
 
 export interface GlobalAnalyticsEngineOptions {
   cliBaseDir?: string;
+  cacheDir?: string;
   adapters?: HarnessAdapter[];
   extraAdapters?: HarnessAdapter[];
 }
 
 export class GlobalAnalyticsEngine {
   private readonly baseDir: string;
+  private readonly cacheDir: string;
   private readonly registry: HarnessAdapterRegistry;
   private readonly cachePath: string;
   private readonly accountTracker: AccountTracker;
@@ -128,13 +130,14 @@ export class GlobalAnalyticsEngine {
     options?: GlobalAnalyticsEngineOptions
   ) {
     this.baseDir = baseDir;
+    this.cacheDir = options?.cacheDir || baseDir;
     const cliBaseDir =
       options?.cliBaseDir && options.cliBaseDir !== baseDir ? options.cliBaseDir : null;
-    this.cachePath = path.join(baseDir, CACHE_FILE_NAME);
+    this.cachePath = path.join(this.cacheDir, CACHE_FILE_NAME);
     this.accountTracker =
       accountTracker ||
       new AccountTracker({
-        storageDir: baseDir,
+        storageDir: this.cacheDir,
         ...(options?.cliBaseDir
           ? { cliLogPath: path.join(options.cliBaseDir, 'cli.log') }
           : { cliLogPath: '' })
@@ -142,7 +145,7 @@ export class GlobalAnalyticsEngine {
     this.quotaTracker =
       quotaTracker ||
       new QuotaTracker({
-        storageDir: baseDir
+        storageDir: this.cacheDir
       });
 
     if (options?.adapters && options.adapters.length > 0) {
@@ -162,7 +165,7 @@ export class GlobalAnalyticsEngine {
       this.registry = new HarnessAdapterRegistry(defaultAdapters);
     }
 
-    this.requestIndex = new RequestIndexStore(baseDir);
+    this.requestIndex = new RequestIndexStore(this.cacheDir);
     this.pruneObsoleteCaches();
     this.cache = this.loadCache();
     if (this.cacheDirty) {
@@ -337,12 +340,12 @@ export class GlobalAnalyticsEngine {
 
   private pruneObsoleteCaches(): void {
     try {
-      if (!fs.existsSync(this.baseDir)) return;
-      const entries = fs.readdirSync(this.baseDir);
+      if (!fs.existsSync(this.cacheDir)) return;
+      const entries = fs.readdirSync(this.cacheDir);
       for (const name of entries) {
         if (isLegacyCacheFile(name)) {
           try {
-            fs.unlinkSync(path.join(this.baseDir, name));
+            fs.unlinkSync(path.join(this.cacheDir, name));
           } catch {}
         }
       }
@@ -434,6 +437,7 @@ export class GlobalAnalyticsEngine {
     this.isWritingCache = true;
     const tmpPath = `${this.cachePath}.tmp.${Date.now()}`;
     try {
+      await fsPromises.mkdir(path.dirname(this.cachePath), { recursive: true });
       const data = JSON.stringify(this.cache);
       await fsPromises.writeFile(tmpPath, data, 'utf8');
       await fsPromises.rename(tmpPath, this.cachePath);
@@ -460,6 +464,7 @@ export class GlobalAnalyticsEngine {
     if (!this.cacheDirty) return;
     const tmpPath = `${this.cachePath}.tmp.${Date.now()}`;
     try {
+      fs.mkdirSync(path.dirname(this.cachePath), { recursive: true });
       fs.writeFileSync(tmpPath, JSON.stringify(this.cache), 'utf8');
       fs.renameSync(tmpPath, this.cachePath);
       this.cacheDirty = false;

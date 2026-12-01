@@ -9,6 +9,7 @@ import {
   normalizeAuraConfig,
   resolveRuntimeModules
 } from '../src/shared/config-schema';
+import { resolveAuraStorageDirs } from '../src/shared/storage-paths';
 
 describe('AuraConfig schema normalization & patch validation', () => {
   test('normalizeAuraConfig cleanly migrates legacy config keys and strips deprecated flags', () => {
@@ -56,14 +57,13 @@ describe('AuraConfig schema normalization & patch validation', () => {
   });
 
   test('normalizeAuraConfig safely ingests live user config.json when present (read-only)', () => {
-    const livePath = path.join(
+    const { configDir } = resolveAuraStorageDirs(
+      process.platform,
+      process.env,
       os.homedir(),
-      '.gemini',
-      'antigravity',
-      'plugin_data',
-      'aura-dashboard',
-      'config.json'
+      path
     );
+    const livePath = path.join(configDir, 'config.json');
     if (!fs.existsSync(livePath)) return;
 
     const raw = JSON.parse(fs.readFileSync(livePath, 'utf8'));

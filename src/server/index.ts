@@ -15,6 +15,7 @@ import { AccountVault } from './account-vault';
 import { restartLanguageServer } from './language-server';
 import { CdpManager } from './cdp-client';
 import { ensureHostCdpReady, type HostHealResult } from './host-healer';
+import { QuotaTracker } from './quota-tracker';
 import {
   getActiveConfig,
   getBundleSnapshot,
@@ -27,15 +28,15 @@ import {
   ANTIGRAVITY_CLI_DATA_DIR,
   ANTIGRAVITY_DATA_DIR,
   ASSETS_DIR,
+  AURA_CACHE_DIR,
+  AURA_CONFIG_DIR,
   CLAUDE_CODE_DATA_DIR,
   EMBEDDED_ASSETS,
   getFileMtimeSig,
   HERE,
   initDataDirectory,
   readTextSafe,
-  RUNTIME_CLIENT_SOURCE,
-  SHARED_ACCOUNT_STORAGE_DIR,
-  USER_DIR
+  RUNTIME_CLIENT_SOURCE
 } from './paths';
 import {
   materializeWebOfflineBundle,
@@ -95,18 +96,19 @@ let hostHealResult: HostHealResult = {
 };
 
 initDataDirectory();
+ModelPricingRegistry.getInstance(AURA_CACHE_DIR);
 rebuildBundleIfNeeded(true);
 
 const cliLogPath = path.join(ANTIGRAVITY_CLI_DATA_DIR, 'cli.log');
 
 const accountVault = new AccountVault({
-  storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+  storageDir: AURA_CONFIG_DIR,
   cliLogPath,
   runtimeSource: RUNTIME_CLIENT_SOURCE
 });
 let cdpManager!: CdpManager;
 const accountTracker = new AccountTracker({
-  storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+  storageDir: AURA_CONFIG_DIR,
   cliLogPath,
   defaultSource: RUNTIME_CLIENT_SOURCE,
   resolveAuthoritativeAccount: (source = RUNTIME_CLIENT_SOURCE) =>
@@ -115,16 +117,20 @@ const accountTracker = new AccountTracker({
     void cdpManager?.syncAccounts();
   }
 });
+const quotaTracker = new QuotaTracker({
+  storageDir: AURA_CONFIG_DIR
+});
 const analyticsEngine = new GlobalAnalyticsEngine(
   ANTIGRAVITY_DATA_DIR,
   accountTracker,
-  undefined,
+  quotaTracker,
   {
     cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR,
+    cacheDir: AURA_CACHE_DIR,
     extraAdapters: [
       new ClaudeCodeHarnessAdapter({
         baseDir: CLAUDE_CODE_DATA_DIR,
-        cacheDir: ANTIGRAVITY_DATA_DIR
+        cacheDir: AURA_CACHE_DIR
       })
     ]
   }
@@ -634,7 +640,7 @@ async function ensureStandaloneWebServerReady(): Promise<string | null> {
 registerWebAndRequestRoutes(app, {
   analyticsEngine,
   accountTracker,
-  userDir: USER_DIR,
+  cacheDir: AURA_CACHE_DIR,
   ResponseCtor: Response,
   getPort: () => resolveFixedWebPort(),
   getWebBaseUrl: () => `http://127.0.0.1:${resolveFixedWebPort()}`,
@@ -650,15 +656,15 @@ let lastExportedRevision = -1;
 let lastOfflineExportMs = 0;
 const OFFLINE_EXPORT_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
-const SIDECAR_PID_FILE = path.join(USER_DIR, 'sidecar.pid');
-const RELOAD_STAMP_FILE = path.join(USER_DIR, '.reload-stamp');
+const SIDECAR_PID_FILE = path.join(AURA_CACHE_DIR, 'sidecar.pid');
+const RELOAD_STAMP_FILE = path.join(AURA_CACHE_DIR, '.reload-stamp');
 let lastReloadStampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
 let hotReloadInFlight: Promise<void> | null = null;
 
 function writeSidecarPidFile(): void {
   if (!isRealSidecarRuntime) return;
   try {
-    fs.mkdirSync(USER_DIR, { recursive: true });
+    fs.mkdirSync(AURA_CACHE_DIR, { recursive: true });
     const record = {
       pid: process.pid,
       sidecarDir: HERE,
@@ -724,7 +730,7 @@ function scheduleOfflineExport(delayMs = 5000, forceWindow = false): void {
     if (rev === lastExportedRevision) return;
     try {
       materializeWebOfflineBundle({
-        userDir: USER_DIR,
+        cacheDir: AURA_CACHE_DIR,
         analyticsEngine,
         accountTracker
       });
@@ -777,7 +783,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     try {
       if (analyticsEngine.getRevision() !== lastExportedRevision) {
         materializeWebOfflineBundle({
-          userDir: USER_DIR,
+          cacheDir: AURA_CACHE_DIR,
           analyticsEngine,
           accountTracker
         });
@@ -803,7 +809,7 @@ if (cdpManager.getTargetCount() === 0 && isRealSidecarRuntime && !stopped) {
 if (!stopped) {
   hostHealResult = ensureHostCdpReady({
     isSidecarRuntime: isRealSidecarRuntime,
-    storageDir: USER_DIR,
+    storageDir: AURA_CACHE_DIR,
     cdpTargetCount: cdpManager.getTargetCount()
   });
 }

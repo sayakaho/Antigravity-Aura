@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type { EmbeddedAssets } from '../types';
 
 declare const __AURA_VERSION__: string | undefined;
@@ -28,17 +29,9 @@ function resolveDir(prodSub: string, devSub: string): string {
 
 export const CORE_DIR = resolveDir('core', '../injection');
 export const TEMPLATE_USER_DIR = resolveDir('user', '../presets');
-export const STANDARD_PLUGIN_DATA_DIR = path.join(
-  os.homedir(),
-  '.gemini',
-  'antigravity',
-  'plugin_data',
-  'aura-dashboard'
-);
-export const USER_DIR =
-  process.env.PLUGIN_DATA ||
-  process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR ||
-  (fs.existsSync(STANDARD_PLUGIN_DATA_DIR) ? STANDARD_PLUGIN_DATA_DIR : TEMPLATE_USER_DIR);
+const RESOLVED_AURA_DIRS = resolveAuraStorageDirs(process.platform, process.env, os.homedir(), path);
+export const AURA_CONFIG_DIR = RESOLVED_AURA_DIRS.configDir;
+export const AURA_CACHE_DIR = RESOLVED_AURA_DIRS.cacheDir;
 export const ASSETS_DIR = resolveDir('assets', '../../assets');
 export const ANTIGRAVITY_DATA_DIR = path.join(os.homedir(), '.gemini', 'antigravity');
 export const ANTIGRAVITY_CLI_DATA_DIR =
@@ -58,9 +51,6 @@ export function detectRuntimeClientSource(
 }
 
 export const RUNTIME_CLIENT_SOURCE = detectRuntimeClientSource();
-export const SHARED_ACCOUNT_STORAGE_DIR =
-  process.env.AURA_SHARED_ACCOUNT_DIR ||
-  (USER_DIR.includes('antigravity-cli') ? STANDARD_PLUGIN_DATA_DIR : USER_DIR);
 
 export function readJsonSafe<T>(filePath: string, fallback: T): T {
   try {
@@ -130,12 +120,15 @@ export function getAppVersion(): string {
 
 export function initDataDirectory(): void {
   try {
-    if (!fs.existsSync(USER_DIR)) {
-      fs.mkdirSync(USER_DIR, { recursive: true });
+    if (!fs.existsSync(AURA_CONFIG_DIR)) {
+      fs.mkdirSync(AURA_CONFIG_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(AURA_CACHE_DIR)) {
+      fs.mkdirSync(AURA_CACHE_DIR, { recursive: true });
     }
     const seedFiles = ['config.json', 'custom.css', 'custom.js', 'i18n.override.json'];
     for (const file of seedFiles) {
-      const dest = path.join(USER_DIR, file);
+      const dest = path.join(AURA_CONFIG_DIR, file);
       const src = path.join(TEMPLATE_USER_DIR, file);
       if (!fs.existsSync(dest) && fs.existsSync(src)) {
         fs.copyFileSync(src, dest);

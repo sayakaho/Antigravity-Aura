@@ -41,12 +41,17 @@ Supports non-destructive `WeakMap`-based dynamic DOM text replacement:
 
 ---
 
-## 2. Configuration, Account Vault & `PLUGIN_DATA` Layer
+## 2. Configuration, Account Vault & Persistent Storage Layer
 
-On first startup, the Sidecar seeds template files from `<plugin_root>/sidecars/dashboard/user/` into the persistent data directory without overwriting user changes:
-- **Effective Directory**: `process.env.PLUGIN_DATA || process.env.ANTIGRAVITY_EXECUTABLE_DATA_DIR`, defaulting to `~/.gemini/antigravity/plugin_data/aura-dashboard/`.
+On first startup, the Sidecar seeds template files from `<plugin_root>/sidecars/dashboard/user/` into the persistent config directory without overwriting user changes:
+- **Config & State Directory (`AURA_CONFIG_DIR`)**:
+  - macOS / Linux: `${XDG_CONFIG_HOME:-~/.config}/aura/` (overridable via `AURA_CONFIG_DIR`)
+  - Windows: `%APPDATA%\aura\` (overridable via `AURA_CONFIG_DIR`)
+- **Cache & Runtime Directory (`AURA_CACHE_DIR`)**:
+  - macOS / Linux: `${XDG_CACHE_HOME:-~/.cache}/aura/` (overridable via `AURA_CACHE_DIR`) — holds `aura_requests_index.db`, `aura_analytics_cache_v20.json`, `aura_claude_sessions_v2.json`, `model_pricing_cache.json`, `web/` offline bundle, PID/stamp/log files, and CDP relaunch lock.
+  - Windows: `%LOCALAPPDATA%\aura\Cache\` (overridable via `AURA_CACHE_DIR`)
 
-| File | Purpose |
+| File (in `AURA_CONFIG_DIR`) | Purpose |
 | :--- | :--- |
 | `config.json` | Schema-validated master configuration (`AuraConfig`). |
 | `accounts_vault.json` | Persistent snapshot database of saved Google accounts, OAuth tokens, avatars, and membership tiers. |
@@ -146,7 +151,7 @@ curl -s http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/analytics/se
 
 ## 5. Source Architecture & Build Boundaries (Repo Development)
 
-When modifying plugin source code inside the repository rather than editing runtime files in `PLUGIN_DATA`:
+When modifying plugin source code inside the repository rather than editing runtime files in `AURA_CONFIG_DIR`:
 
 - **Single-Bundle Inlining**: `scripts/build.ts` compiles `src/panel/index.ts` and `src/injection/index.ts` in-memory, embeds read-only panel/injection HTML, CSS, JS, and `i18n.json` via `define.__AURA_EMBEDDED_ASSETS__` into `dist/sidecars/dashboard/main.mjs` (`EMBEDDED_ASSETS` returns `null` in unit tests so disk fallback remains active), and copies `src/presets/*` into `dist/sidecars/dashboard/user/`.
 - **Unified TPS Contract**: Live telemetry capsule and all Analytics views share the exact same throughput rules in `src/shared/tps.ts` (`stream >= 0.25s` and `rate ∈ (0, 600] tok/s`, otherwise E2E latency; token-weighted aggregations).

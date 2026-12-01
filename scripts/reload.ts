@@ -16,16 +16,16 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getFileMtimeSig, USER_DIR } from '../src/server/paths';
+import { AURA_CACHE_DIR, getFileMtimeSig } from '../src/server/paths';
 import { DEFAULT_AURA_WEB_HOST, resolveAuraWebPort } from '../src/server/web-server';
 import { parseBuildArgs, runBuild } from './build';
 
 const ROOT_DIR = path.resolve(import.meta.dir, '..');
 const SERVER_ENTRY = path.join(ROOT_DIR, 'dist', 'server', 'cli.mjs');
-const PID_FILE = path.join(USER_DIR, 'web-server.pid');
-const LOG_FILE = path.join(USER_DIR, 'web-server.log');
-const SIDECAR_PID_FILE = path.join(USER_DIR, 'sidecar.pid');
-const RELOAD_STAMP_FILE = path.join(USER_DIR, '.reload-stamp');
+const PID_FILE = path.join(AURA_CACHE_DIR, 'web-server.pid');
+const LOG_FILE = path.join(AURA_CACHE_DIR, 'web-server.log');
+const SIDECAR_PID_FILE = path.join(AURA_CACHE_DIR, 'sidecar.pid');
+const RELOAD_STAMP_FILE = path.join(AURA_CACHE_DIR, '.reload-stamp');
 
 interface ReloadCliOptions {
   noBuild: boolean;
@@ -218,7 +218,7 @@ function readSidecarPidRecord(): SidecarPidRecord | null {
 }
 
 function triggerRunningSidecarReload(reloadWindow: boolean): void {
-  fs.mkdirSync(USER_DIR, { recursive: true });
+  fs.mkdirSync(AURA_CACHE_DIR, { recursive: true });
   const stampPayload = `${reloadWindow ? 'window' : 'hot'}:${Date.now()}\n`;
   fs.writeFileSync(RELOAD_STAMP_FILE, stampPayload, 'utf8');
 

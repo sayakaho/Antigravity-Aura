@@ -116,16 +116,20 @@ agy plugin disable aura-dashboard
 
 Themes, typography, polling intervals, and experimental flags can be updated live in **Auxiliary Pane → Preferences**.
 
-On first launch, Antigravity initializes a persistent data directory at `~/.gemini/antigravity/plugin_data/aura-dashboard/`. Files in this directory are preserved across plugin updates:
+On first launch, Aura initializes persistent config and cache directories (overridable via `AURA_CONFIG_DIR` / `AURA_CACHE_DIR`) preserved across plugin updates:
+- **Config & State**: `~/.config/aura/` on macOS/Linux (`%APPDATA%\aura\` on Windows)
+- **Cache, Indexes & Offline Bundle**: `~/.cache/aura/` on macOS/Linux (`%LOCALAPPDATA%\aura\Cache\` on Windows)
 
-| File | Description |
-| :--- | :--- |
-| `config.json` | Main plugin configuration |
-| `custom.css` | User stylesheet appended when `modules.customCss` is enabled |
-| `custom.js` | Top-level window script executed when `modules.customJs` is enabled |
-| `i18n.override.json` | Custom key-value overrides merged over the active locale dictionary |
-| `accounts_vault.json` | Local credential vault and profile metadata for Google multi-account quick switching |
-| `account_timeline.json` / `quota_calibration.json` | Auto-managed runtime state for account timelines and differential quota calibration |
+| File / Directory | Location | Description |
+| :--- | :--- | :--- |
+| `config.json` | Config | Main schema-validated plugin configuration (`AuraConfig`) |
+| `custom.css` | Config | User stylesheet appended when `modules.customCss` is enabled |
+| `custom.js` | Config | Top-level window script executed when `modules.customJs` is enabled |
+| `i18n.override.json` | Config | Custom key-value overrides merged over the active locale dictionary |
+| `accounts_vault.json` | Config | Local credential vault and profile metadata for Google multi-account quick switching |
+| `account_timeline*.json` / `quota_*.json` | Config | Auto-managed runtime state for account timelines and differential 5h / 7d quota calibration |
+| `aura_requests_index.db` / `aura_analytics_cache_v20.json` | Cache | Rebuildable SQLite request index and analytics aggregation cache |
+| `web/` | Cache | Exported static offline snapshot bundle (`index.html` + chunked JSONP data) |
 
 ## Architecture
 

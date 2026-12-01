@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type { AccountClientSource, AccountTimelineEntry } from '../types';
 
 export const UNTRACKED_HISTORICAL_ACCOUNT = 'Untracked (Historical)';
@@ -158,7 +159,9 @@ export class AccountTracker {
     {};
 
   constructor(options?: AccountTrackerOptions) {
-    this.storageDir = options?.storageDir || path.join(os.homedir(), '.gemini', 'antigravity');
+    this.storageDir =
+      options?.storageDir ||
+      resolveAuraStorageDirs(process.platform, process.env, os.homedir(), path).configDir;
     this.appStoragePath = options?.appStoragePath || resolveAntigravityAppStoragePath();
     this.cliLogPath =
       options?.cliLogPath !== undefined

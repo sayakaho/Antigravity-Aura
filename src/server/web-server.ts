@@ -13,12 +13,13 @@ import { getBundleSnapshot, loadAndNormalizeDiskConfig } from './config-bundle';
 import {
   ANTIGRAVITY_CLI_DATA_DIR,
   ANTIGRAVITY_DATA_DIR,
+  AURA_CACHE_DIR,
+  AURA_CONFIG_DIR,
   CLAUDE_CODE_DATA_DIR,
   initDataDirectory,
-  RUNTIME_CLIENT_SOURCE,
-  SHARED_ACCOUNT_STORAGE_DIR,
-  USER_DIR
+  RUNTIME_CLIENT_SOURCE
 } from './paths';
+import { QuotaTracker } from './quota-tracker';
 import {
   materializeWebOfflineBundle,
   openDirectoryInFileManager,
@@ -83,30 +84,40 @@ export async function startStandaloneWebServer(
   const webBaseUrl = `http://${host}:${port}`;
 
   initDataDirectory();
+  ModelPricingRegistry.getInstance(AURA_CACHE_DIR);
 
   const cliLogPath = path.join(ANTIGRAVITY_CLI_DATA_DIR, 'cli.log');
   const accountVault = new AccountVault({
-    storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+    storageDir: AURA_CONFIG_DIR,
     cliLogPath,
     runtimeSource: RUNTIME_CLIENT_SOURCE
   });
   const accountTracker = new AccountTracker({
-    storageDir: SHARED_ACCOUNT_STORAGE_DIR,
+    storageDir: AURA_CONFIG_DIR,
     cliLogPath,
     defaultSource: RUNTIME_CLIENT_SOURCE,
     resolveAuthoritativeAccount: (source = RUNTIME_CLIENT_SOURCE) =>
       accountVault.getActiveAccountEmail(source)
   });
-  const analyticsEngine = new GlobalAnalyticsEngine(ANTIGRAVITY_DATA_DIR, accountTracker, undefined, {
-    cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR,
-    extraAdapters: [
-      new ClaudeCodeHarnessAdapter({
-        baseDir: CLAUDE_CODE_DATA_DIR,
-        cacheDir: ANTIGRAVITY_DATA_DIR
-      }),
-      ...(options.extraAdapters || [])
-    ]
+  const quotaTracker = new QuotaTracker({
+    storageDir: AURA_CONFIG_DIR
   });
+  const analyticsEngine = new GlobalAnalyticsEngine(
+    ANTIGRAVITY_DATA_DIR,
+    accountTracker,
+    quotaTracker,
+    {
+      cliBaseDir: ANTIGRAVITY_CLI_DATA_DIR,
+      cacheDir: AURA_CACHE_DIR,
+      extraAdapters: [
+        new ClaudeCodeHarnessAdapter({
+          baseDir: CLAUDE_CODE_DATA_DIR,
+          cacheDir: AURA_CACHE_DIR
+        }),
+        ...(options.extraAdapters || [])
+      ]
+    }
+  );
   if (options.watch !== false) {
     analyticsEngine.startWatching();
   }
@@ -232,7 +243,7 @@ export async function startStandaloneWebServer(
   registerWebAndRequestRoutes(standaloneApp, {
     analyticsEngine,
     accountTracker,
-    userDir: USER_DIR,
+    cacheDir: AURA_CACHE_DIR,
     ResponseCtor: StandaloneResponse,
     getPort: () => port,
     getWebBaseUrl: () => webBaseUrl,
@@ -295,7 +306,7 @@ export async function startStandaloneWebServer(
   const warmupTimer = setTimeout(() => {
     try {
       const info = materializeWebOfflineBundle({
-        userDir: USER_DIR,
+        cacheDir: AURA_CACHE_DIR,
         analyticsEngine,
         accountTracker
       });

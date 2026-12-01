@@ -116,16 +116,20 @@ agy plugin disable aura-dashboard
 
 常规主题、字体与采样参数可直接在侧边栏 **Preferences** 中实时修改。
 
-首次启动时，宿主会在 `~/.gemini/antigravity/plugin_data/aura-dashboard/` 下初始化持久化配置目录。后续更新插件不会覆盖该目录中的文件：
+首次启动时，会在以下持久化目录中初始化配置与缓存（可通过 `AURA_CONFIG_DIR` / `AURA_CACHE_DIR` 覆盖），后续升级插件不会覆盖其中的用户文件：
+- **配置与状态目录**：macOS / Linux 为 `~/.config/aura/`（Windows 为 `%APPDATA%\aura\`）
+- **缓存、索引与离线包目录**：macOS / Linux 为 `~/.cache/aura/`（Windows 为 `%LOCALAPPDATA%\aura\Cache\`）
 
-| 文件 | 说明 |
-| :--- | :--- |
-| `config.json` | 插件主配置文件 |
-| `custom.css` | 启用 `modules.customCss` 后追加加载的自定义样式表 |
-| `custom.js` | 启用 `modules.customJs` 后在顶层窗口执行的扩展脚本 |
-| `i18n.override.json` | 覆盖当前激活语言词典的自定义词条 |
-| `accounts_vault.json` | Google 多账号快速切换与凭据保险库本地安全存储文件 |
-| `account_timeline.json` / `quota_calibration.json` | 运行时自动维护的账号时间线与配额差分校准持久化文件 |
+| 文件 / 目录 | 所在目录 | 说明 |
+| :--- | :--- | :--- |
+| `config.json` | 配置目录 | 经 Schema 校验的插件主配置文件（`AuraConfig`） |
+| `custom.css` | 配置目录 | 启用 `modules.customCss` 后追加加载的自定义样式表 |
+| `custom.js` | 配置目录 | 启用 `modules.customJs` 后在顶层窗口执行的扩展脚本 |
+| `i18n.override.json` | 配置目录 | 覆盖当前激活语言词典的自定义词条 |
+| `accounts_vault.json` | 配置目录 | Google 多账号快速切换与凭据保险库本地存储 |
+| `account_timeline*.json` / `quota_*.json` | 配置目录 | 运行时自动维护的账号时间线与 5h / 7d 配额差分校准数据 |
+| `aura_requests_index.db` / `aura_analytics_cache_v20.json` | 缓存目录 | 可重建的 SQLite 请求明细索引与聚合分析缓存 |
+| `web/` | 缓存目录 | 导出的静态离线快照包（`index.html` 与分片 JSONP 数据） |
 
 ## 架构
 

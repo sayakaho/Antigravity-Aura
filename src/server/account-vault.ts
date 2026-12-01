@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sortAccountsForDisplay } from '../shared/account-display';
+import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type {
   AccountClientSource,
   AccountItemDTO,
@@ -104,7 +105,9 @@ export class AccountVault {
   private readonly execKeychain: (args: string[]) => string;
 
   constructor(options?: AccountVaultOptions) {
-    this.storageDir = options?.storageDir || path.join(os.homedir(), '.gemini', 'antigravity');
+    this.storageDir =
+      options?.storageDir ||
+      resolveAuraStorageDirs(process.platform, process.env, os.homedir(), path).configDir;
     this.vaultPath = path.join(this.storageDir, 'accounts_vault.json');
     this.appStoragePath = options?.appStoragePath || resolveAntigravityAppStoragePath();
     this.cliLogPath =

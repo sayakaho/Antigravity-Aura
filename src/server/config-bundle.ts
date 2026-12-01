@@ -16,9 +16,9 @@ import type {
   TypographyConfig
 } from '../types';
 import {
+  AURA_CONFIG_DIR,
   CORE_DIR,
   EMBEDDED_ASSETS,
-  USER_DIR,
   getAppVersion,
   getFileMtimeSig,
   readCssWithImportsSafe,
@@ -175,10 +175,10 @@ export function rebuildBundleIfNeeded(force = false): boolean {
           .join('|')
       : `embedded:${getAppVersion()}`;
   const userFiles = [
-    path.join(USER_DIR, 'config.json'),
-    path.join(USER_DIR, 'custom.css'),
-    path.join(USER_DIR, 'i18n.override.json'),
-    path.join(USER_DIR, 'custom.js')
+    path.join(AURA_CONFIG_DIR, 'config.json'),
+    path.join(AURA_CONFIG_DIR, 'custom.css'),
+    path.join(AURA_CONFIG_DIR, 'i18n.override.json'),
+    path.join(AURA_CONFIG_DIR, 'custom.js')
   ];
 
   const sig = `${coreSig}|${userFiles.map(getFileMtimeSig).join('|')}`;
@@ -186,7 +186,7 @@ export function rebuildBundleIfNeeded(force = false): boolean {
     return false;
   }
 
-  const rawUserCfg = readJsonSafe<unknown>(path.join(USER_DIR, 'config.json'), {});
+  const rawUserCfg = readJsonSafe<unknown>(path.join(AURA_CONFIG_DIR, 'config.json'), {});
   const normalizedCfg = normalizeAuraConfig(rawUserCfg);
   const modules = resolveRuntimeModules(normalizedCfg, hasSqlite());
 
@@ -202,16 +202,16 @@ export function rebuildBundleIfNeeded(force = false): boolean {
     : EMBEDDED_ASSETS
       ? EMBEDDED_ASSETS.coreThemeCss
       : readCssWithImportsSafe(diskThemePath, '');
-  const customCss = modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
+  const customCss = modules.customCss ? readTextSafe(path.join(AURA_CONFIG_DIR, 'custom.css'), '') : '';
   currentCssBytes = Buffer.byteLength(baseCss, 'utf8') + Buffer.byteLength(customCss, 'utf8');
 
   let mergedDict: Record<string, string> = {};
   if (modules.i18n) {
-    const rawOverride = readJsonSafe<unknown>(path.join(USER_DIR, 'i18n.override.json'), {});
+    const rawOverride = readJsonSafe<unknown>(path.join(AURA_CONFIG_DIR, 'i18n.override.json'), {});
     mergedDict = normalizeOverrideDict(rawOverride);
   }
 
-  const customJs = modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
+  const customJs = modules.customJs ? readTextSafe(path.join(AURA_CONFIG_DIR, 'custom.js'), '') : '';
   const runtimeTemplate = hasDiskCore
     ? readTextSafe(diskRuntimePath, EMBEDDED_ASSETS?.coreRuntimeJs ?? '')
     : EMBEDDED_ASSETS
@@ -270,7 +270,7 @@ export function rebuildBundleIfNeeded(force = false): boolean {
 }
 
 export function loadAndNormalizeDiskConfig(): AuraConfig {
-  const raw = readJsonSafe<unknown>(path.join(USER_DIR, 'config.json'), {});
+  const raw = readJsonSafe<unknown>(path.join(AURA_CONFIG_DIR, 'config.json'), {});
   return normalizeAuraConfig(raw);
 }
 
@@ -279,11 +279,12 @@ export function saveConfigPatch(rawPatch: unknown): {
   bundleChanged: boolean;
   languageChanged: boolean;
 } {
-  const userCfgPath = path.join(USER_DIR, 'config.json');
+  const userCfgPath = path.join(AURA_CONFIG_DIR, 'config.json');
   const prevConfig = loadAndNormalizeDiskConfig();
   const nextConfig = applyConfigPatch(prevConfig, rawPatch);
   const languageChanged = prevConfig.language !== nextConfig.language;
 
+  fs.mkdirSync(path.dirname(userCfgPath), { recursive: true });
   const tmpPath = `${userCfgPath}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(nextConfig, null, 2) + '\n', 'utf8');
   fs.renameSync(tmpPath, userCfgPath);

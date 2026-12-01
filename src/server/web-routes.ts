@@ -29,7 +29,7 @@ export interface WebRouteAppLike {
 export interface WebRoutesDeps {
   analyticsEngine: GlobalAnalyticsEngine;
   accountTracker: AccountTracker;
-  userDir: string;
+  cacheDir: string;
   ResponseCtor: WebRouteResponseCtor;
   getPort: () => number;
   getWebBaseUrl?: () => string;
@@ -153,7 +153,7 @@ function writeTextIfChanged(filePath: string, content: string): void {
 }
 
 export function materializeWebOfflineBundle(opts: {
-  userDir: string;
+  cacheDir: string;
   analyticsEngine: GlobalAnalyticsEngine;
   accountTracker: AccountTracker;
   maxRequests?: number;
@@ -164,7 +164,7 @@ export function materializeWebOfflineBundle(opts: {
   offlineFileUrl: string;
   manifest: OfflineSnapshotManifest | null;
 } {
-  const webDir = path.join(opts.userDir, 'web');
+  const webDir = path.join(opts.cacheDir, 'web');
   fs.mkdirSync(webDir, { recursive: true });
 
   writeTextIfChanged(path.join(webDir, 'index.html'), readWebAssetText('index.html'));
@@ -222,8 +222,8 @@ export function materializeWebOfflineBundle(opts: {
   };
 }
 
-export function readOfflineManifestSafe(userDir: string): OfflineSnapshotManifest | null {
-  const manifestPath = path.join(userDir, 'web', 'snapshots', 'manifest.js');
+export function readOfflineManifestSafe(cacheDir: string): OfflineSnapshotManifest | null {
+  const manifestPath = path.join(cacheDir, 'web', 'snapshots', 'manifest.js');
   if (!fs.existsSync(manifestPath)) return null;
   try {
     const raw = fs.readFileSync(manifestPath, 'utf8');
@@ -320,7 +320,7 @@ export function registerWebAndRequestRoutes(
     ResponseCtor,
     analyticsEngine,
     accountTracker,
-    userDir,
+    cacheDir,
     getPort,
     getWebBaseUrl,
     ensureWebServerReady,
@@ -496,14 +496,14 @@ export function registerWebAndRequestRoutes(
     '/api/web/info',
     () => {
       const webOrigin = resolveWebOriginUrl();
-      const offlineIndexPath = path.join(userDir, 'web', 'index.html');
+      const offlineIndexPath = path.join(cacheDir, 'web', 'index.html');
       return {
         ok: true,
         data: {
           webUrl: `${webOrigin}/web/`,
           offlineIndexPath,
           offlineFileUrl: pathToFileURL(offlineIndexPath).href,
-          snapshotManifest: readOfflineManifestSafe(userDir)
+          snapshotManifest: readOfflineManifestSafe(cacheDir)
         }
       };
     },
@@ -518,7 +518,7 @@ export function registerWebAndRequestRoutes(
         const maxRequests =
           rawMax !== undefined ? Math.min(100_000, Math.max(500, rawMax)) : undefined;
         const result = materializeWebOfflineBundle({
-          userDir,
+          cacheDir,
           analyticsEngine,
           accountTracker,
           maxRequests

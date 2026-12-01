@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type {
   AccountPlanDetails,
   AccountQuotaCapacity,
@@ -348,7 +349,9 @@ export class QuotaTracker {
   private readonly lastObservedSummaryVersionByAccount = new Map<string, number>();
 
   constructor(options?: QuotaTrackerOptions) {
-    this.storageDir = options?.storageDir || path.join(os.homedir(), '.gemini', 'antigravity');
+    this.storageDir =
+      options?.storageDir ||
+      resolveAuraStorageDirs(process.platform, process.env, os.homedir(), path).configDir;
     this.calibrationFilePath = path.join(this.storageDir, 'quota_calibration.json');
     this.baselinesFilePath = path.join(this.storageDir, 'quota_baselines.json');
 
