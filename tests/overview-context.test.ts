@@ -221,9 +221,16 @@ describe('overview cache hit block', () => {
     expect(html).toContain('data-ag-cache-hits="90,95,10,92"');
     expect(html).toContain('Session 71.3%');
     expect(html).toContain('ag-ov-ctx-cache-head');
+    expect(html).toContain('ag-ov-ctx-cache-sub');
     expect(html).toContain('ag-ov-ctx-cache-readout');
     expect(html).not.toContain('ag-ov-ctx-cache-val');
+    expect(html.indexOf('ag-ov-ctx-cache-title')).toBeLessThan(
+      html.indexOf('ag-ov-ctx-cache-sub')
+    );
     expect(html.indexOf('ag-ov-ctx-cache-readout')).toBeLessThan(
+      html.indexOf('ag-ov-ctx-cache-break')
+    );
+    expect(html.indexOf('ag-ov-ctx-cache-break')).toBeLessThan(
       html.indexOf('ag-ov-ctx-cache-chart')
     );
     expect(buildOverviewContextHtml(sample, 'default', false, new Set(), null)).not.toContain('ag-ov-ctx-cache');
