@@ -2,6 +2,21 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.5.0] - 2026-12-01
+
+### Added
+- **Standalone Aura Web Console (`http://127.0.0.1:51980/web/`)**: Decoupled standalone web server (`dist/server/cli.mjs`) with Lit + Material 3 Expressive (`@m3e/web`) UI, SQLite-backed `RequestIndexStore`, Overview / Requests / Sessions / Settings tabs, 364-day quota capacity heatmap, model/token/ecosystem/account/project donut cards, pinned session overview, and chunked offline snapshot export.
+- **Multi-Harness Telemetry Registry**: Abstracted `HarnessAdapter` & `HarnessAdapterRegistry` across **Antigravity IDE (App)**, **Antigravity CLI**, and **Claude Code** (`~/.claude/projects/*.jsonl`), plus extensible `HarnessPluginTarget` build targets (`dist/server/` & `dist/plugins/<harness>/`).
+- **Cross-Platform CDP Auto-Healing & Storage Paths**: Added Windows and Linux host inspection and relaunch support in `src/server/host-healer.ts`, Windows junction fallback in `scripts/link.ts`, and unified cross-platform config/cache directories (`~/.config/aura` / `~/.cache/aura` and `%APPDATA%\aura` / `%LOCALAPPDATA%\aura\Cache`).
+
+### Changed
+- **Slim Sidecar & Dual Composer Capsules**: Focused the Auxiliary Pane on Preferences & Quick Controls (`Web Console ↗`), split composer telemetry into dual speed/TTFT and context capsules with dedicated popovers, aligned Overview context totals with live API metrics, and added `bun run reload` fast client reload.
+- **Account Vault & Non-macOS Read-Only Fallback**: Switched CLI keychain reads to `antigrav_cli` with `cli.log` fallback, serialized `executeAccountSwitch` with atomic vault/storage writes and `QuotaTracker` cache epochs, and surfaced read-only account state (`switchingSupported`) outside macOS.
+- **Documentation & Release CI**: Updated `README.md` and `README.zh-CN.md` with Web Console guides, screenshots, and macOS verification notices; updated `.github/workflows/release.yml` for `dist/plugins/antigravity/` packaging with embedded Web Console assets.
+
+### Fixed
+- **Quota & Analytics Consistency**: Preserved CLI sessions alongside App summaries, stabilized 5h/7d quota calibration and group isolation, fixed 1-year capacity heatmap alignment, and optimized analytics caching and live auto-refresh.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

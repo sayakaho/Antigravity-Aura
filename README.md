@@ -4,9 +4,9 @@
 
 # Antigravity Aura
 
-**Theme presets, custom font stacks, and local SQLite performance analytics for Google Antigravity, built on the native Plugin + Sidecar API.**
+**Multi-harness AI telemetry Web Console, SQLite request & session inspector, and Claude-inspired interface suite for Google Antigravity.**
 
-[![Version](https://img.shields.io/badge/version-0.4.0-7A1F1A.svg)](https://github.com/sayakaho/Antigravity-Aura/releases)
+[![Version](https://img.shields.io/badge/version-0.5.0-7A1F1A.svg)](https://github.com/sayakaho/Antigravity-Aura/releases)
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
@@ -18,57 +18,82 @@ English | [简体中文](README.zh-CN.md)
 
 </div>
 
+> [!IMPORTANT]
+> **Platform Notice**: This project has only been tested and verified on **macOS**. Please test and verify compatibility on **Windows** and **Linux** platforms yourself.
+
 ## Overview
 
-**Antigravity Aura** runs inside Google Antigravity's native Plugin + Sidecar lifecycle without external OS daemons. On startup, the sidecar automatically checks host CDP readiness (safely backing up and idempotently patching `app.asar` to enable `--remote-debugging-port=0` if needed), attaches to active windows over CDP for live style and script injection, provides seamless Google multi-account switching directly in the sidebar, and adaptively reads the local SQLite conversation store via native drivers or built-in WASM fallback to serve an analytics and preferences panel in the Auxiliary Pane.
+**Antigravity Aura** combines a native Google Antigravity Plugin + Sidecar runtime with a decoupled standalone **Aura Web Console** (`http://127.0.0.1:51980/web/`).
+
+- **Inside Antigravity**: On launch, the sidecar checks host CDP readiness (safely backing up and idempotently patching `app.asar` if needed), injects Claude-inspired themes, typography, multilingual localization, dual composer telemetry/context capsules, an embedded Overview context card, and a Google multi-account switcher, while keeping the Auxiliary Pane focused on **Preferences & Quick Controls** (`Web Console ↗`).
+- **Standalone Web Console**: Built with Lit and Material 3 Expressive (`@m3e/web`), the Web Server aggregates local telemetry across **Antigravity IDE (App)**, **Antigravity CLI**, and **Claude Code** (`~/.claude/projects/*.jsonl`) using native SQLite or built-in WASM fallback. It is launched automatically by the sidecar or can run completely standalone via `aura-server`.
 
 ## Screenshots
 
-### Workspace
+### Workspace (Light & Dark Presets)
 
 ![Antigravity Aura Workspace](assets/screenshot-workspace.png)
 
-### Auxiliary Pane
+### Host Integration — Account Switcher, Telemetry Capsules & Overview Panel
+
+![Antigravity Aura Host Features](assets/screenshot-host.png)
+
+### Aura Web Console — Global Telemetry Overview
+
+![Aura Web Console Overview](assets/screenshot-analytics.png)
+
+### Aura Web Console — Requests & Sessions
 
 <table>
   <tr>
-    <th width="50%">Analytics</th>
-    <th width="50%">Preferences</th>
+    <th width="50%">Request Inspector & Stream</th>
+    <th width="50%">Sessions & Request Waterfall</th>
   </tr>
   <tr>
     <td valign="top" align="center">
-      <img src="assets/screenshot-analytics.png" alt="Analytics Dashboard" width="100%" />
+      <img src="assets/screenshot-web-requests.png" alt="Request Inspector & Stream" width="100%" />
     </td>
     <td valign="top" align="center">
-      <img src="assets/screenshot-preferences.png" alt="Preferences" width="100%" />
+      <img src="assets/screenshot-web-sessions.png" alt="Sessions & Request Waterfall" width="100%" />
     </td>
   </tr>
 </table>
 
+### Auxiliary Pane — Preferences & Quick Controls
+
+<div align="center">
+  <img src="assets/screenshot-preferences.png" alt="Auxiliary Pane Preferences" width="460" />
+</div>
+
 ## Features
 
-- **Real-Time Telemetry & Local Analytics**: Track live generation metrics and historical usage directly from your local Antigravity conversations.
-  - **Inline Telemetry Capsule**: Displays the latest response's generation speed (`tok/s`), TTFT, dynamic context usage, and output tokens on the composer bar. Automatically adapts the context compression waterline to the active model's official checkpointer limits (e.g. 512k / 256k / 128k) via Language Server metadata, instantly recalculates upon switching models in the UI, and provides hover breakdowns for thinking vs. response tokens, cache hit rate, and compaction headroom; click to toggle the side panel.
-  - **Analytics Dashboard**: Filter by the active session or time range (`Today`, `Last 7 Days`, `Last 30 Days`, `Custom`) to track token efficiency, Gemini API equivalent costs, per-model speed and latency trends, and tool or workspace breakdowns.
-  - **Account Quota & Capacity Heatmap**: Inspect per-account token consumption and plan tiers alongside a 1-year capacity activity heatmap and rolling 5h / 7d quota bucket estimates.
-  - **Quick Google Account Switcher & Credential Vault**: Seamlessly switch between authenticated Google accounts in seconds via an authentic account badge in the host sidebar or panel. Displays genuine user avatars, emails, and plan tiers (e.g. Google AI Pro) backed by an auto-synchronized credential vault.
-- **Claude-Inspired Themes & Typography**: Cohesive light and dark palettes paired with clean multilingual text rendering.
-  - **Independent Light & Dark Presets**: Configure separate themes for light (`Claude Light`, `Pure Light`, `Native Default`) and dark (`Claude Dark`, `Vintage Deep`, `Native Default`) appearances that follow your OS theme automatically.
-  - **Dedicated Font Stacks**: Enumerates locally installed fonts with separate controls for Latin UI sans, CJK fallback, monospace code blocks, and chat reading size.
-- **Multilingual Localization, Composer Polish & Live Reload**: Switch both the host UI and the Aura panel cleanly across English, Simplified Chinese (`zh-CN`), Japanese (`ja-JP`), and Korean (`ko-KR`) with custom dictionary overrides, refine bottom composer toolbar alignment and optional wax-seal focus styling, and apply panel changes or `custom.css` / `custom.js` hooks live across open windows without restarting.
-- **Host Auto-Healing, Tamper Guard & Developer Flag Injection**: Automatically ensures zero-config CDP injection on launch (with `.bak` backup), resolves stuck settings dialogs, restores broken window zoom shortcuts, hardens `window.__APP_CONFIG__` and `nativeStorage` against remote experiment resets, and reliably unlocks Antigravity's native Developer Mode and Labs panels with clear client/server boundary guidance.
+- **Standalone Aura Web Console & Multi-Harness Analytics**: Runs at `http://127.0.0.1:51980/web/` across **Antigravity App**, **Antigravity CLI**, and **Claude Code** with live auto-refresh and offline snapshot export.
+  - **Global Telemetry Overview**: Filter by `Session` (including pinned sessions), `Today`, `Yesterday`, `This Week`, `This Month`, `7 Days`, `30 Days`, `All Time`, or `Custom` dates with period-over-period KPI deltas, multi-harness source chips, Activity Timeline (`Tokens` / `Cost` / `Requests` / `By Model` / `By Account`), Model Speed Trends (`tok/s`), Turn Latency vs. TTFT scatter, Model & Token/Tool Ecosystem donut cards, Subagent Execution split, and Project/Workspace distribution with Finder launch.
+  - **Request Inspector & Stream**: SQLite-backed request index (`RequestIndexStore`) with preset windows (`1h`–`All`), search, multi-facet filtering (model, account, project, harness source, cache tier, TTFT/duration thresholds), sortable & customizable columns, interactive hourly throughput/break chart, CSV/JSON export, and split-pane **Request Inspector** detailing timing, context deltas, loaded MCP/Skill/Agent inventory, and cache break diagnosis.
+  - **Sessions & Request Waterfall**: Searchable cross-harness session directory with subagent toggle, Context & Cache Hit progression chart, step-level TTFT/Stream waterfall, and direct jump into Request Inspector or Session Overview.
+  - **Account Quota & 364-Day Capacity Heatmap**: Tracks App and CLI accounts separately alongside commercial API cost equivalents, rolling 5h / 7d quota calibration, subscription plan badges, and a 364-day capacity heatmap (`Range` / `All Time` + `Bar` / `Heatmap` toggle).
+  - **Web Appearance & Offline Snapshots**: Customize Material 3 Expressive dynamic color seeds (`Claude Terracotta`, `Material Violet`, `Teal Slate`, `Vintage Espresso`, `Cobalt Blue`, or custom hex), scheme (`Auto` / `Light` / `Dark`), default landing tab/range/polling interval, and static **Offline Snapshot** export (`2.5K`–`50K` requests) for `file://` viewing.
+- **In-Window Host Telemetry & Account Integration**:
+  - **Dual Composer Capsules & Popovers**: Displays live generation speed (`tok/s`) + TTFT alongside a dynamic context usage capsule (`ctx%` calibrated to Language Server checkpointer limits), each with dedicated hover/click popovers for thinking vs. response tokens, cache hit rate, context breakdown, and one-click jump to Sidecar Preferences or Web Console Session Waterfall.
+  - **Embedded Overview Context Card & Activity Summaries**: Adds a collapsible Context breakdown & cache-hit sparkline card inside the host Overview panel, plus inline tool-count summary badges on collapsed conversation activity groups.
+  - **Quick Google Account Switcher & Credential Vault**: Switch authenticated Google accounts in seconds from the host sidebar via an MD3 Google One-style popover showing real avatars, emails, subscription plan badges, and App/CLI active indicators—synchronizing macOS Keychain, `app_storage.json`, and restarting the Language Server automatically.
+- **Claude-Inspired Themes & Typography**:
+  - **Independent Light & Dark Presets**: Configure separate presets for light (`Claude Light`, `Pure Light`, `Native Default`) and dark (`Claude Dark`, `Vintage Deep`, `Native Default`) modes following your OS appearance.
+  - **Dedicated Font Stacks**: Enumerates locally installed fonts with independent controls for Latin UI sans, CJK fallback, monospace code blocks, and chat reading font size.
+- **Multilingual Localization, Composer Polish & Hot Reload**: Switch host and panel UI across English, Simplified Chinese (`zh-CN`), Japanese (`ja-JP`), and Korean (`ko-KR`) with `i18n.override.json` support, enable collinear composer alignment and optional wax-seal focus glow, and push configuration or `custom.css` / `custom.js` changes live across windows without restarting.
+- **Host Auto-Healing, Tamper Guard & Developer Flag Injection**: Ensures zero-config CDP readiness on launch (with `.bak` backup), resolves stuck settings dialogs and zoom shortcuts, hardens `window.__APP_CONFIG__` and `nativeStorage` against remote experiment resets, and unlocks Antigravity's native Developer Mode and Labs panels.
 
 ## Requirements
 
 | Dependency | Requirement | Scope |
 | :--- | :--- | :--- |
-| **Google Antigravity** | Native Plugin + Sidecar support (CDP auto-healed on first launch if disabled) | Runtime |
-| **Node.js** | `>= 18.0.0` (native acceleration on Node 22+, automatic WASM fallback on older versions) or **Bun** | Runtime |
-| **Bun** | `>= 1.2` | Build & test |
+| **Google Antigravity** | Native Plugin + Sidecar support (CDP auto-healed on first launch if disabled) | Antigravity plugin |
+| **Node.js** | `>= 18.0.0` (native `node:sqlite` acceleration on Node 22+, automatic WASM fallback on older versions) or **Bun** | Runtime |
+| **Bun** | `>= 1.2` | Build, dev server & test |
 | **OS** | macOS (Apple Silicon & Intel) | Runtime & build |
 
 > [!NOTE]
-> **Platform Support**: Antigravity Aura is developed, optimized, and verified on macOS. Key features such as seamless Google Account switching and Credential Vault synchronization directly integrate with the native macOS Keychain (`security`). Windows and Linux are currently untested and not officially supported.
+> **Platform Support**: Antigravity Aura is developed, optimized, and verified on macOS. Features such as seamless Google Account switching and Credential Vault synchronization integrate directly with the macOS Keychain (`security`). Compatibility on Windows and Linux has not been verified—please test and verify on those platforms yourself.
 
 ## Installation
 
@@ -89,7 +114,7 @@ Restart Antigravity after installation completes to load the plugin.
    ```text
    ~/.gemini/config/plugins/aura-dashboard
    ```
-3. Restart Antigravity. Click the telemetry capsule in the composer bar or switch to **Aura Dashboard** in the Auxiliary Pane.
+3. Restart Antigravity. Use the **Aura Dashboard** Auxiliary Pane for preferences and click **Web Console ↗** (or click the composer capsules) to open the full Web Console.
 
 ### Build from Source
 
@@ -104,19 +129,25 @@ bun run build
 bun run link:plugin
 ```
 
-Manage the plugin via the Antigravity CLI:
+Manage the Antigravity plugin or run the standalone Web Console directly:
 
 ```bash
-agy plugin validate ./dist
+# Validate & toggle the built Antigravity plugin
+agy plugin validate ./dist/plugins/antigravity
 agy plugin enable aura-dashboard
 agy plugin disable aura-dashboard
+
+# Run the standalone Web Console server (http://127.0.0.1:51980/web/)
+bun run web
+# Or rebuild & fast-reload both :51980 Web Server and Antigravity client
+bun run reload
 ```
 
 ## Configuration
 
-Themes, typography, polling intervals, and experimental flags can be updated live in **Auxiliary Pane → Preferences**.
+Host themes, typography, language, composer layout, telemetry polling, and experimental flags can be updated live in **Auxiliary Pane → Aura Dashboard**, while Web Console palettes and offline snapshot preferences live in **Web Console → Settings**.
 
-On first launch, Aura initializes persistent config and cache directories (overridable via `AURA_CONFIG_DIR` / `AURA_CACHE_DIR`) preserved across plugin updates:
+On first launch, Aura initializes persistent config and cache directories (overridable via `AURA_CONFIG_DIR` / `AURA_CACHE_DIR`) preserved across updates:
 - **Config & State**: `~/.config/aura/` on macOS/Linux (`%APPDATA%\aura\` on Windows)
 - **Cache, Indexes & Offline Bundle**: `~/.cache/aura/` on macOS/Linux (`%LOCALAPPDATA%\aura\Cache\` on Windows)
 
@@ -134,19 +165,26 @@ On first launch, Aura initializes persistent config and cache directories (overr
 ## Architecture
 
 ```text
-Antigravity Host
-   │
-   ├──► Sidecar Server — dist/sidecars/dashboard/main.mjs
-   │       ├── Zero-config host app.asar auto-healer (with .bak backup)
-   │       ├── Local SQLite/Protobuf parser & Language Server quota/account telemetry
-   │       ├── Config validation & injection bundle compiler
-   │       ├── CDP target discovery & hot CSS/JS injection
-   │       └── HTTP server for the Auxiliary Pane Webview
-   │
-   └──► Host Window — Injected Runtime
-           ├── Modular theme stylesheets, font stacks & composer layout
-           ├── WeakMap multilingual localizer (zh-CN / ja-JP / ko-KR) & host fixes
-           └── Inline telemetry capsule, Google account switcher & experimental flag sync
+Multi-Harness Local Stores
+  ├── Antigravity IDE SQLite / Protobuf + Language Server
+  ├── Antigravity CLI (cli.log / antigravity-acp)
+  └── Claude Code (~/.claude/projects/*.jsonl)
+        │
+        ├──► Standalone Aura Web Server — dist/server/cli.mjs (127.0.0.1:51980)
+        │       ├── HarnessAdapterRegistry (Antigravity & Claude Code adapters)
+        │       ├── GlobalAnalyticsEngine + SQLite RequestIndexStore
+        │       └── MD3 Expressive Web Console (dist/server/web/) & Offline Export
+        │
+        └──► Antigravity Sidecar — dist/plugins/antigravity/sidecars/dashboard/main.mjs
+                ├── Zero-config host app.asar auto-healer (with .bak backup)
+                ├── Config validation, bundle compiler & CDP hot CSS/JS injection
+                ├── AccountVault / Keychain sync & Language Server restart
+                ├── Preferences Webview (Auxiliary Pane) & Web Server auto-launcher
+                │
+                └──► Host Window — Injected Runtime
+                        ├── Modular theme stylesheets, font stacks & composer layout
+                        ├── WeakMap localizer (zh-CN / ja-JP / ko-KR) & tamper guard
+                        └── Dual telemetry/context capsules, Overview card & account bar
 ```
 
 <details>
@@ -156,15 +194,18 @@ Antigravity Host
 Antigravity-Aura/
 ├── .github/workflows/release.yml   # CI verification & release packaging
 ├── assets/                         # Plugin icon and preview screenshots
-├── scripts/                        # Build and plugin symlink scripts
+├── scripts/                        # Multi-target build, plugin symlink & fast reload scripts
 ├── skills/aura-theme/SKILL.md      # Bundled skill manifest, config schema & HTTP API reference
 ├── src/
-│   ├── injection/                  # In-window runtime, modular styles/, locales/, and host fixes
-│   ├── panel/                      # Auxiliary Pane Webview frontend & panel i18n
+│   ├── harness/                    # Multi-harness adapter registry (Antigravity, Claude Code)
+│   ├── harness-targets/            # Decoupled plugin distribution manifest generators
+│   ├── injection/                  # In-window runtime, styles/, locales/, capsules, context card & fixes
+│   ├── panel/                      # Auxiliary Pane Preferences frontend & panel i18n
 │   ├── presets/                    # Default templates for persistent user config
-│   ├── server/                     # Sidecar backend, host healer, SQLite/Protobuf parser, and CDP client
-│   ├── shared/                     # Shared pricing registry, TPS calculation, and schema validation
-│   └── types/                      # TypeScript contracts and Sidecar SDK declarations
+│   ├── server/                     # Sidecar backend, standalone Web server, analytics/ engine, healer & CDP
+│   ├── shared/                     # Shared analytics ViewModels, pricing, TPS, project & schema validation
+│   ├── types/                      # TypeScript contracts and Sidecar SDK declarations
+│   └── web/                        # Standalone MD3 Expressive Web Console (Lit + @m3e/web)
 ├── tests/                          # Unit tests
 ├── LICENSE
 ├── package.json

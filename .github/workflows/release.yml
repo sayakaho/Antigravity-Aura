@@ -123,7 +123,7 @@ jobs:
           bun test
 
       - name: Build plugin distribution
-        run: bun run build
+        run: bun run scripts/build.ts --embed-server
 
       - name: Verify Node runtime & dist/ /plugin layout
         env:
@@ -131,28 +131,39 @@ jobs:
         run: |
           set -eu
           node -e 'console.log("Node:", process.version);'
-          node --check dist/sidecars/dashboard/main.mjs
+          node --check dist/server/cli.mjs
+          node --check dist/plugins/antigravity/sidecars/dashboard/main.mjs
+          node --check dist/plugins/antigravity/sidecars/dashboard/metrics-capsule.mjs
+          node --check dist/plugins/antigravity/sidecars/dashboard/web-server/cli.mjs
           node -e '
             const fs = require("node:fs");
             const required = [
-              "dist/plugin.json",
-              "dist/README.md",
-              "dist/LICENSE",
-              "dist/assets/logo.png",
-              "dist/skills/aura-theme/SKILL.md",
-              "dist/sidecars/dashboard/main.mjs",
-              "dist/sidecars/dashboard/package.json",
-              "dist/sidecars/dashboard/sidecar.json",
-              "dist/sidecars/dashboard/sql-wasm.wasm",
-              "dist/sidecars/dashboard/user/config.json",
-              "dist/sidecars/dashboard/user/custom.css",
-              "dist/sidecars/dashboard/user/custom.js",
-              "dist/sidecars/dashboard/user/i18n.override.json"
+              "dist/plugins/antigravity/plugin.json",
+              "dist/plugins/antigravity/README.md",
+              "dist/plugins/antigravity/LICENSE",
+              "dist/plugins/antigravity/assets/logo.webp",
+              "dist/plugins/antigravity/skills/aura-theme/SKILL.md",
+              "dist/plugins/antigravity/sidecars/dashboard/main.mjs",
+              "dist/plugins/antigravity/sidecars/dashboard/metrics-capsule.mjs",
+              "dist/plugins/antigravity/sidecars/dashboard/package.json",
+              "dist/plugins/antigravity/sidecars/dashboard/sidecar.json",
+              "dist/plugins/antigravity/sidecars/dashboard/sql-wasm.wasm",
+              "dist/plugins/antigravity/sidecars/dashboard/user/config.json",
+              "dist/plugins/antigravity/sidecars/dashboard/user/custom.css",
+              "dist/plugins/antigravity/sidecars/dashboard/user/custom.js",
+              "dist/plugins/antigravity/sidecars/dashboard/user/i18n.override.json",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/cli.mjs",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/package.json",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/sql-wasm.wasm",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/index.html",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/web.js",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/web.css",
+              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/logo.webp"
             ];
             for (const f of required) {
               if (!fs.existsSync(f)) throw new Error("Missing required dist artifact: " + f);
             }
-            const plugin = JSON.parse(fs.readFileSync("dist/plugin.json", "utf8"));
+            const plugin = JSON.parse(fs.readFileSync("dist/plugins/antigravity/plugin.json", "utf8"));
             if (plugin.version !== process.env.EXPECTED_VERSION) {
               throw new Error(`plugin.json version mismatch: ${plugin.version} !== ${process.env.EXPECTED_VERSION}`);
             }
@@ -163,7 +174,7 @@ jobs:
               throw new Error("plugin.json contains unsupported keywords field");
             }
           '
-          if find dist \( -name '*.map' -o -name 'preview-*' -o -name 'node_modules' -o -name 'core' \) | grep -q .; then
+          if find dist \( -name '*.map' -o -name 'preview-*' -o -name 'node_modules' \) | grep -q .; then
             echo "Unexpected bloat entries found in dist/:" >&2
             find dist >&2
             exit 1
@@ -175,7 +186,8 @@ jobs:
         run: |
           set -eu
           mkdir -p release
-          (cd dist && zip -qr "../release/${ARCHIVE}" .)
+          RELEASE_DIR="$(pwd)/release"
+          (cd dist/plugins/antigravity && zip -qr "${RELEASE_DIR}/${ARCHIVE}" .)
           (cd release && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           unzip -l "release/${ARCHIVE}"
 
