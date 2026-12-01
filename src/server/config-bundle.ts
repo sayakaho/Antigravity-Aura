@@ -161,15 +161,19 @@ export function resolveThemeAttrs(cfg: AuraConfig): Record<string, string | null
 }
 
 export function rebuildBundleIfNeeded(force = false): boolean {
-  const coreSig = EMBEDDED_ASSETS
-    ? `embedded:${getAppVersion()}`
-    : [
-        path.join(CORE_DIR, 'theme.css'),
-        path.join(CORE_DIR, 'i18n.json'),
-        path.join(CORE_DIR, 'runtime.js')
-      ]
-        .map(getFileMtimeSig)
-        .join('|');
+  const diskThemePath = path.join(CORE_DIR, 'theme.css');
+  const diskRuntimePath = path.join(CORE_DIR, 'runtime.js');
+  const hasDiskCore = fs.existsSync(diskThemePath) && fs.existsSync(diskRuntimePath);
+  const coreSig =
+    hasDiskCore || !EMBEDDED_ASSETS
+      ? [
+          diskThemePath,
+          path.join(CORE_DIR, 'i18n.json'),
+          diskRuntimePath
+        ]
+          .map(getFileMtimeSig)
+          .join('|')
+      : `embedded:${getAppVersion()}`;
   const userFiles = [
     path.join(USER_DIR, 'config.json'),
     path.join(USER_DIR, 'custom.css'),
@@ -193,9 +197,11 @@ export function rebuildBundleIfNeeded(force = false): boolean {
   }
   activeConfig = { ...normalizedCfg, themeVars: mergedThemeVars };
 
-  const baseCss = EMBEDDED_ASSETS
-    ? EMBEDDED_ASSETS.coreThemeCss
-    : readCssWithImportsSafe(path.join(CORE_DIR, 'theme.css'), '');
+  const baseCss = hasDiskCore
+    ? readCssWithImportsSafe(diskThemePath, EMBEDDED_ASSETS?.coreThemeCss ?? '')
+    : EMBEDDED_ASSETS
+      ? EMBEDDED_ASSETS.coreThemeCss
+      : readCssWithImportsSafe(diskThemePath, '');
   const customCss = modules.customCss ? readTextSafe(path.join(USER_DIR, 'custom.css'), '') : '';
   currentCssBytes = Buffer.byteLength(baseCss, 'utf8') + Buffer.byteLength(customCss, 'utf8');
 
@@ -206,9 +212,11 @@ export function rebuildBundleIfNeeded(force = false): boolean {
   }
 
   const customJs = modules.customJs ? readTextSafe(path.join(USER_DIR, 'custom.js'), '') : '';
-  const runtimeTemplate = EMBEDDED_ASSETS
-    ? EMBEDDED_ASSETS.coreRuntimeJs
-    : readTextSafe(path.join(CORE_DIR, 'runtime.js'), '');
+  const runtimeTemplate = hasDiskCore
+    ? readTextSafe(diskRuntimePath, EMBEDDED_ASSETS?.coreRuntimeJs ?? '')
+    : EMBEDDED_ASSETS
+      ? EMBEDDED_ASSETS.coreRuntimeJs
+      : readTextSafe(diskRuntimePath, '');
 
   const hash = crypto
     .createHash('sha256')

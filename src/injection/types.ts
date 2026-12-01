@@ -54,6 +54,7 @@ export interface AuraGlobals {
   __ag_preset_hook_installed?: boolean;
   __ag_ensure_metrics_pill_fn?: ((forceLayout?: boolean) => HTMLElement | null) | null;
   __ag_check_route_fn?: (() => void) | null;
+  __ag_hide_metrics_tooltip_fn?: ((restoreFocus?: boolean) => void) | null;
   __ag_metrics_route_watcher?: ReturnType<typeof setInterval> | null;
   __ag_history_hook_installed?: boolean;
   __ag_watched_cascade_id?: string;
@@ -79,6 +80,7 @@ export interface AuraGlobals {
   };
   __agRequestMetrics?: (cascadeId: string) => void;
   __ag_on_session_change?: (cascadeId: string) => void;
+  __agOpenWebConsole?: (payload?: string) => void;
   __ag_labs_dev_mode?: boolean;
   __ag_release_channel?: string;
   __ag_is_byoa?: boolean;

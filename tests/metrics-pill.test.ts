@@ -43,15 +43,24 @@ class MockElement {
   public offsetWidth: number;
   public offsetHeight: number;
   public offsetParent: unknown;
+  public innerHTML = '';
+  public dataset: Record<string, string> = {};
+  public parentElement: MockElement | null = null;
+  public readonly children: MockElement[] = [];
   public clicks = 0;
   public onclick: ((e: { stopPropagation: () => void }) => void) | null = null;
+  public oncontextmenu: ((e: { preventDefault: () => void; stopPropagation: () => void }) => void) | null = null;
+  public onkeydown: ((e: { key: string; preventDefault: () => void; stopPropagation: () => void }) => void) | null = null;
   public onmouseenter: (() => void) | null = null;
   public onmouseleave: (() => void) | null = null;
+  public onfocus: (() => void) | null = null;
+  public onblur: (() => void) | null = null;
   private readonly attrs: Map<string, string>;
   private readonly closestAside: boolean;
   private readonly onClickHandler?: () => void;
+  private readonly rect?: { left: number; right: number; top: number; bottom: number; width: number; height: number };
 
-  constructor(init: MockElementInit = {}) {
+  constructor(init: MockElementInit & { rect?: { left: number; right: number; top: number; bottom: number; width: number; height: number } } = {}) {
     this.id = init.id ?? '';
     this.tagName = (init.tagName ?? 'DIV').toUpperCase();
     this.classList = new MockClassList(init.classes);
@@ -63,6 +72,34 @@ class MockElement {
     this.offsetParent = init.offsetParent !== undefined ? init.offsetParent : {};
     this.closestAside = init.closestAside ?? false;
     this.onClickHandler = init.onClick;
+    this.rect = init.rect;
+  }
+
+  appendChild(child: MockElement): MockElement {
+    child.parentElement = this;
+    this.children.push(child);
+    return child;
+  }
+
+  getBoundingClientRect() {
+    return (
+      this.rect ?? {
+        left: 16,
+        right: 16 + this.offsetWidth,
+        top: 520,
+        bottom: 520 + this.offsetHeight,
+        width: this.offsetWidth,
+        height: this.offsetHeight
+      }
+    );
+  }
+
+  querySelector(selector: string): MockElement | null {
+    if (selector.startsWith('#')) {
+      const id = selector.slice(1);
+      return this.children.find((c) => c.id === id) ?? null;
+    }
+    return this.children.find((c) => c.matchesSingle(selector)) ?? null;
   }
 
   hasAttribute(name: string): boolean {
@@ -130,17 +167,42 @@ class MockElement {
 class MockDocument {
   public readonly elements: MockElement[];
   public readonly documentElement = new MockElement({ tagName: 'HTML' });
+  public readonly body: MockElement;
   public hidden = false;
+  private readonly listeners = new Map<string, Array<(evt: unknown) => void>>();
 
   constructor(elements: MockElement[] = []) {
     this.elements = elements;
+    this.body = new MockElement({ tagName: 'BODY' });
+    this.body.appendChild = (child: MockElement) => {
+      child.parentElement = this.body;
+      this.body.children.push(child);
+      if (!this.elements.includes(child)) {
+        this.elements.push(child);
+      }
+      return child;
+    };
+  }
+
+  createElement(tagName: string): MockElement {
+    return new MockElement({ tagName });
   }
 
   getElementById(id: string): MockElement | null {
     return this.elements.find((el) => el.id === id) ?? null;
   }
 
-  addEventListener(): void {}
+  addEventListener(type: string, listener: (evt: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+
+  dispatchEvent(type: string, evt: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(evt);
+    }
+  }
 
   querySelectorAll<T = MockElement>(selector: string): T[] {
     const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
@@ -431,12 +493,34 @@ describe('toggleAuraSidecar', () => {
     expect(auraTab.clicks).toBe(0);
   });
 
-  test('rebinds stale onclick closure on existing #ag-live-metrics-pill during hot re-injection', async () => {
+  test('rebinds stale onclick closure on existing #ag-live-metrics-pill during hot re-injection and opens popover before jumping to Web', async () => {
     const { normalizeAuraConfig } = await import('../src/shared/config-schema');
     const { initMetricsCapsule } = await import('../src/injection/metrics-pill');
     const { agGlobal } = await import('../src/injection/types');
 
     let staleCalls = 0;
+    let staleTooltipCalls = 0;
+    const openedPayloads: string[] = [];
+    const origOpenFn = agGlobal.__agOpenWebConsole;
+    const origLastMetrics = agGlobal.__ag_last_metrics;
+    agGlobal.__agOpenWebConsole = (payload?: string) => {
+      if (payload) openedPayloads.push(payload);
+    };
+    agGlobal.__ag_last_metrics = {
+      cascadeId: '11111111-1111-1111-1111-111111111111',
+      hasData: true,
+      tooltipHtml: '<button data-ag-tt-action="open-web">Open Web</button>',
+      contextTooltipHtml: '<button data-ag-tt-action="open-web">Context Web</button>'
+    };
+
+    const existingTooltip = new MockElement({
+      id: 'ag-live-metrics-tooltip',
+      attrs: { role: 'tooltip', 'data-ag-bound': '1', 'data-visible': '1' }
+    });
+    existingTooltip.onclick = () => {
+      staleTooltipCalls += 1;
+    };
+
     const existingPill = new MockElement({
       id: 'ag-live-metrics-pill',
       offsetWidth: 120,
@@ -462,15 +546,61 @@ describe('toggleAuraSidecar', () => {
       offsetWidth: 140,
       offsetHeight: 28
     });
-    mockDoc.elements.push(existingPill, openContainer, auraTab);
+    const existingCtxPill = new MockElement({
+      id: 'ag-live-context-pill',
+      offsetWidth: 48,
+      offsetHeight: 24
+    });
+    mockDoc.elements.push(existingTooltip, existingPill, existingCtxPill, openContainer, auraTab);
 
     try {
       initMetricsCapsule(true, normalizeAuraConfig({}).selectors);
+      // Stale open popover must be dismissed and rebound to role="dialog" on hot re-injection
+      expect(existingTooltip.hasAttribute('data-visible')).toBe(false);
+      expect(existingTooltip.getAttribute('role')).toBe('dialog');
       existingPill.click();
 
+      // Left-click opens the floating card rather than jumping directly
       expect(staleCalls).toBe(0);
+      expect(openedPayloads.length).toBe(0);
+      const tt = mockDoc.getElementById('ag-live-metrics-tooltip');
+      expect(tt?.getAttribute('data-visible')).toBe('1');
+      expect(tt?.getAttribute('data-ag-card')).toBe('metrics');
+      expect(existingPill.getAttribute('aria-expanded')).toBe('true');
+
+      // Clicking the button inside the open card navigates to Web Console and closes card
+      const webActionBtn = new MockElement({
+        tagName: 'BUTTON',
+        attrs: { 'data-ag-tt-action': 'open-web' }
+      });
+      (webActionBtn as unknown as { closest: (s: string) => MockElement | null }).closest = (s: string) =>
+        s === '[data-ag-tt-action]' ? webActionBtn : null;
+      tt?.onclick?.({
+        target: webActionBtn as unknown as EventTarget,
+        stopPropagation: () => {}
+      } as unknown as MouseEvent);
+
+      expect(staleTooltipCalls).toBe(0);
+      expect(openedPayloads.length).toBe(1);
+      expect(JSON.parse(openedPayloads[0])).toEqual({
+        tab: 'sessions',
+        conversationId: '11111111-1111-1111-1111-111111111111'
+      });
+      expect(tt?.hasAttribute('data-visible')).toBe(false);
+
+      // Right-click triggers Aura Preferences sidebar
+      let contextMenuPrevented = false;
+      existingPill.oncontextmenu?.({
+        preventDefault: () => {
+          contextMenuPrevented = true;
+        },
+        stopPropagation: () => {}
+      });
+      expect(contextMenuPrevented).toBe(true);
       expect(auraTab.clicks).toBe(1);
     } finally {
+      agGlobal.__agOpenWebConsole = origOpenFn;
+      agGlobal.__ag_last_metrics = origLastMetrics;
       if (agGlobal.__ag_metrics_route_watcher) {
         clearInterval(agGlobal.__ag_metrics_route_watcher);
         agGlobal.__ag_metrics_route_watcher = null;
@@ -495,11 +625,17 @@ describe('toggleAuraSidecar', () => {
       const selectors = normalizeAuraConfig({}).selectors;
       initMetricsCapsule(true, selectors, 'default');
       expect(pill.hasAttribute('title')).toBe(false);
-      expect(pill.getAttribute('aria-label')).toBe('Click to toggle Aura Dashboard sidebar');
+      expect(pill.getAttribute('role')).toBe('button');
+      expect(pill.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(pill.getAttribute('aria-label')).toBe(
+        'Click to inspect live telemetry card; right-click for Aura Preferences'
+      );
 
       initMetricsCapsule(true, selectors, 'zh-CN');
       expect(pill.hasAttribute('title')).toBe(false);
-      expect(pill.getAttribute('aria-label')).toBe('点击展开或折叠 Aura Dashboard 侧边栏');
+      expect(pill.getAttribute('aria-label')).toBe(
+        '左键打开实时遥测卡片，右键打开 Aura 偏好设置'
+      );
     } finally {
       if (agGlobal.__ag_metrics_route_watcher) {
         clearInterval(agGlobal.__ag_metrics_route_watcher);
@@ -684,42 +820,62 @@ describe('parseConversationMetrics localization & layout', () => {
       const enPayload = parseConversationMetrics(cascadeId, tmpDir, enCfg, { registry });
       expect(enPayload?.hasData).toBe(true);
       expect(enPayload?.ctxPct).toBe(25);
-      expect(enPayload?.inlineHtml).toContain('/512k');
-      expect(enPayload?.tooltipHtml).toContain('ag-tt-kpi-grid');
-      expect(enPayload?.tooltipHtml).toContain('ag-tt-progress-fill');
-      expect(enPayload?.tooltipHtml).toContain('Latest Call');
+      // Left inline telemetry has no status dot and no context ring
+      expect(enPayload?.inlineHtml).toContain('ag-pill-seg');
+      expect(enPayload?.inlineHtml).toContain('ag-pill-ico');
+      expect(enPayload?.inlineHtml).not.toContain('ag-pill-dot');
+      expect(enPayload?.inlineHtml).not.toContain('ag-pill-ring');
+      // Right context trigger holds donut ring + %
+      expect(enPayload?.contextInlineHtml).toContain('ag-pill-ring');
+      expect(enPayload?.contextInlineHtml).toContain('25%');
+      // Distinct Telemetry Popover Card
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-hero');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-flows');
+      expect(enPayload?.tooltipHtml).toContain('ag-flow-bar');
+      expect(enPayload?.tooltipHtml).toContain('Live Telemetry');
       expect(enPayload?.tooltipHtml).toContain('Gen #2 · 2 steps');
       expect(enPayload?.tooltipHtml).toContain('1 turn · 2 calls');
-      expect(enPayload?.tooltipHtml).toContain('Click pill to toggle Aura Dashboard');
-      expect(enPayload?.tooltipHtml).toContain('class="ag-tt-ico"');
-      expect(enPayload?.tooltipHtml).toContain('aria-label="new"');
-      expect(enPayload?.tooltipHtml).toContain('aria-label="cached"');
-      expect(enPayload?.tooltipHtml).toContain('aria-label="think"');
-      expect(enPayload?.tooltipHtml).toContain('aria-label="resp"');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-cost');
+      expect(enPayload?.tooltipHtml).toContain('Est. $');
+      expect(enPayload?.tooltipHtml).toContain('data-ag-tt-action="open-web"');
+      expect(enPayload?.tooltipHtml).toContain('data-ag-tt-action="open-settings"');
+      expect(enPayload?.tooltipHtml).toContain('Open Session in Web');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-ctx-bar');
       expect(enPayload?.tooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
+      // Distinct Context Popover Card
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-hero');
+      expect(enPayload?.contextTooltipHtml).toContain('Context Window');
+      expect(enPayload?.contextTooltipHtml).toContain('128k / 512k');
+      expect(enPayload?.contextTooltipHtml).toContain('Free 384k');
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-bar');
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-panel');
+      expect(enPayload?.contextTooltipHtml).toContain('Free space');
+      expect(enPayload?.contextTooltipHtml).toContain('Cache');
+      expect(enPayload?.contextTooltipHtml).toContain('data-ag-tt-action="open-web"');
+      expect(enPayload?.contextTooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
 
       // Same DB signature, switched to zh-CN: must bypass stale English cache
       const zhCfg = normalizeAuraConfig({ language: 'zh-CN' });
       const zhPayload = parseConversationMetrics(cascadeId, tmpDir, zhCfg, { registry });
-      expect(zhPayload?.tooltipHtml).toContain('本轮最新调用');
+      expect(zhPayload?.tooltipHtml).toContain('实时遥测');
       expect(zhPayload?.tooltipHtml).toContain('Gen #2 · 2 步');
-      expect(zhPayload?.tooltipHtml).toContain('1 轮提问 · 2 次调用');
-      expect(zhPayload?.tooltipHtml).toContain('压缩水位线');
-      expect(zhPayload?.tooltipHtml).toContain('aria-label="新增"');
-      expect(zhPayload?.tooltipHtml).toContain('aria-label="缓存"');
-      expect(zhPayload?.tooltipHtml).toContain('aria-label="思考"');
-      expect(zhPayload?.tooltipHtml).toContain('aria-label="正文"');
-      expect(zhPayload?.tooltipHtml).toContain('点击胶囊切换 Aura Dashboard 侧边栏');
+      expect(zhPayload?.tooltipHtml).toContain('1 轮 · 2 调用');
+      expect(zhPayload?.tooltipHtml).toContain('前往 Web 端查看会话');
+      expect(zhPayload?.tooltipHtml).toContain('偏好');
+      expect(zhPayload?.contextTooltipHtml).toContain('上下文窗口');
+      expect(zhPayload?.contextTooltipHtml).toContain('剩余可用');
+      expect(zhPayload?.contextTooltipHtml).toContain('余 384k');
 
-      // Same DB signature, user switches active model in UI (even with trailing New badge): must recalculate percentage and waterline class
+      // Same DB signature, user switches active model in UI (even with trailing New badge): must recalculate percentage and ring class
       const switchedPayload = parseConversationMetrics(cascadeId, tmpDir, enCfg, {
         activeModel: 'Gemini 3.8 Flash (High) New',
         registry
       });
       expect(switchedPayload?.ctxPct).toBe(85);
-      expect(switchedPayload?.inlineHtml).toContain('/150k');
-      expect(switchedPayload?.tooltipHtml).toContain('ag-ctx-warn');
-      expect(switchedPayload?.tooltipHtml).toContain('width: 85%');
+      expect(switchedPayload?.contextInlineHtml).toContain('85%');
+      expect(switchedPayload?.contextInlineHtml).toContain('ag-ctx-warn');
+      expect(switchedPayload?.contextTooltipHtml).toContain('128k / 150k');
+      expect(switchedPayload?.contextTooltipHtml).toContain('ag-ctx-warn');
 
       // Offline fallback: empty registry must still read f1.9.10.4 (512000) from gen_metadata
       const emptyRegistry = new ModelPricingRegistry(tmpDir, { skipBackgroundFetch: true });
@@ -727,7 +883,177 @@ describe('parseConversationMetrics localization & layout', () => {
         registry: emptyRegistry
       });
       expect(offlinePayload?.ctxPct).toBe(25);
-      expect(offlinePayload?.inlineHtml).toContain('/512k');
+      expect(offlinePayload?.contextInlineHtml).toContain('25%');
+      expect(offlinePayload?.contextTooltipHtml).toContain('128k / 512k');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('renders independent left telemetry and right context cards on click switch and dismisses cleanly', async () => {
+    const { normalizeAuraConfig } = await import('../src/shared/config-schema');
+    const { initMetricsCapsule } = await import('../src/injection/metrics-pill');
+    const { agGlobal } = await import('../src/injection/types');
+
+    const globals = globalThis as Record<string, unknown>;
+    const origWindow = globals.window;
+    const origDocument = globals.document;
+    const origHistory = globals.history;
+    const HTMLElementOrig = globals.HTMLElement;
+    const origLastMetrics = agGlobal.__ag_last_metrics;
+    const origHookInstalled = agGlobal.__ag_history_hook_installed;
+    agGlobal.__ag_history_hook_installed = false;
+    globals.history = { pushState: () => {}, replaceState: () => {} };
+
+    const metricsTrigger = new MockElement({
+      id: 'ag-live-metrics-pill',
+      offsetWidth: 110,
+      offsetHeight: 24,
+      rect: { left: 16, right: 126, top: 520, bottom: 544, width: 110, height: 24 }
+    });
+    metricsTrigger.appendChild(new MockElement({ id: 'ag-live-metrics-text' }));
+
+    const contextTrigger = new MockElement({
+      id: 'ag-live-context-pill',
+      offsetWidth: 48,
+      offsetHeight: 24,
+      rect: { left: 530, right: 578, top: 520, bottom: 544, width: 48, height: 24 }
+    });
+    contextTrigger.appendChild(new MockElement({ id: 'ag-live-context-text' }));
+
+    const doc = new MockDocument([
+      new MockElement({
+        tagName: 'DIV',
+        attrs: {
+          'data-testid': 'conversation-row-sidebar',
+          'data-selected': 'true',
+          'data-cascade-id': '33333333-3333-3333-3333-333333333333'
+        }
+      }),
+      metricsTrigger,
+      contextTrigger
+    ]);
+    const inputBox = new MockElement({ id: 'antigravity.agentSidePanelInputBox' });
+    const footerRow = new MockElement({
+      tagName: 'DIV',
+      classes: ['flex', 'w-full', 'items-center', 'justify-between']
+    });
+    const leftGroup = new MockElement({ tagName: 'DIV' });
+    const sendBtn = new MockElement({ attrs: { 'data-testid': 'send-button' } });
+    footerRow.appendChild(leftGroup);
+    footerRow.appendChild(sendBtn);
+    inputBox.appendChild(footerRow);
+    (inputBox as unknown as { querySelectorAll: (s: string) => MockElement[] }).querySelectorAll = (sel: string) =>
+      sel.includes('justify-between') ? [footerRow] : [];
+    footerRow.querySelector = (sel: string) => (sel.includes('send-button') ? sendBtn : null);
+    doc.elements.push(inputBox);
+
+    globals.HTMLElement = MockElement;
+    globals.document = doc;
+    globals.window = {
+      innerWidth: 600,
+      innerHeight: 600,
+      location: {
+        href: 'https://127.0.0.1:54417/c/33333333-3333-3333-3333-333333333333',
+        pathname: '/c/33333333-3333-3333-3333-333333333333',
+        search: '',
+        hash: ''
+      },
+      addEventListener: () => {},
+      getComputedStyle: () => ({ display: 'inline-flex', visibility: 'visible', position: 'relative' })
+    };
+
+    try {
+      initMetricsCapsule(true, normalizeAuraConfig({}).selectors, 'default');
+      agGlobal.__ag_render_metrics?.({
+        cascadeId: '33333333-3333-3333-3333-333333333333',
+        hasData: true,
+        inlineHtml: '<span>METRICS</span>',
+        tooltipHtml: '<div>TELEMETRY CARD</div>',
+        contextInlineHtml: '<span>25%</span>',
+        contextTooltipHtml: '<div>CONTEXT CARD</div>'
+      });
+
+      expect(metricsTrigger.parentElement).toBe(leftGroup);
+      expect(contextTrigger.parentElement).toBe(leftGroup);
+      expect(metricsTrigger.style.display).toBe('inline-flex');
+      expect(contextTrigger.style.display).toBe('inline-flex');
+      // Hovering no longer auto-opens the card
+      expect(metricsTrigger.onmouseenter).toBeNull();
+      expect(contextTrigger.onmouseenter).toBeNull();
+
+      // Click left trigger opens Telemetry card
+      metricsTrigger.click();
+      const tt = doc.getElementById('ag-live-metrics-tooltip');
+      expect(tt?.getAttribute('data-visible')).toBe('1');
+      expect(tt?.getAttribute('data-ag-card')).toBe('metrics');
+      expect(tt?.getAttribute('data-align')).toBe('left');
+      expect(tt?.innerHTML).toBe('<div>TELEMETRY CARD</div>');
+      expect(tt?.style.left).toBe('16px');
+      expect(metricsTrigger.getAttribute('data-ag-open')).toBe('true');
+
+      // Click right trigger switches to Context card aligned right
+      contextTrigger.click();
+      expect(tt?.getAttribute('data-visible')).toBe('1');
+      expect(tt?.getAttribute('data-ag-card')).toBe('context');
+      expect(tt?.getAttribute('data-align')).toBe('right');
+      expect(tt?.innerHTML).toBe('<div>CONTEXT CARD</div>');
+      expect(tt?.style.left).toBe('258px');
+      expect(metricsTrigger.hasAttribute('data-ag-open')).toBe(false);
+      expect(contextTrigger.getAttribute('data-ag-open')).toBe('true');
+
+      // Clicking active trigger again closes card
+      contextTrigger.click();
+      expect(tt?.hasAttribute('data-visible')).toBe(false);
+      expect(contextTrigger.hasAttribute('data-ag-open')).toBe(false);
+
+      // Pointerdown outside card & triggers dismisses an open card
+      metricsTrigger.click();
+      expect(tt?.getAttribute('data-visible')).toBe('1');
+      const outsideTarget = new MockElement({ tagName: 'MAIN' });
+      (outsideTarget as unknown as { closest: () => null }).closest = () => null;
+      doc.dispatchEvent('pointerdown', { target: outsideTarget });
+      expect(tt?.hasAttribute('data-visible')).toBe(false);
+    } finally {
+      agGlobal.__ag_last_metrics = origLastMetrics;
+      agGlobal.__ag_history_hook_installed = origHookInstalled;
+      if (HTMLElementOrig === undefined) delete globals.HTMLElement;
+      else globals.HTMLElement = HTMLElementOrig;
+      if (origHistory === undefined) delete globals.history;
+      else globals.history = origHistory;
+      if (origWindow === undefined) delete globals.window;
+      else globals.window = origWindow;
+      if (origDocument === undefined) delete globals.document;
+      else globals.document = origDocument;
+      if (agGlobal.__ag_metrics_route_watcher) {
+        clearInterval(agGlobal.__ag_metrics_route_watcher);
+        agGlobal.__ag_metrics_route_watcher = null;
+      }
+    }
+  });
+
+  test('ensureLatestMetricsParser dynamically reloads updated metrics-capsule module from disk', async () => {
+    const { ensureLatestMetricsParser } = await import('../src/server/cdp-client');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-hotmod-test-'));
+    const modPath = path.join(tmpDir, 'metrics-capsule.mjs');
+    try {
+      fs.writeFileSync(
+        modPath,
+        'export function parseConversationMetrics(id) { return { cascadeId: id, hasData: true, inlineHtml: "v1" }; }\n',
+        'utf8'
+      );
+      expect(await ensureLatestMetricsParser(modPath)).toBe(true);
+      expect(await ensureLatestMetricsParser(modPath)).toBe(false);
+
+      // Bump mtime + content to verify cache-busted ESM re-import
+      const nextTime = new Date(Date.now() + 2000);
+      fs.writeFileSync(
+        modPath,
+        'export function parseConversationMetrics(id) { return { cascadeId: id, hasData: true, inlineHtml: "v2-updated" }; }\n',
+        'utf8'
+      );
+      fs.utimesSync(modPath, nextTime, nextTime);
+      expect(await ensureLatestMetricsParser(modPath)).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

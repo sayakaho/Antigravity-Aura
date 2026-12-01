@@ -544,6 +544,8 @@ export interface LiveMetricsPayload {
   outTok?: number;
   inlineHtml?: string;
   tooltipHtml?: string;
+  contextInlineHtml?: string;
+  contextTooltipHtml?: string;
   contextBreakdown?: ContextBreakdownData;
   cacheHealth?: CacheHealthSummary;
   sessionCacheHitPct?: number;

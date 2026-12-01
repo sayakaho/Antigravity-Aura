@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type { AuraConfig, LiveMetricsPayload } from '../types';
 import type { AccountSwitchTarget } from '../types';
@@ -13,9 +14,36 @@ import {
   resolveThemeAttrs,
   resolveTypographyVars
 } from './config-bundle';
-import { parseConversationMetrics } from './metrics-capsule';
-import { CONVERSATIONS_DIR } from './paths';
+import { parseConversationMetrics as staticParseConversationMetrics } from './metrics-capsule';
+import { CONVERSATIONS_DIR, getFileMtimeSig, HERE } from './paths';
 import { getDbSignature, hasSqlite } from './sqlite-proto';
+
+let loadedMetricsModSig = '';
+let loadedMetricsParserRevision = 0;
+let activeParseConversationMetrics = staticParseConversationMetrics;
+
+export async function ensureLatestMetricsParser(
+  modPath = path.join(HERE, 'metrics-capsule.mjs')
+): Promise<boolean> {
+  const sig = getFileMtimeSig(modPath);
+  if (sig === '0:0' || sig === loadedMetricsModSig) {
+    return false;
+  }
+  try {
+    const mod = (await import(
+      `${pathToFileURL(modPath).href}?v=${encodeURIComponent(sig)}`
+    )) as { parseConversationMetrics?: typeof staticParseConversationMetrics };
+    if (typeof mod?.parseConversationMetrics === 'function') {
+      activeParseConversationMetrics = mod.parseConversationMetrics;
+      loadedMetricsModSig = sig;
+      loadedMetricsParserRevision += 1;
+      return true;
+    }
+  } catch (err) {
+    console.warn('[Sidecar Engine] Failed to hot-load metrics-capsule.mjs:', err);
+  }
+  return false;
+}
 
 interface CdpTargetDescriptor {
   id: string;
@@ -105,6 +133,7 @@ export interface CdpManagerOptions {
   accountVault?: AccountVault;
   onAccountSwitchRequest?: (email: string, target?: AccountSwitchTarget) => Promise<void> | void;
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
+  onOpenWebConsole?: (opts?: { tab?: string; conversationId?: string }) => Promise<void> | void;
 }
 
 export async function checkAndTriggerEarlyBootReload(
@@ -156,6 +185,10 @@ export class CdpManager {
     target?: AccountSwitchTarget
   ) => Promise<void> | void;
   private readonly onSessionDbChange?: (cascadeId: string, sig: string) => void;
+  private readonly onOpenWebConsole?: (opts?: {
+    tab?: string;
+    conversationId?: string;
+  }) => Promise<void> | void;
   private lastDetectedPort: number | null = null;
   private lastGlobalActiveCascadeId = '';
   private latestMetrics: LiveMetricsPayload | null = null;
@@ -165,6 +198,7 @@ export class CdpManager {
     this.accountVault = options?.accountVault;
     this.onAccountSwitchRequest = options?.onAccountSwitchRequest;
     this.onSessionDbChange = options?.onSessionDbChange;
+    this.onOpenWebConsole = options?.onOpenWebConsole;
   }
 
   public getTargetCount(): number {
@@ -227,9 +261,11 @@ export class CdpManager {
       if (typeof window.__ag_sync_color_scheme_fn === 'function') {
         window.__ag_sync_color_scheme_fn();
       }
-      const pill = document.getElementById('ag-live-metrics-pill');
-      if (pill && !${telemetryEnabled}) {
-        pill.style.display = 'none';
+      for (const id of ['ag-live-metrics-pill', 'ag-live-context-pill']) {
+        const el = document.getElementById(id);
+        if (el && !${telemetryEnabled}) {
+          el.style.display = 'none';
+        }
       }
       const ovCtx = document.getElementById('ag-overview-context-section');
       if (ovCtx && !${telemetryEnabled}) {
@@ -251,18 +287,20 @@ export class CdpManager {
     }
   }
 
-  public async sync(force = false): Promise<void> {
-    if (this.isSyncing) return;
+  public async sync(force = false): Promise<boolean> {
+    if (this.isSyncing) return false;
     this.isSyncing = true;
+    let bundleChanged = false;
     try {
-      const bundleChanged = rebuildBundleIfNeeded(force);
+      const metricsChanged = await ensureLatestMetricsParser();
+      bundleChanged = rebuildBundleIfNeeded(force);
       const snap = getBundleSnapshot();
       const port = readPort();
       this.lastDetectedPort = port;
-      if (!port) return;
+      if (!port) return bundleChanged;
 
       const targets = await fetchTargets(port);
-      if (targets.length === 0) return;
+      if (targets.length === 0) return bundleChanged;
 
       const pages = targets.filter(
         (t) =>
@@ -296,7 +334,7 @@ export class CdpManager {
               await existing.checkAndInject();
             }
           }
-          await existing.syncMetricsForSession(false);
+          await existing.syncMetricsForSession(metricsChanged);
         }
       }
 
@@ -318,13 +356,35 @@ export class CdpManager {
     } finally {
       this.isSyncing = false;
     }
+    return bundleChanged;
   }
 
-  public async reloadAll(): Promise<void> {
-    await this.sync(true);
+  public async reloadAll(opts?: { reloadSidecarFrames?: boolean }): Promise<void> {
+    await ensureLatestMetricsParser();
+    const bundleChangedInSync = await this.sync(true);
     for (const [, entry] of this.attachedTargets.entries()) {
-      await entry.inject();
-      await entry.syncMetricsForSession(true);
+      if (!bundleChangedInSync) {
+        await entry.inject();
+        await entry.syncMetricsForSession(true);
+      }
+      if (opts?.reloadSidecarFrames) {
+        try {
+          await entry.send('Runtime.evaluate', {
+            expression: `(function(){
+              document.querySelectorAll('iframe[src*="aura-dashboard"]').forEach(function(f){
+                try {
+                  if (f.contentWindow && f.contentWindow.location) {
+                    f.contentWindow.location.reload();
+                    return;
+                  }
+                } catch (e) {}
+                try { f.src = f.src; } catch (e) {}
+              });
+            })()`,
+            returnByValue: true
+          });
+        } catch {}
+      }
     }
   }
 
@@ -488,10 +548,10 @@ export class CdpManager {
           const resolvedUiLimit = activeModelLabel
             ? (registry.getModelContextLimit([activeModelLabel]) ?? '')
             : '';
-          const sessionKey = `${activeCascadeId}:${dbSig}:${activeModelLabel}:${resolvedUiLimit}`;
+          const sessionKey = `${activeCascadeId}:${dbSig}:${activeModelLabel}:${resolvedUiLimit}:${loadedMetricsParserRevision}`;
           if (!force && sessionKey === lastPushedHash) return;
 
-          const metrics = parseConversationMetrics(activeCascadeId, CONVERSATIONS_DIR, snap.config, {
+          const metrics = activeParseConversationMetrics(activeCascadeId, CONVERSATIONS_DIR, snap.config, {
             activeModel: activeModelLabel,
             registry
           });
@@ -537,6 +597,7 @@ export class CdpManager {
           await send('Runtime.addBinding', { name: '__agRequestMetrics' });
           await send('Runtime.addBinding', { name: '__ag_on_session_change' });
           await send('Runtime.addBinding', { name: '__ag_account_action' });
+          await send('Runtime.addBinding', { name: '__agOpenWebConsole' });
           await send('Page.addScriptToEvaluateOnNewDocument', { source: snap.injectScript });
           const ok = await inject();
           const didAutoReload = ok
@@ -645,6 +706,34 @@ export class CdpManager {
                 }
               } catch (actErr) {
                 console.warn('[CdpManager] Failed to handle __ag_account_action:', actErr);
+              }
+            } else if (
+              msg.method === 'Runtime.bindingCalled' &&
+              msg.params?.name === '__agOpenWebConsole'
+            ) {
+              try {
+                let parsed: { tab?: unknown; conversationId?: unknown } = {};
+                const raw = String(msg.params.payload || '').trim();
+                if (raw.startsWith('{')) {
+                  parsed = JSON.parse(raw) as { tab?: unknown; conversationId?: unknown };
+                } else if (raw) {
+                  parsed = { conversationId: raw };
+                }
+                const tab = typeof parsed.tab === 'string' && parsed.tab ? parsed.tab : 'sessions';
+                const rawCid = typeof parsed.conversationId === 'string' ? parsed.conversationId.trim() : '';
+                const resolvedCid =
+                  /^[0-9a-f-]{36}$/i.test(rawCid)
+                    ? rawCid
+                    : activeCascadeId || this.lastGlobalActiveCascadeId || undefined;
+                if (this.onOpenWebConsole) {
+                  void Promise.resolve(
+                    this.onOpenWebConsole({ tab, conversationId: resolvedCid })
+                  ).catch((openErr) => {
+                    console.warn('[CdpManager] Failed to handle __agOpenWebConsole:', openErr);
+                  });
+                }
+              } catch (openErr) {
+                console.warn('[CdpManager] Failed to parse __agOpenWebConsole payload:', openErr);
               }
             }
           } catch {}

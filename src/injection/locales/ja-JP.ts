@@ -1859,7 +1859,7 @@ export const jaJP: LocalePackage = {
     },
   ],
   messages: {
-    metricsPillAriaLabel: "クリックしてダッシュボードを切り替え、またはクイックアクションを実行",
+    metricsPillAriaLabel: "クリックでテレメトリカードを開く（右クリックで環境設定）",
     activitySummary: {
       commands: (c) => `${c} 件のコマンド`,
       searches: (c) => `${c} 回の検索`,

@@ -1,8 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  computeProjectDistributionItems,
-  renderProjectDistribution
-} from '../src/panel/analytics/metrics';
+import { buildOverviewViewModel } from '../src/shared/analytics/overview-model';
 import { formatDisplayPath, resolveSummaryProjectInfo } from '../src/shared/project';
 import type { GlobalAnalyticsOverview, ProjectStatItem, SessionAnalyticsData } from '../src/types';
 
@@ -81,7 +78,7 @@ describe('Workspace & Project Distribution', () => {
     expect(outside.badgeText).toBe('outside-of-project');
   });
 
-  test('computeProjectDistributionItems deduplicates multi-day conversations in follow mode and supports all-time without 5-item cap', () => {
+  test('buildOverviewViewModel deduplicates multi-day conversations in follow mode and supports all-time without 5-item cap', () => {
     const overview = makeBaseOverview();
     const allProjects: ProjectStatItem[] = Array.from({ length: 7 }, (_, i) => ({
       projectKey: `/Users/oren/proj-${i + 1}`,
@@ -145,33 +142,28 @@ describe('Workspace & Project Distribution', () => {
       }
     };
 
-    const followItems = computeProjectDistributionItems(
-      overview,
-      'last-7-days',
-      null,
-      'follow',
-      '',
-      '',
-      new Date('2026-11-09T12:00:00')
-    );
-    expect(followItems.length).toBe(2);
-    expect(followItems[0].name).toBe('proj-1');
-    expect(followItems[0].tokenCount).toBe(600);
+    const fixedNow = new Date('2026-11-09T12:00:00');
+    const followVm = buildOverviewViewModel(overview, null, {
+      range: 'last-7-days',
+      projectScope: 'follow',
+      now: fixedNow
+    });
+    expect(followVm).not.toBeNull();
+    expect(followVm!.projects).toHaveLength(2);
+    expect(followVm!.projects[0].name).toBe('proj-1');
+    expect(followVm!.projects[0].totalTokens).toBe(600);
     // conv-shared was active on both Nov 8 and Nov 9 -> counted once, plus conv-a = 2
-    expect(followItems[0].conversationCount).toBe(2);
-    expect(followItems[1].name).toBe('Conversations');
-    expect(followItems[1].tokenCount).toBe(400);
+    expect(followVm!.projects[0].conversations).toBe(2);
+    expect(followVm!.projects[1].name).toBe('Conversations');
+    expect(followVm!.projects[1].totalTokens).toBe(400);
+    expect(followVm!.projects[1].badgeText).toBe('outside-of-project');
 
-    const allTimeItems = computeProjectDistributionItems(
-      overview,
-      'today',
-      null,
-      'all-time',
-      '',
-      '',
-      new Date('2026-11-09T12:00:00')
-    );
-    expect(allTimeItems.length).toBe(7);
+    const allTimeVm = buildOverviewViewModel(overview, null, {
+      range: 'today',
+      projectScope: 'all-time',
+      now: fixedNow
+    });
+    expect(allTimeVm!.projects).toHaveLength(7);
 
     const sessionData: SessionAnalyticsData = {
       cascadeId: '00000000-0000-0000-0000-000000000001',
@@ -190,83 +182,14 @@ describe('Workspace & Project Distribution', () => {
       avgTokPerSec: 100,
       steps: [{ idx: 0, inTok: 100, outTok: 50, cacheRead: 250, ctx: 350, thinkTok: 0, respTok: 50, ttft: 1, stream: 1, totDur: 2 }]
     };
-    const sessionFollow = computeProjectDistributionItems(overview, 'session', sessionData, 'follow');
-    expect(sessionFollow.length).toBe(1);
-    expect(sessionFollow[0].name).toBe('aura');
-    expect(sessionFollow[0].tokenCount).toBe(400);
-    expect(sessionFollow[0].conversationCount).toBe(1);
-  });
-
-  test('renderProjectDistribution uses total share for bar width, renders path pill with tooltip/open button, and avoids 5-item truncation', () => {
-    const overview = makeBaseOverview();
-    overview.projects = [
-      {
-        projectKey: '/Users/oren/WorkSpace/Apps/MaterialReader',
-        name: 'MaterialReader',
-        fullPath: '/Users/oren/WorkSpace/Apps/MaterialReader',
-        displayPath: '~/WorkSpace/Apps/MaterialReader',
-        badgeText: '~/WorkSpace/Apps/MaterialReader',
-        isWorkspace: true,
-        conversationCount: 10,
-        tokenCount: 600,
-        inputTok: 100,
-        outTok: 100,
-        cacheRead: 400,
-        requests: 20
-      },
-      {
-        projectKey: '__no_workspace__',
-        name: 'Conversations',
-        fullPath: '',
-        displayPath: '',
-        badgeText: 'outside-of-project',
-        isWorkspace: false,
-        conversationCount: 1,
-        tokenCount: 400,
-        inputTok: 100,
-        outTok: 100,
-        cacheRead: 200,
-        requests: 2
-      }
-    ];
-
-    const fakeContainer = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-projects-list' ? fakeContainer : null)
-    };
-
-    try {
-      renderProjectDistribution(overview, 'today', null, 'all-time');
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
-
-    const html = fakeContainer.innerHTML;
-    expect(html).toContain('data-tooltip-path="/Users/oren/WorkSpace/Apps/MaterialReader"');
-    expect(html).toContain('data-open-path="/Users/oren/WorkSpace/Apps/MaterialReader"');
-    expect(html).toContain('~/WorkSpace/Apps/MaterialReader');
-    // 600 / (600 + 400) = 60.0% (not 100% relative to #1)
-    expect(html).toContain('style="width: 60.00%"');
-    expect(html).toContain('60.0%');
-    expect(html).toContain('style="width: 40.00%"');
-    expect(html).toContain('40.0%');
-    // Singular vs plural session labels
-    expect(html).toContain('10 sessions');
-    expect(html).toContain('1 session');
-    // Path pill placed below progress bar in .project-footer
-    const firstRow = html.split('class="project-stat-row"')[1] || '';
-    const metaSection = firstRow.split('class="project-bar-track"')[0] || '';
-    const footerSection = firstRow.split('class="project-footer"')[1] || '';
-    expect(metaSection).not.toContain('project-path-pill');
-    expect(footerSection).toContain('project-path-pill');
-    // Conversations has muted badge without open button
-    expect(html).toContain('Conversations');
-    expect(html).toContain('outside-of-project');
-    expect(html.match(/class="project-open-btn"/g)?.length).toBe(1);
+    const sessionVm = buildOverviewViewModel(overview, sessionData, {
+      range: 'session',
+      projectScope: 'follow',
+      now: fixedNow
+    });
+    expect(sessionVm!.projects).toHaveLength(1);
+    expect(sessionVm!.projects[0].name).toBe('aura');
+    expect(sessionVm!.projects[0].totalTokens).toBe(400);
+    expect(sessionVm!.projects[0].conversations).toBe(1);
   });
 });

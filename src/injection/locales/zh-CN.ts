@@ -117,7 +117,7 @@ export const zhCN: LocalePackage = {
     }
   ],
   messages: {
-    metricsPillAriaLabel: "点击展开或折叠 Aura Dashboard 侧边栏",
+    metricsPillAriaLabel: "左键打开实时遥测卡片，右键打开 Aura 偏好设置",
     activitySummary: {
       commands: (n) => n + " 个命令",
       searches: (n) => n + " 次搜索",

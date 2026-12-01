@@ -552,6 +552,7 @@ export class AuraWebAppElement extends LitElement {
   private statusPollTimer: ReturnType<typeof setInterval> | null = null;
   private statusPollInFlight = false;
   private autoRefreshInFlight = false;
+  private pendingDeepLinkSessionId: string | null = null;
   private readonly onDocVisibilityChange = () => {
     this.autoRefresh?.onVisibilityChange(typeof document !== 'undefined' ? document.hidden : false);
   };
@@ -597,6 +598,21 @@ export class AuraWebAppElement extends LitElement {
       const savedSource = localStorage.getItem('aura.web.overviewSource');
       if (savedSource) this.overviewSource = savedSource;
     } catch {}
+    if (typeof window !== 'undefined') {
+      try {
+        const hashTab = window.location.hash.replace(/^#/, '') as WebTab;
+        const deepConvId = new URLSearchParams(window.location.search).get('conversationId')?.trim() || '';
+        if (deepConvId) {
+          this.pendingDeepLinkSessionId = deepConvId;
+          this.activeTab =
+            hashTab && ['overview', 'requests', 'sessions', 'preferences'].includes(hashTab)
+              ? hashTab
+              : 'sessions';
+        } else if (hashTab && ['overview', 'requests', 'sessions', 'preferences'].includes(hashTab)) {
+          this.activeTab = hashTab;
+        }
+      } catch {}
+    }
     this.visitedTabs.add(this.activeTab);
   }
 
@@ -694,6 +710,11 @@ export class AuraWebAppElement extends LitElement {
         return sessionData;
       });
       await Promise.allSettled([overviewPromise, sessionPromise, this.client.getPricing(false)]);
+      if (this.pendingDeepLinkSessionId) {
+        const deepId = this.pendingDeepLinkSessionId;
+        this.pendingDeepLinkSessionId = null;
+        this.handleInspectSession(deepId);
+      }
       if (this.mode === 'live') {
         void this.pollStatus();
         if (!this.statusPollTimer) {

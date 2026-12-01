@@ -12,40 +12,38 @@ import {
 } from '../src/panel/i18n';
 
 describe('Panel i18n Engine', () => {
-  test('t() translates dynamic keys in zh-CN and preserves English in default', () => {
+  test('t() translates dynamic keys in zh-CN, ja-JP, ko-KR and preserves English in default', () => {
     applyPanelTranslations('default');
     expect(getPanelLanguage()).toBe('default');
     expect(t('Configuration applied in real-time')).toBe('Configuration applied in real-time');
     expect(t('Save failed')).toBe('Save failed');
-    expect(t('Live')).toBe('Live');
+    expect(t('Opened Web Console in browser')).toBe('Opened Web Console in browser');
 
     applyPanelTranslations('zh-CN');
     expect(getPanelLanguage()).toBe('zh-CN');
     expect(t('Configuration applied in real-time')).toBe('配置已实时生效');
     expect(t('Save failed')).toBe('保存配置失败');
-    expect(t('Live')).toBe('实时');
+    expect(t('Opened Web Console in browser')).toBe('已在浏览器中打开 Web 控制台');
 
     applyPanelTranslations('ja-JP');
     expect(getPanelLanguage()).toBe('ja-JP');
     expect(t('Configuration applied in real-time')).toBe('設定がリアルタイムに適用されました');
     expect(t('Save failed')).toBe('設定の保存に失敗しました');
-    expect(t('Live')).toBe('ライブ');
+    expect(t('Opened Web Console in browser')).toBe('ブラウザで Web コンソールを開きました');
 
     applyPanelTranslations('ko-KR');
     expect(getPanelLanguage()).toBe('ko-KR');
     expect(t('Configuration applied in real-time')).toBe('설정이 실시간으로 적용되었습니다');
     expect(t('Save failed')).toBe('저장 실패');
-    expect(t('Live')).toBe('실시간');
+    expect(t('Opened Web Console in browser')).toBe('브라우저에서 Web 콘솔을 열었습니다');
   });
 
-  test('contains essential dictionary keys for preferences and analytics', () => {
+  test('contains essential dictionary keys for preferences and web console entry', () => {
     expect(PANEL_TRANSLATIONS['Aura Dashboard']).toBe('Aura 控制台');
-    expect(PANEL_TRANSLATIONS['Analytics']).toBe('数据分析');
-    expect(PANEL_TRANSLATIONS['Preferences']).toBe('偏好设置');
+    expect(PANEL_TRANSLATIONS['Web Console ↗']).toBe('Web 控制台 ↗');
     expect(PANEL_TRANSLATIONS['Appearance & Themes']).toBe('外观与主题');
     expect(PANEL_TRANSLATIONS['Language & Localization']).toBe('语言与本地化');
-    expect(PANEL_TRANSLATIONS['Session Turns:']).toBe('会话轮次：');
-    expect(PANEL_TRANSLATIONS['Cache Hit Rate']).toBe('缓存命中率');
+    expect(PANEL_TRANSLATIONS['Real-time Telemetry Capsule']).toBe('实时性能遥测胶囊');
     expect(PANEL_TRANSLATIONS['CDP Engine Status']).toBe('CDP 引擎状态');
   });
 
@@ -55,12 +53,12 @@ describe('Panel i18n Engine', () => {
 
     applyPanelTranslations('default');
     expect(getPanelLanguage()).toBe('default');
-    expect(t('Analytics')).toBe('Analytics');
+    expect(t('Appearance & Themes')).toBe('Appearance & Themes');
   });
 
   test('Panel dictionaries strictly implement PANEL_BASE_KEYS 1:1 without missing keys or empty values', () => {
     const baseKeys = Object.keys(PANEL_BASE_KEYS) as PanelTranslationKey[];
-    expect(baseKeys.length).toBeGreaterThan(200);
+    expect(baseKeys.length).toBeGreaterThan(80);
 
     const zhKeys = Object.keys(PANEL_TRANSLATIONS_ZH);
     const jaKeys = Object.keys(PANEL_TRANSLATIONS_JA);
@@ -81,7 +79,7 @@ describe('Panel i18n Engine', () => {
       expect((PANEL_TRANSLATIONS_KO as Record<string, string>)[key].trim()).not.toBe('');
     }
 
-    // 防御校验：韩文字典中严禁出现汉字混杂（如“发生”）
+    // 防御校验：韩文字典中严禁出现汉字混杂
     const hanCharRegex = /[\u4e00-\u9fa5]/;
     for (const [key, val] of Object.entries(PANEL_TRANSLATIONS_KO)) {
       if (key === 'Japanese (日本語)') continue; // 语言自解释标签包含日语汉字

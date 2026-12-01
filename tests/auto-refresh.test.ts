@@ -7,9 +7,6 @@ import {
   AnalyticsAutoRefreshController,
   type AnalyticsRefreshRequest
 } from '../src/shared/analytics/auto-refresh';
-import { renderActivityChart } from '../src/panel/analytics/charts';
-import { clearRenderedHtmlCache, setRenderedHtmlIfChanged } from '../src/panel/analytics/charts-base';
-import type { ChartColumnData } from '../src/panel/analytics/charts-base';
 import { GlobalAnalyticsEngine } from '../src/server/analytics-engine';
 import { buildSessionAnalyticsEndpoint } from '../src/shared/session';
 
@@ -348,105 +345,6 @@ describe('GlobalAnalyticsEngine revision, caching & file watching', () => {
     } finally {
       engine.dispose();
       fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('Chart DOM deduplication & preserveScroll', () => {
-  test('setRenderedHtmlIfChanged skips redundant innerHTML writes and resets on clear', () => {
-    let writeCount = 0;
-    let rawHtml = '';
-    const fakeEl = {
-      get innerHTML() {
-        return rawHtml;
-      },
-      set innerHTML(val: string) {
-        writeCount++;
-        rawHtml = val;
-      }
-    } as unknown as HTMLElement;
-
-    expect(setRenderedHtmlIfChanged(fakeEl, '<div>A</div>', 'key-1')).toBe(true);
-    expect(writeCount).toBe(1);
-    expect(setRenderedHtmlIfChanged(fakeEl, '<div>A</div>', 'key-1')).toBe(false);
-    expect(writeCount).toBe(1);
-    expect(setRenderedHtmlIfChanged(fakeEl, '<div>A</div>', 'key-2')).toBe(true);
-    expect(writeCount).toBe(2);
-
-    clearRenderedHtmlCache(fakeEl);
-    expect(setRenderedHtmlIfChanged(fakeEl, '<div>A</div>', 'key-2')).toBe(true);
-    expect(writeCount).toBe(3);
-  });
-
-  test('renderActivityChart preserves non-pinned horizontal scroll position when preserveScroll=true', async () => {
-    const makeCols = (count: number, extraTok = 0): ChartColumnData[] =>
-      Array.from({ length: count }, (_, idx) => ({
-        label: `Day ${idx + 1}`,
-        tooltipHeader: `2026-10-${String((idx % 28) + 1).padStart(2, '0')}`,
-        inputTok: 1000 + (idx === count - 1 ? extraTok : 0),
-        outTok: 300,
-        cacheRead: 500,
-        requests: 2
-      }));
-
-    const fakeStage = {
-      scrollLeft: 0,
-      scrollWidth: 900,
-      clientWidth: 320,
-      addEventListener: () => {}
-    };
-    const fakeMaskLeft = { style: { opacity: '0' } };
-    const fakeMaskRight = { style: { opacity: '0' } };
-    let containerHtml = '';
-
-    const fakeWrapper = {
-      get innerHTML() {
-        return containerHtml;
-      },
-      set innerHTML(v: string) {
-        containerHtml = v;
-      },
-      querySelector: (sel: string) => {
-        if (sel === '#chart-stage-container') return fakeStage;
-        if (sel === '#chart-mask-left') return fakeMaskLeft;
-        if (sel === '#chart-mask-right') return fakeMaskRight;
-        return null;
-      },
-      querySelectorAll: () => []
-    };
-
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-activity-chart' ? fakeWrapper : null)
-    };
-
-    try {
-      // Initial render (preserveScroll=false) snaps to latest right edge
-      renderActivityChart(makeCols(50, 0), 'Last 30 Days', 'last-30-days', null, undefined, {
-        preserveScroll: false
-      });
-      await sleep(75);
-      expect(fakeStage.scrollLeft).toBe(900);
-
-      // User scrolls back to historical date
-      fakeStage.scrollLeft = 180;
-
-      // Auto-refresh with updated latest bar & preserveScroll=true preserves scrollLeft=180
-      renderActivityChart(makeCols(50, 500), 'Last 30 Days', 'last-30-days', null, undefined, {
-        preserveScroll: true
-      });
-      await sleep(75);
-      expect(fakeStage.scrollLeft).toBe(180);
-
-      // When pinned near right edge, preserveScroll=true keeps following newest bar
-      fakeStage.scrollLeft = 900 - 320 - 10; // within 24px threshold
-      renderActivityChart(makeCols(50, 900), 'Last 30 Days', 'last-30-days', null, undefined, {
-        preserveScroll: true
-      });
-      await sleep(75);
-      expect(fakeStage.scrollLeft).toBe(900);
-    } finally {
-      (globalThis as { document?: unknown }).document = origDocument;
     }
   });
 });

@@ -45,6 +45,7 @@ function uninstallRuntime(patchVersion: string): void {
   document.getElementById('ag-custom-fonts')?.remove();
   document.getElementById('antigravity-user-custom-style')?.remove();
   document.getElementById('ag-live-metrics-pill')?.remove();
+  document.getElementById('ag-live-context-pill')?.remove();
   document.getElementById('ag-live-metrics-tooltip')?.remove();
 
   if (agGlobal.__ag_i18n_observer) {

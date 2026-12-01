@@ -1,3 +1,8 @@
+import {
+  CONTEXT_CATEGORY_COLORS,
+  CONTEXT_CATEGORY_ORDER,
+  getContextCategoryLabels
+} from '../shared/context-meta';
 import { escapeHtml, formatFullNumber } from '../shared/format';
 import type {
   AuraConfig,
@@ -43,17 +48,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     cacheSession: 'Session',
     cacheBreaks: (n) => `${n} ${n === 1 ? 'break' : 'breaks'}`,
     cacheTurn: (n) => `Turn ${n}`,
-    categories: {
-      mcp_tools: 'MCP tools',
-      system_tools: 'System tools',
-      system_prompt: 'System prompt',
-      memory_files: 'Memory & rules',
-      skills: 'Skills',
-      custom_agents: 'Custom agents',
-      plugins: 'Plugins',
-      chat_messages: 'Chat messages',
-      other: 'Other'
-    }
+    categories: getContextCategoryLabels('default')
   },
   'zh-CN': {
     title: '上下文',
@@ -70,17 +65,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     cacheSession: '会话累计',
     cacheBreaks: (n) => `${n} 次缓存失效`,
     cacheTurn: (n) => `第 ${n} 步`,
-    categories: {
-      mcp_tools: 'MCP 工具',
-      system_tools: '系统工具',
-      system_prompt: '系统提示词',
-      memory_files: '规则与记忆',
-      skills: '技能列表',
-      custom_agents: '子代理定义',
-      plugins: '插件目录',
-      chat_messages: '对话消息',
-      other: '其他'
-    }
+    categories: getContextCategoryLabels('zh-CN')
   },
   'ja-JP': {
     title: 'コンテキスト',
@@ -97,17 +82,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     cacheSession: 'セッション累計',
     cacheBreaks: (n) => `${n} 回キャッシュ破棄`,
     cacheTurn: (n) => `ステップ ${n}`,
-    categories: {
-      mcp_tools: 'MCP ツール',
-      system_tools: 'システムツール',
-      system_prompt: 'システムプロンプト',
-      memory_files: 'ルール・メモリ',
-      skills: 'スキル',
-      custom_agents: 'サブエージェント',
-      plugins: 'プラグイン',
-      chat_messages: '会話メッセージ',
-      other: 'その他'
-    }
+    categories: getContextCategoryLabels('ja-JP')
   },
   'ko-KR': {
     title: '컨텍스트',
@@ -124,43 +99,9 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     cacheSession: '세션 누적',
     cacheBreaks: (n) => `캐시 무효화 ${n}회`,
     cacheTurn: (n) => `${n}단계`,
-    categories: {
-      mcp_tools: 'MCP 도구',
-      system_tools: '시스템 도구',
-      system_prompt: '시스템 프롬프트',
-      memory_files: '규칙 및 메모리',
-      skills: '스킬',
-      custom_agents: '서브에이전트',
-      plugins: '플러그인',
-      chat_messages: '대화 메시지',
-      other: '기타'
-    }
+    categories: getContextCategoryLabels('ko-KR')
   }
 };
-
-const CATEGORY_COLORS: Record<ContextCategoryKey, string> = {
-  mcp_tools: '#3B82F6',
-  system_tools: '#E06C3A',
-  system_prompt: '#10B981',
-  memory_files: '#EAB308',
-  skills: '#8B5CF6',
-  custom_agents: '#EC4899',
-  plugins: '#06B6D4',
-  chat_messages: '#D97757',
-  other: '#78716C'
-};
-
-const CATEGORY_ORDER: ContextCategoryKey[] = [
-  'mcp_tools',
-  'system_tools',
-  'system_prompt',
-  'memory_files',
-  'skills',
-  'custom_agents',
-  'plugins',
-  'chat_messages',
-  'other'
-];
 
 export const OVERVIEW_CONTEXT_SECTION_ID = 'ag-overview-context-section';
 
@@ -449,7 +390,7 @@ export function buildOverviewContextHtml(
 
   const orderedCats = [...data.categories]
     .filter((c) => c.tokens > 0)
-    .sort((a, b) => CATEGORY_ORDER.indexOf(a.key) - CATEGORY_ORDER.indexOf(b.key));
+    .sort((a, b) => CONTEXT_CATEGORY_ORDER.indexOf(a.key) - CONTEXT_CATEGORY_ORDER.indexOf(b.key));
 
   const usedPctNum = data.usedPct >= 10 || data.usedPct === 0 ? String(Math.round(data.usedPct)) : data.usedPct.toFixed(1);
   const summaryLeft = t.usedLabel(usedPctNum);
@@ -458,7 +399,7 @@ export function buildOverviewContextHtml(
   const barSegmentsHtml = orderedCats
     .map((cat) => {
       const widthPct = Math.max(0.6, Math.min(100, cat.pct));
-      const color = CATEGORY_COLORS[cat.key];
+      const color = CONTEXT_CATEGORY_COLORS[cat.key];
       const label = t.categories[cat.key] || cat.label;
       return `<span class="ag-ov-ctx-seg" style="width:${widthPct}%;background-color:${color}" title="${escapeHtml(label)}: ${formatFullNumber(cat.tokens)} (${formatPctLabel(cat.pct)})"></span>`;
     })
@@ -466,7 +407,7 @@ export function buildOverviewContextHtml(
 
   const catRowsHtml = orderedCats
     .map((cat) => {
-      const color = CATEGORY_COLORS[cat.key];
+      const color = CONTEXT_CATEGORY_COLORS[cat.key];
       const label = t.categories[cat.key] || cat.label;
       const canExpand = cat.items.length > 0;
       const isExpanded = canExpand && expandedKeys.has(`cat:${cat.key}`);
@@ -700,7 +641,7 @@ export function initOverviewContext(
         const m = mutations[i];
         if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
         const target = m.target as Element | null;
-        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill`)) {
+        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-live-context-pill`)) {
           continue;
         }
         if (

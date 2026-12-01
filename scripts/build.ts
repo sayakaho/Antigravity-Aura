@@ -326,22 +326,45 @@ async function buildAntigravitySidecarRuntime(
     coreI18n: {}
   };
 
-  const serverRes = await build({
-    entrypoints: [path.join(SRC_DIR, 'server', 'index.ts')],
-    outdir: sidecarDir,
-    naming: 'main.mjs',
-    minify: shouldMinify,
-    sourcemap: 'none',
-    target: 'node',
-    format: 'esm',
-    external: ['sidecar_sdk', 'node:sqlite'],
-    define: {
-      __AURA_VERSION__: JSON.stringify(meta.version),
-      __AURA_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets)
-    }
-  });
+  const coreDir = path.join(sidecarDir, 'core');
+  ensureDir(coreDir);
+  fs.writeFileSync(path.join(sidecarDir, 'index.html'), embeddedAssets.panelHtml, 'utf8');
+  fs.writeFileSync(path.join(sidecarDir, 'app.js'), embeddedAssets.panelJs, 'utf8');
+  fs.writeFileSync(path.join(sidecarDir, 'styles.css'), embeddedAssets.panelCss, 'utf8');
+  fs.writeFileSync(path.join(coreDir, 'theme.css'), embeddedAssets.coreThemeCss, 'utf8');
+  fs.writeFileSync(path.join(coreDir, 'runtime.js'), embeddedAssets.coreRuntimeJs, 'utf8');
+
+  const [serverRes, metricsRes] = await Promise.all([
+    build({
+      entrypoints: [path.join(SRC_DIR, 'server', 'index.ts')],
+      outdir: sidecarDir,
+      naming: 'main.mjs',
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'node',
+      format: 'esm',
+      external: ['sidecar_sdk', 'node:sqlite'],
+      define: {
+        __AURA_VERSION__: JSON.stringify(meta.version),
+        __AURA_EMBEDDED_ASSETS__: JSON.stringify(embeddedAssets)
+      }
+    }),
+    build({
+      entrypoints: [path.join(SRC_DIR, 'server', 'metrics-capsule.ts')],
+      outdir: sidecarDir,
+      naming: 'metrics-capsule.mjs',
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'node',
+      format: 'esm',
+      external: ['node:sqlite']
+    })
+  ]);
   if (!serverRes.success) {
     throw new Error(`Sidecar server build failed:\n${serverRes.logs.map(String).join('\n')}`);
+  }
+  if (!metricsRes.success) {
+    throw new Error(`Metrics capsule build failed:\n${metricsRes.logs.map(String).join('\n')}`);
   }
 
   const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');

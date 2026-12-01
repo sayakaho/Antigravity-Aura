@@ -28,6 +28,7 @@ import {
   ASSETS_DIR,
   CLAUDE_CODE_DATA_DIR,
   EMBEDDED_ASSETS,
+  getFileMtimeSig,
   HERE,
   initDataDirectory,
   readTextSafe,
@@ -38,6 +39,7 @@ import {
 import {
   materializeWebOfflineBundle,
   openDirectoryInFileManager,
+  openUrlInSystemBrowser,
   registerWebAndRequestRoutes
 } from './web-routes';
 
@@ -180,37 +182,54 @@ cdpManager = new CdpManager({
   },
   onSessionDbChange: (cascadeId, sig) => {
     analyticsEngine.notifySessionSignature(cascadeId, sig);
+  },
+  onOpenWebConsole: async (opts) => {
+    const readyOrigin = await ensureStandaloneWebServerReady();
+    const baseOrigin = (readyOrigin || `http://127.0.0.1:${resolveFixedWebPort()}`).replace(/\/$/, '');
+    const cid =
+      typeof opts?.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(opts.conversationId)
+        ? opts.conversationId
+        : '';
+    const tab =
+      opts?.tab && ['overview', 'requests', 'sessions', 'preferences'].includes(opts.tab)
+        ? opts.tab
+        : cid
+          ? 'sessions'
+          : '';
+    const query = cid ? `?conversationId=${encodeURIComponent(cid)}` : '';
+    const hash = tab ? `#${tab}` : '';
+    await openUrlInSystemBrowser(`${baseOrigin}/web/${query}${hash}`);
   }
 });
 const app = new SidecarApp();
 
-app.page('/', () =>
-  EMBEDDED_ASSETS ? EMBEDDED_ASSETS.panelHtml : readTextSafe(path.join(HERE, 'index.html'), '')
-);
+function readPanelAsset(filename: string, embeddedFallback?: string): string {
+  const diskPath = path.join(HERE, filename);
+  if (fs.existsSync(diskPath)) {
+    return readTextSafe(diskPath, embeddedFallback ?? '');
+  }
+  return embeddedFallback ?? '';
+}
+
+app.page('/', () => readPanelAsset('index.html', EMBEDDED_ASSETS?.panelHtml));
 
 app.api(
   '/app.js',
   () =>
-    new Response(
-      EMBEDDED_ASSETS ? EMBEDDED_ASSETS.panelJs : readTextSafe(path.join(HERE, 'app.js'), ''),
-      {
-        contentType: 'application/javascript',
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-      }
-    ),
+    new Response(readPanelAsset('app.js', EMBEDDED_ASSETS?.panelJs), {
+      contentType: 'application/javascript',
+      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+    }),
   'GET'
 );
 
 app.api(
   '/styles.css',
   () =>
-    new Response(
-      EMBEDDED_ASSETS ? EMBEDDED_ASSETS.panelCss : readTextSafe(path.join(HERE, 'styles.css'), ''),
-      {
-        contentType: 'text/css',
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-      }
-    ),
+    new Response(readPanelAsset('styles.css', EMBEDDED_ASSETS?.panelCss), {
+      contentType: 'text/css',
+      headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+    }),
   'GET'
 );
 
@@ -383,7 +402,7 @@ app.api(
 );
 
 app.api('/api/reload', async () => {
-  await cdpManager.reloadAll();
+  await cdpManager.reloadAll({ reloadSidecarFrames: true });
   const snap = getBundleSnapshot();
   return {
     ok: true,
@@ -612,6 +631,65 @@ let lastExportedRevision = -1;
 let lastOfflineExportMs = 0;
 const OFFLINE_EXPORT_MIN_INTERVAL_MS = 5 * 60 * 1000;
 
+const SIDECAR_PID_FILE = path.join(USER_DIR, 'sidecar.pid');
+const RELOAD_STAMP_FILE = path.join(USER_DIR, '.reload-stamp');
+let lastReloadStampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
+let hotReloadInFlight: Promise<void> | null = null;
+
+function writeSidecarPidFile(): void {
+  if (!isRealSidecarRuntime) return;
+  try {
+    fs.mkdirSync(USER_DIR, { recursive: true });
+    const record = {
+      pid: process.pid,
+      sidecarDir: HERE,
+      mainMtimeSig: getFileMtimeSig(path.join(HERE, 'main.mjs')),
+      startedAt: Date.now()
+    };
+    fs.writeFileSync(SIDECAR_PID_FILE, JSON.stringify(record) + '\n', 'utf8');
+  } catch (err) {
+    console.warn('[Sidecar Engine] Failed to write sidecar.pid:', err);
+  }
+}
+
+function cleanupSidecarPidFile(): void {
+  if (!isRealSidecarRuntime) return;
+  try {
+    if (!fs.existsSync(SIDECAR_PID_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(SIDECAR_PID_FILE, 'utf8')) as { pid?: number };
+    if (raw?.pid === process.pid) {
+      fs.unlinkSync(SIDECAR_PID_FILE);
+    }
+  } catch {}
+}
+
+function parseReloadStampMode(): 'hot' | 'window' {
+  const raw = readTextSafe(RELOAD_STAMP_FILE, '').trim();
+  return raw.startsWith('window:') ? 'window' : 'hot';
+}
+
+function triggerHotReload(mode: 'hot' | 'window', source: string): Promise<void> {
+  if (stopped) return Promise.resolve();
+  if (hotReloadInFlight) return hotReloadInFlight;
+  hotReloadInFlight = (async () => {
+    try {
+      if (mode === 'window') {
+        await cdpManager.reloadHostWindow();
+      } else {
+        await cdpManager.reloadAll({ reloadSidecarFrames: true });
+      }
+      console.log(
+        `[Sidecar HotReload] Refreshed (${mode}) via ${source} -> ${cdpManager.getTargetCount()} target(s)`
+      );
+    } catch (err) {
+      console.warn('[Sidecar HotReload] Failed:', err);
+    }
+  })().finally(() => {
+    hotReloadInFlight = null;
+  });
+  return hotReloadInFlight;
+}
+
 function scheduleOfflineExport(delayMs = 5000, forceWindow = false): void {
   if (stopped || offlineExportTimer) return;
   const now = Date.now();
@@ -648,7 +726,13 @@ function scheduleNextSync(): void {
       lastAccountReconcileMs = now;
       accountTracker.reconcileActiveAccount();
     }
-    await cdpManager.sync(false);
+    const stampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
+    if (stampSig !== lastReloadStampSig) {
+      lastReloadStampSig = stampSig;
+      await triggerHotReload(parseReloadStampMode(), '.reload-stamp');
+    } else {
+      await cdpManager.sync(false);
+    }
     if (analyticsEngine.getRevision() !== lastExportedRevision) {
       scheduleOfflineExport(30_000);
     }
@@ -656,10 +740,18 @@ function scheduleNextSync(): void {
   }, intervalMs);
 }
 
+if (process.platform !== 'win32') {
+  process.on('SIGUSR2', () => {
+    lastReloadStampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
+    void triggerHotReload(parseReloadStampMode(), 'SIGUSR2');
+  });
+}
+
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(sig, () => {
     console.log(`[Sidecar Engine] Received ${sig}, shutting down gracefully...`);
     stopped = true;
+    cleanupSidecarPidFile();
     if (syncTimer) clearTimeout(syncTimer);
     if (offlineExportTimer) clearTimeout(offlineExportTimer);
     try {
@@ -677,6 +769,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   });
 }
 
+writeSidecarPidFile();
 await app.run();
 console.log('[Sidecar Engine] Web UI running, initiating CDP sync...');
 await cdpManager.sync(true);

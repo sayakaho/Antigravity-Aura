@@ -477,9 +477,19 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
       path.join(SRC_ROOT, 'web', 'ui', 'charts', 'mix-ecosystem-card.ts'),
       'utf8'
     );
+    const accountDonutCard = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'account-donut-card.ts'),
+      'utf8'
+    );
+    const projectDonutCard = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'ui', 'charts', 'project-donut-card.ts'),
+      'utf8'
+    );
     expect(overviewView).toContain('<aura-model-donut-card');
     expect(overviewView).toContain('<aura-mix-ecosystem-card');
-    for (const src of [modelDonutCard, mixEcoCard]) {
+    expect(overviewView).toContain('<aura-account-donut-card');
+    expect(overviewView).toContain('<aura-project-donut-card');
+    for (const src of [modelDonutCard, mixEcoCard, accountDonutCard, projectDonutCard]) {
       expect(src).toContain('SHARED_CHART_TOOLBAR_STYLES');
       expect(src).toContain('SHARED_DONUT_CARD_STYLES');
       expect(src).toContain('renderConnectedToggleGroup');
@@ -493,6 +503,14 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     expect(mixEcoCard).toContain('By Tool');
     expect(mixEcoCard).toContain('By Category');
     expect(mixEcoCard).toContain('m3e-filter-chip-set');
+    expect(accountDonutCard).toContain('account-select');
+    expect(accountDonutCard).toContain('account-scope-change');
+    expect(accountDonutCard).toContain('account-view-change');
+    expect(accountDonutCard).toContain("value: 'heatmap'");
+    expect(projectDonutCard).toContain('project-select');
+    expect(projectDonutCard).toContain('project-scope-change');
+    expect(projectDonutCard).toContain('open-project-dir');
+    expect(projectDonutCard).toContain("value: 'conversations'");
   });
 
   test('buildOverviewViewModel preserves quota/plan metadata and buildQuotaHeatmapData builds 364-day grid', () => {

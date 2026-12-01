@@ -46,7 +46,7 @@ export const antigravityPluginTarget: HarnessPluginTarget = {
       restart_policy: 'always',
       display_name: meta.displayName,
       description:
-        'Antigravity global performance analytics, real-time telemetry and system preferences',
+        'Antigravity real-time telemetry, context inspector, and system preferences',
       has_web_ui: true,
       ui_config: {
         display_name: meta.displayName,

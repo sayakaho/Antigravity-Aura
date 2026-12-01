@@ -3,11 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import {
-  computeProcessedColumns,
-  computeSubagentBreakdown,
-  renderSubagentDistribution
-} from '../src/panel/analytics/metrics';
+import { buildOverviewViewModel } from '../src/shared/analytics/overview-model';
+import { computeProcessedColumns } from '../src/shared/analytics/range-metrics';
 import { GlobalAnalyticsEngine } from '../src/server/analytics-engine';
 import {
   buildSessionTreeIndex,
@@ -507,7 +504,7 @@ describe('Subagent session tree & analytics integration', () => {
     }
   });
 
-  test('computeSubagentBreakdown & renderSubagentDistribution deduplicate multi-day runs and auto-hide when empty', () => {
+  test('buildOverviewViewModel deduplicates multi-day subagent runs and leaves subagentSummary null when empty', () => {
     const overview: GlobalAnalyticsOverview = {
       totalConversations: 1,
       totalRequests: 10,
@@ -554,57 +551,29 @@ describe('Subagent session tree & analytics integration', () => {
 
     const now = new Date('2026-11-09T12:00:00');
     const processed = computeProcessedColumns(overview, 'last-7-days', null, '', '', now);
-    const breakdown = computeSubagentBreakdown(overview, 'last-7-days', null, processed, '', '', now);
+    expect(processed.totalTokens.total).toBe(10000);
 
-    expect(breakdown).not.toBeNull();
+    const vm = buildOverviewViewModel(overview, null, { range: 'last-7-days', now });
+    expect(vm).not.toBeNull();
+    expect(vm!.subagentSummary).not.toBeNull();
     // sub-shared spans Nov 8 and Nov 9 -> deduplicated to 1 run
-    expect(breakdown!.totalRuns).toBe(1);
-    expect(breakdown!.subagentTokens).toBe(6000);
-    expect(breakdown!.mainTokens).toBe(4000);
+    expect(vm!.subagentSummary!.totalRuns).toBe(1);
+    expect(vm!.subagentSummary!.subagentTokens).toBe(6000);
+    expect(vm!.subagentSummary!.mainTokens).toBe(4000);
+    expect(vm!.subagents[0]?.agentName).toBe('research');
 
-    const fakeSection = { style: { display: 'none' } };
-    const fakeContainer = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) =>
-        id === 'analytics-subagents-section'
-          ? fakeSection
-          : id === 'analytics-subagents-list'
-            ? fakeContainer
-            : null
+    const plainSession: SessionAnalyticsData = {
+      cascadeId: '00000000-0000-0000-0000-000000000001',
+      totalTokens: { input: 100, output: 50, cacheRead: 200, thinking: 0, total: 350 },
+      totalRequests: 1,
+      cacheEfficiency: 66.7,
+      avgTtft: 1,
+      avgTokPerSec: 100,
+      steps: []
     };
-
-    try {
-      renderSubagentDistribution(overview, 'last-7-days', null, processed, '', '', now);
-      expect(fakeSection.style.display).toBe('');
-      expect(fakeContainer.innerHTML).toContain('Main Agent');
-      expect(fakeContainer.innerHTML).toContain('40.0%');
-      expect(fakeContainer.innerHTML).toContain('Subagents');
-      expect(fakeContainer.innerHTML).toContain('60.0%');
-      expect(fakeContainer.innerHTML).toContain('1 run');
-      expect(fakeContainer.innerHTML).toContain('research');
-
-      // Session without subagents hides the section automatically
-      const plainSession: SessionAnalyticsData = {
-        cascadeId: '00000000-0000-0000-0000-000000000001',
-        totalTokens: { input: 100, output: 50, cacheRead: 200, thinking: 0, total: 350 },
-        totalRequests: 1,
-        cacheEfficiency: 66.7,
-        avgTtft: 1,
-        avgTokPerSec: 100,
-        steps: []
-      };
-      const sessionProcessed = computeProcessedColumns(overview, 'session', plainSession);
-      renderSubagentDistribution(overview, 'session', plainSession, sessionProcessed);
-      expect(fakeSection.style.display).toBe('none');
-      expect(fakeContainer.innerHTML).toBe('');
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
+    const sessionVm = buildOverviewViewModel(overview, plainSession, { range: 'session', now });
+    expect(sessionVm!.subagentSummary).toBeUndefined();
+    expect(sessionVm!.subagents).toEqual([]);
   });
 
   test('getSessionDetails counts step_type=14 user turns on the main session separately from requests', () => {

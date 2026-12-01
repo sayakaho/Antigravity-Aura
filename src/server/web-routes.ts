@@ -237,6 +237,39 @@ export function readOfflineManifestSafe(userDir: string): OfflineSnapshotManifes
   }
 }
 
+export async function openUrlInSystemBrowser(targetUrl: string): Promise<void> {
+  const cmd =
+    process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'rundll32'
+        : 'xdg-open';
+  const args =
+    process.platform === 'win32' ? ['url.dll,FileProtocolHandler', targetUrl] : [targetUrl];
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: 'ignore',
+      shell: false
+    });
+    child.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('spawn', () => {
+      child.unref();
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    });
+  });
+}
+
 export async function openDirectoryInFileManager(rawPath: string): Promise<string> {
   const resolved = path.resolve(rawPath);
   if (!fs.existsSync(resolved)) {
@@ -500,38 +533,7 @@ export function registerWebAndRequestRoutes(
       try {
         const readyOrigin = ensureWebServerReady ? await ensureWebServerReady() : null;
         const targetUrl = `${readyOrigin || resolveWebOriginUrl()}/web/`;
-
-        const cmd =
-          process.platform === 'darwin'
-            ? 'open'
-            : process.platform === 'win32'
-              ? 'rundll32'
-              : 'xdg-open';
-        const args =
-          process.platform === 'win32' ? ['url.dll,FileProtocolHandler', targetUrl] : [targetUrl];
-
-        await new Promise<void>((resolve, reject) => {
-          let settled = false;
-          const child = spawn(cmd, args, {
-            detached: true,
-            stdio: 'ignore',
-            shell: false
-          });
-          child.once('error', (err) => {
-            if (!settled) {
-              settled = true;
-              reject(err);
-            }
-          });
-          child.once('spawn', () => {
-            child.unref();
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-          });
-        });
-
+        await openUrlInSystemBrowser(targetUrl);
         return { ok: true, url: targetUrl };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };

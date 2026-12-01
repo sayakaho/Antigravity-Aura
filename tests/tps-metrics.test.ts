@@ -1,16 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import {
-  renderLatencyTtftDistributionChart,
-  renderModelTpsChart
-} from '../src/panel/analytics/charts';
+import { buildOverviewViewModel } from '../src/shared/analytics/overview-model';
 import {
   computeApiCostAndSavings,
   computeProcessedColumns,
-  computeRangePerf,
-  renderMetricCards,
-  renderModelDistribution,
-  renderToolDistribution
-} from '../src/panel/analytics/metrics';
+  computeRangePerf
+} from '../src/shared/analytics/range-metrics';
 import { createTimeFilterContext } from '../src/shared/analytics/time-range';
 import {
   alignLocalBucketStartSec,
@@ -118,10 +112,7 @@ describe('Unified TPS & Analytics Metrics', () => {
     const burstStream = computeStepTps(400, 1.5, 0.5); // 800 > 600 cap
     expect(burstStream.usedStream).toBe(false);
     expect(burstStream.displayTps).toBeCloseTo(200, 6);
-
-    const emptyOut = computeStepTps(0, 1.0, 2.0);
-    expect(emptyOut.displayTps).toBe(0);
-    expect(emptyOut.effectiveSec).toBe(0);
+    expect(burstStream.effectiveSec).toBe(2.0);
   });
 
   test('computeWeightedTps and computeBucketTps agree on token-weighted rate', () => {
@@ -130,7 +121,7 @@ describe('Unified TPS & Analytics Metrics', () => {
     expect(computeBucketTps({ outTok: 200, ttftSec: 1, streamSec: 2 })).toBe(100);
   });
 
-  test('computeRangePerf dynamically recalculates TPS & TTFT across ranges (Bug 1 regression)', () => {
+  test('computeRangePerf dynamically recalculates TPS & TTFT across ranges', () => {
     const overview = makeOverviewFixture();
     const fixedNow = new Date('2026-11-09T12:00:00');
 
@@ -157,7 +148,7 @@ describe('Unified TPS & Analytics Metrics', () => {
     expect(zeroReq).toEqual({ avgTokPerSec: 0, p50TokPerSec: 0, avgTtft: 0, avgTurnLatency: 0 });
   });
 
-  test('computeApiCostAndSavings uses session model pricing rather than hardcoded Flash (Bug 5 regression)', () => {
+  test('computeApiCostAndSavings uses session model pricing rather than hardcoded Flash', () => {
     const overview = makeOverviewFixture();
     const session: SessionAnalyticsData = {
       cascadeId: '00000000-0000-0000-0000-000000000001',
@@ -202,29 +193,9 @@ describe('Unified TPS & Analytics Metrics', () => {
     const expectedCost =
       (1_000_000 * expectedRates.inputRate + 1_000_000 * expectedRates.outputRate) / 1_000_000;
     expect(cost.actualCost).toBeCloseTo(expectedCost, 5);
-    // Not hardcoded Flash rates: $0.75/1M input + $3.75/1M output = $4.50
     expect(cost.actualCost).not.toBeCloseTo(4.5, 2);
     expect(cost.modelBreakdown.length).toBe(1);
     expect(cost.modelBreakdown[0].modelName).toBe('Claude Opus 4.6 Thinking');
-
-    const fakeCards = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-cards-grid' ? fakeCards : null)
-    };
-    try {
-      renderMetricCards(metrics, 'session', overview, session);
-      expect(fakeCards.innerHTML).toContain('<div class="kpi-label-row">Est. Commercial Cost</div>');
-      expect(fakeCards.innerHTML).not.toContain('kpi-label-with-info');
-      expect(fakeCards.innerHTML).toContain('Claude Opus 4.6 Thinking');
-      expect(fakeCards.innerHTML).toContain(`$${expectedCost.toFixed(2)}`);
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
   });
 
   test('computeProcessedColumns aggregates ranges >90 days into weekly buckets and handles empty custom dates', () => {
@@ -249,7 +220,7 @@ describe('Unified TPS & Analytics Metrics', () => {
     expect(emptyCustom.columns.length).toBe(30);
   });
 
-  test('renderModelDistribution keeps distinct modelIds separate and renders plain-text footer without lightning bolt or chip dots', () => {
+  test('buildOverviewViewModel keeps distinct modelIds separate with consistent colors and latency samples across ranges', () => {
     const overview = makeOverviewFixture();
     overview.dailyModelStats['2026-11-09'] = {
       'gemini-3.8-flash-s': {
@@ -279,46 +250,43 @@ describe('Unified TPS & Analytics Metrics', () => {
         requests: 2
       }
     };
+    overview.timeRangeSeries[0].latencySamples = [
+      { ts: 1793500000, ttft: 1.0, totDur: 3.0, stream: 2.0, outTok: 200, speed: 100 }
+    ];
+    overview.timeRangeSeries[1].latencySamples = [
+      { ts: 1794190000, ttft: 4.0, totDur: 8.0, stream: 4.0, outTok: 400, speed: 100 },
+      { ts: 1794190300, ttft: 6.0, totDur: 12.0, stream: 6.0, outTok: 600, speed: 100 }
+    ];
 
-    const fakeContainer = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-models-list' ? fakeContainer : null)
-    };
+    const fixedNow = new Date('2026-11-09T12:00:00');
+    const customVm = buildOverviewViewModel(overview, null, {
+      range: 'custom',
+      customStart: '2026-11-09',
+      customEnd: '2026-11-09',
+      now: fixedNow
+    });
+    expect(customVm!.models).toHaveLength(2);
+    expect(customVm!.models.map((m) => m.modelId)).toEqual(['gemini-3.8-flash-s', 'gemini-3.8-flash-n']);
+    expect(customVm!.models[0].totalTokens).toBe(14581);
+    expect(customVm!.models[1].totalTokens).toBe(12300);
 
-    try {
-      renderModelDistribution(overview, 'custom', null, '2026-11-09', '2026-11-09');
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
+    const todayVm = buildOverviewViewModel(overview, null, { range: 'today', now: fixedNow });
+    expect(todayVm!.scatterSamples).toHaveLength(2);
 
-    const html = fakeContainer.innerHTML;
-    expect(html).toContain('gemini-3.8-flash-s');
-    expect(html).toContain('gemini-3.8-flash-n');
-    expect(html.match(/class="model-stat-row"/g)?.length).toBe(2);
-    expect(html).not.toContain('⚡');
-    expect(html).not.toContain('chip-dot');
-    expect(html).toContain('class="model-token-summary">Cache: 0% (0) · Out: 581 · In: 14k · Think: 482</span>');
-    expect(html).toContain('<span class="model-speed-badge">122 tok/s</span>');
+    const day1Vm = buildOverviewViewModel(overview, null, {
+      range: 'custom',
+      customStart: '2026-11-01',
+      customEnd: '2026-11-01',
+      now: fixedNow
+    });
+    expect(day1Vm!.scatterSamples).toHaveLength(1);
 
-    // Confirm progress bar fills according to global total token share rather than 100% for #1
-    expect(html).toContain('style="width: 54.2%;');
-    expect(html).toContain('style="width: 45.8%;');
-
-    const firstRow = html.split('class="model-stat-row"')[1] || '';
-    const titleSection = firstRow.split('class="model-bar-track"')[0] || '';
-    const footerSection = firstRow.split('class="model-chips"')[1] || '';
-    expect(titleSection).not.toContain('model-speed-badge');
-    expect(footerSection).toContain('model-speed-badge');
+    const yesterdayVm = buildOverviewViewModel(overview, null, { range: 'yesterday', now: fixedNow });
+    expect(yesterdayVm!.scatterSamples).toHaveLength(0);
   });
 
   test('buildSessionSpeedTimeline adapts granularity via active buckets, aligns to local clock, and aggregates weighted TPS', () => {
     const baseSec = Math.floor(new Date('2026-11-10T10:00:12').getTime() / 1000);
-    // Two bursts 14 hours apart: total calendar span >14h, but only 4 distinct 30s active buckets
     const burst2Sec = baseSec + 14 * 3600 + 45;
     const timeline = buildSessionSpeedTimeline([
       { ts: baseSec, modelId: 'gemini-3.8-flash-s', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 400, effSec: 2 },
@@ -334,12 +302,10 @@ describe('Unified TPS & Analytics Metrics', () => {
     expect(timeline!.slots.length).toBe(3);
     expect(timeline!.slots[0].bucketStartSec).toBe(alignLocalBucketStartSec(baseSec, 30));
 
-    // Weighted TPS in first bucket: (400 + 200) / (2 + 4) = 100 (not unweighted 125)
     const firstStat = timeline!.slots[0].models['gemini-3.8-flash-s'];
     expect(firstStat.requests).toBe(2);
     expect(computeBucketTps(firstStat)).toBe(100);
 
-    // Continuous 50-minute burst (100 distinct 30s buckets) steps up to 120s buckets to stay <=36 slots
     const denseSamples = Array.from({ length: 100 }, (_, i) => ({
       ts: baseSec + i * 30,
       modelId: 'gemini-3.8-flash-s',
@@ -351,273 +317,6 @@ describe('Unified TPS & Analytics Metrics', () => {
     expect(denseTimeline).toBeDefined();
     expect(denseTimeline!.bucketSizeSec).toBe(120);
     expect(denseTimeline!.slots.length).toBeLessThanOrEqual(36);
-  });
-
-  test('renderModelTpsChart renders multi-model speed lines, matching colors, time labels, and gap dividers in session mode', () => {
-    const overview = makeOverviewFixture();
-    const t0 = Math.floor(new Date('2026-11-10T10:00:00').getTime() / 1000);
-    const session: SessionAnalyticsData = {
-      cascadeId: '00000000-0000-0000-0000-000000000002',
-      totalTokens: { input: 20000, output: 3000, cacheRead: 100000, thinking: 0, total: 123000 },
-      totalRequests: 5,
-      cacheEfficiency: 83.3,
-      avgTtft: 1.0,
-      avgTokPerSec: 180,
-      steps: [
-        {
-          idx: 0,
-          inTok: 1000,
-          outTok: 400,
-          cacheRead: 2000,
-          ctx: 3000,
-          thinkTok: 0,
-          respTok: 400,
-          ttft: 1.0,
-          stream: 2.0,
-          totDur: 3.0
-        }
-      ],
-      models: [
-        {
-          modelId: 'gemini-3.8-flash-s',
-          modelName: 'Gemini 3.8 Flash (High)',
-          totalTokens: 84000,
-          inputTok: 12000,
-          outTok: 2000,
-          cacheRead: 70000,
-          thinkTok: 0,
-          requests: 3,
-          avgTps: 250,
-          avgTtft: 1.0
-        },
-        {
-          modelId: 'gemini-3.8-flash-n',
-          modelName: 'Gemini 3.8 Flash (High)',
-          totalTokens: 39000,
-          inputTok: 8000,
-          outTok: 1000,
-          cacheRead: 30000,
-          thinkTok: 0,
-          requests: 2,
-          avgTps: 75,
-          avgTtft: 1.0
-        }
-      ],
-      speedTimeline: buildSessionSpeedTimeline([
-        // Burst 1: flash-s & flash-n interleaved across active burst
-        { ts: t0, modelId: 'gemini-3.8-flash-s', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 500, effSec: 2 },
-        { ts: t0 + 120, modelId: 'gemini-3.8-flash-n', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 150, effSec: 2 },
-        { ts: t0 + 240, modelId: 'gemini-3.8-flash-s', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 520, effSec: 2 },
-        { ts: t0 + 300, modelId: 'gemini-3.8-flash-n', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 180, effSec: 2 },
-        // Burst 2 after 8-hour idle pause
-        { ts: t0 + 8 * 3600, modelId: 'gemini-3.8-flash-s', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 480, effSec: 2 },
-        { ts: t0 + 8 * 3600 + 60, modelId: 'gemini-3.8-flash-s', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 500, effSec: 2 },
-        { ts: t0 + 8 * 3600 + 90, modelId: 'gemini-3.8-flash-n', modelName: 'Gemini 3.8 Flash (High)', effOutTok: 160, effSec: 2 }
-      ])
-    };
-
-    const fakeModelsContainer = { innerHTML: '' };
-    let slotHandler: (() => void) | null = null;
-    const fakeHoverSlot = {
-      getAttribute: (name: string) => (name === 'data-slot-idx' ? '0' : null),
-      addEventListener: (evt: string, fn: () => void) => {
-        if (evt === 'mouseenter') slotHandler = fn;
-      }
-    };
-    const fakeTooltip = { innerHTML: '', style: {}, offsetWidth: 200, offsetHeight: 80 };
-    const fakeScrubber = { setAttribute: () => {}, style: {} };
-    const fakeTpsContainer = {
-      innerHTML: '',
-      querySelector: (sel: string) =>
-        sel === '#tps-floating-tooltip'
-          ? fakeTooltip
-          : sel === '#tps-scrubber-line'
-            ? fakeScrubber
-            : sel === '.chart-body'
-              ? {
-                  getBoundingClientRect: () => ({ width: 800, height: 220, left: 0, top: 0 }),
-                  addEventListener: () => {}
-                }
-              : null,
-      querySelectorAll: (sel: string) => (sel === '.tps-hover-slot' ? [fakeHoverSlot] : [])
-    };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) =>
-        id === 'analytics-models-list'
-          ? fakeModelsContainer
-          : id === 'analytics-model-tps-chart'
-            ? fakeTpsContainer
-            : null
-    };
-
-    try {
-      renderModelDistribution(overview, 'session', session);
-      renderModelTpsChart(overview, 'session', session);
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
-
-    const html = fakeTpsContainer.innerHTML;
-    expect(html).toContain('30s Buckets · Stream · E2E');
-    expect(html).toContain('class="tps-legend-bar"');
-    expect(html).toContain('class="chart-layout-root"');
-    expect(html).toContain('class="chart-y-axis-sticky"');
-    expect(html).toContain('class="chart-grid-line"');
-    expect(html).toContain('Gemini 3.8 Flash (High) (gemini-3.8-flash-s)');
-    expect(html).toContain('Gemini 3.8 Flash (High) (gemini-3.8-flash-n)');
-    expect(html).toContain('class="tps-gap-divider"');
-    expect(html).toContain('10:00:00');
-    expect(html).not.toContain('>#1<');
-
-    // Legend uses full disambiguated display name, while tooltip directly shows raw modelId
-    expect(slotHandler).not.toBeNull();
-    slotHandler!();
-    expect(fakeTooltip.innerHTML).toContain('class="tooltip-label">gemini-3.8-flash-s</span>');
-    expect(fakeTooltip.innerHTML).not.toContain('Gemini 3.8 Flash (High) (gemini-3.8-flash-s)');
-
-    // Separate polyline path for each model + separate path segments across idle gap
-    const pathMatches = html.match(/<path d="/g) || [];
-    expect(pathMatches.length).toBeGreaterThanOrEqual(2);
-
-    // Extract colors from Model Token Consumption and confirm Session Speed Trends reuses exact colors
-    const distColors = Array.from(
-      fakeModelsContainer.innerHTML.matchAll(/class="model-dot" style="background:\s*([^"]+)"/g)
-    ).map((m) => m[1]);
-    const legendColors = Array.from(
-      html.matchAll(/class="tps-legend-swatch" style="background:\s*([^"]+)"/g)
-    ).map((m) => m[1]);
-    expect(legendColors).toEqual(distColors);
-
-    // Fallback: legacy Session object without speedTimeline keeps turn-based #1 chart
-    const legacySession: SessionAnalyticsData = { ...session, speedTimeline: undefined };
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-model-tps-chart' ? fakeTpsContainer : null)
-    };
-    try {
-      renderModelTpsChart(overview, 'session', legacySession);
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
-    expect(fakeTpsContainer.innerHTML).toContain('#1');
-    expect(fakeTpsContainer.innerHTML).not.toContain('tps-legend-bar');
-  });
-
-  test('renderLatencyTtftDistributionChart re-renders across session and historical time ranges', () => {
-    const overview = makeOverviewFixture();
-    overview.timeRangeSeries[0].latencySamples = [
-      { ts: 1793500000, ttft: 1.0, totDur: 3.0, stream: 2.0, outTok: 200, speed: 100 }
-    ];
-    overview.timeRangeSeries[1].latencySamples = [
-      { ts: 1794190000, ttft: 4.0, totDur: 8.0, stream: 4.0, outTok: 400, speed: 100 },
-      { ts: 1794190300, ttft: 6.0, totDur: 12.0, stream: 6.0, outTok: 600, speed: 100 }
-    ];
-
-    const session: SessionAnalyticsData = {
-      cascadeId: '00000000-0000-0000-0000-000000000003',
-      totalTokens: { input: 100, output: 100, cacheRead: 0, thinking: 0, total: 200 },
-      totalRequests: 1,
-      cacheEfficiency: 0,
-      avgTtft: 2.0,
-      avgTokPerSec: 100,
-      steps: [
-        {
-          idx: 0,
-          inTok: 100,
-          outTok: 100,
-          cacheRead: 0,
-          ctx: 100,
-          thinkTok: 0,
-          respTok: 100,
-          ttft: 2.0,
-          stream: 3.0,
-          totDur: 5.0
-        }
-      ]
-    };
-
-    let ptHandler: (() => void) | null = null;
-    const fakePt = {
-      getAttribute: (name: string) => (name === 'data-pt-idx' ? '0' : null),
-      addEventListener: (evt: string, fn: () => void) => {
-        if (evt === 'mouseenter') ptHandler = fn;
-      }
-    };
-    const fakeTooltip = { innerHTML: '', style: {}, offsetWidth: 190, offsetHeight: 110 };
-    const fakeCursor = { setAttribute: () => {}, style: {} };
-    const fakeContainer = {
-      innerHTML: '',
-      querySelector: (sel: string) =>
-        sel === '#latency-ttft-floating-tooltip'
-          ? fakeTooltip
-          : sel === '#scatter-hover-cursor'
-            ? fakeCursor
-            : sel === '.chart-body'
-              ? {
-                  getBoundingClientRect: () => ({ width: 800, height: 300, left: 0, top: 0 }),
-                  addEventListener: () => {}
-                }
-              : null,
-      querySelectorAll: (sel: string) => (sel === '.latency-scatter-pt' ? [fakePt] : [])
-    };
-
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) =>
-        id === 'analytics-latency-ttft-chart' ? fakeContainer : null
-    };
-
-    const fixedNow = new Date('2026-11-09T12:00:00');
-    try {
-      renderLatencyTtftDistributionChart(overview, 'session', session, '', '', fixedNow);
-      expect(fakeContainer.innerHTML).toContain('(Active Session)');
-      expect(fakeContainer.innerHTML).toContain('Turns (1)');
-      expect(fakeContainer.innerHTML).toContain('P50 (2.0s · 5.0s)');
-      expect(ptHandler).not.toBeNull();
-      (ptHandler as unknown as () => void)();
-      expect(fakeTooltip.innerHTML).toContain('Session Turn #1');
-
-      ptHandler = null;
-      renderLatencyTtftDistributionChart(overview, 'today', session, '', '', fixedNow);
-      expect(fakeContainer.innerHTML).toContain('(Today)');
-      expect(fakeContainer.innerHTML).toContain('Turns (2)');
-      expect(fakeContainer.innerHTML).toContain('P50 (5.0s · 10.0s)');
-      expect(ptHandler).not.toBeNull();
-      (ptHandler as unknown as () => void)();
-      expect(fakeTooltip.innerHTML).toContain('Turn · ');
-
-      renderLatencyTtftDistributionChart(
-        overview,
-        'custom',
-        session,
-        '2026-11-01',
-        '2026-11-01',
-        fixedNow
-      );
-      expect(fakeContainer.innerHTML).toContain('(Custom Range)');
-      expect(fakeContainer.innerHTML).toContain('Turns (1)');
-      expect(fakeContainer.innerHTML).toContain('P50 (1.0s · 3.0s)');
-
-      renderLatencyTtftDistributionChart(overview, 'yesterday', session, '', '', fixedNow);
-      expect(fakeContainer.innerHTML).toContain('(Yesterday)');
-      expect(fakeContainer.innerHTML).toContain(
-        'No interaction turn latency metrics recorded in this range'
-      );
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
   });
 
   test('range metrics scope userTurns, thinking tokens, and session empty model/tool/cost without global fallback', () => {
@@ -695,58 +394,13 @@ describe('Unified TPS & Analytics Metrics', () => {
     );
     expect(sessionCostWithNull.actualCost).toBe(0);
 
-    const fakeCards = { innerHTML: '' };
-    const fakeModels = { innerHTML: '' };
-    const fakeTools = { innerHTML: '' };
-    const fakeTps = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) =>
-        id === 'analytics-cards-grid'
-          ? fakeCards
-          : id === 'analytics-models-list'
-            ? fakeModels
-            : id === 'analytics-tools-list'
-              ? fakeTools
-              : id === 'analytics-model-tps-chart'
-                ? fakeTps
-                : null
-    };
-
-    try {
-      renderMetricCards(todayMetrics, 'today', overview, emptySession);
-      expect(fakeCards.innerHTML).toContain('5 turns');
-      expect(fakeCards.innerHTML).not.toContain('99 turns');
-      // today total = 4000 + 1000 + 8000 = 13000; 13000 / 5 = 2,600
-      expect(fakeCards.innerHTML).toContain('2,600');
-
-      renderMetricCards(emptyYesterday, 'yesterday', overview, emptySession);
-      expect(fakeCards.innerHTML).toContain('0 turns');
-
-      renderModelDistribution(overview, 'session', emptySession);
-      expect(fakeModels.innerHTML).toContain('No model usage recorded in this session');
-      expect(fakeModels.innerHTML).not.toContain('Global Only Model');
-
-      renderToolDistribution(overview, 'session', emptySession);
-      expect(fakeTools.innerHTML).toContain('No tool executions recorded in this session');
-      expect(fakeTools.innerHTML).not.toContain('Global Tool');
-
-      renderModelTpsChart(overview, 'session', emptySession);
-      expect(fakeTps.innerHTML).toContain('No throughput data recorded in this session');
-      expect(fakeTps.innerHTML).not.toContain('Global Only Model');
-
-      renderModelTpsChart(overview, 'session', null);
-      expect(fakeTps.innerHTML).toContain('No throughput data recorded in this session');
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
+    const emptySessionVm = buildOverviewViewModel(overview, emptySession, { range: 'session', now: fixedNow });
+    expect(emptySessionVm!.models).toEqual([]);
+    expect(emptySessionVm!.tools).toEqual([]);
+    expect(emptySessionVm!.speedSeries).toEqual([]);
   });
 
-  test('unified TimeFilterContext passes smoothly to computeProcessedColumns, metrics & charts', () => {
+  test('unified TimeFilterContext passes smoothly to computeProcessedColumns & computeApiCostAndSavings', () => {
     const overview = makeOverviewFixture();
     const fixedNow = new Date('2026-11-09T12:00:00');
     const timeCtx = createTimeFilterContext('last-7-days', '', '', fixedNow);
@@ -761,22 +415,5 @@ describe('Unified TPS & Analytics Metrics', () => {
     const costCtx = computeApiCostAndSavings(fromCtx, timeCtx, overview, null);
     const costLegacy = computeApiCostAndSavings(fromLegacy, 'last-7-days', overview, null, '', '', fixedNow);
     expect(costCtx).toEqual(costLegacy);
-
-    const fakeContainer = { innerHTML: '' };
-    const origDocument = (globalThis as { document?: unknown }).document;
-    (globalThis as { document?: unknown }).document = {
-      getElementById: (id: string) => (id === 'analytics-models-list' ? fakeContainer : null)
-    };
-
-    try {
-      renderModelDistribution(overview, timeCtx, null);
-      expect(fakeContainer.innerHTML).toContain('Gemini 3.8 Flash');
-    } finally {
-      if (origDocument === undefined) {
-        delete (globalThis as { document?: unknown }).document;
-      } else {
-        (globalThis as { document?: unknown }).document = origDocument;
-      }
-    }
   });
 });

@@ -1859,7 +1859,7 @@ export const koKR: LocalePackage = {
     },
   ],
   messages: {
-    metricsPillAriaLabel: "클릭하여 대시보드 전환 또는 빠른 작업 실행",
+    metricsPillAriaLabel: "클릭하여 실시간 텔레메트리 카드 열기 (우클릭으로 환경설정)",
     activitySummary: {
       commands: (c) => `${c}개 명령`,
       searches: (c) => `${c}회 검색`,
