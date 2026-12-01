@@ -1,5 +1,5 @@
 /**
- * Aura Dashboard · Non-Invasive Host CDP Healer (macOS)
+ * Aura Dashboard · Non-Invasive Host CDP Healer (macOS, Windows, Linux)
  *
  * Ensures the Antigravity Electron host was launched with `--remote-debugging-port`.
  * Instead of mutating signed `app.asar` bundles (which breaks `ElectronAsarIntegrity`
@@ -123,6 +123,144 @@ export function inspectMacHostProcess(): HostProcessInfo | null {
   return null;
 }
 
+/**
+ * Parses a single `ps -axo pid=,args=` line into a host process descriptor
+ * if it represents the main Antigravity Linux executable.
+ */
+export function parseLinuxHostProcessLine(line: string): HostProcessInfo | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d+)\s+(.+)$/);
+  if (!match) return null;
+
+  const pid = Number.parseInt(match[1], 10);
+  if (!Number.isFinite(pid) || pid <= 0) return null;
+
+  const command = match[2];
+  if (
+    command.includes('--type=') ||
+    command.includes('language_server') ||
+    command.includes('crashpad')
+  ) {
+    return null;
+  }
+
+  const execTokenMatch = command.match(/^(?:"([^"]+)"|'([^']+)'|(\S+))/);
+  const execPath = execTokenMatch?.[1] || execTokenMatch?.[2] || execTokenMatch?.[3] || '';
+  if (!execPath) return null;
+
+  const baseName = path.posix.basename(execPath).toLowerCase();
+  const isAntigravityHost =
+    baseName === 'antigravity' || /^antigravity(?:[-_.].*)?\.appimage$/i.test(baseName);
+  if (!isAntigravityHost || baseName.includes('helper') || baseName.includes('cli')) {
+    return null;
+  }
+
+  return {
+    pid,
+    appBundlePath: execPath,
+    command,
+    hasRemoteDebuggingPort: /(?:^|\s)--remote-debugging-port(?:=|\s|$)/.test(command)
+  };
+}
+
+/**
+ * Inspects running processes on Linux to locate the main Antigravity host process.
+ */
+export function inspectLinuxHostProcess(): HostProcessInfo | null {
+  if (process.platform !== 'linux') return null;
+  try {
+    const out = execFileSync('ps', ['-axo', 'pid=,args='], {
+      encoding: 'utf8',
+      timeout: 3000
+    });
+    for (const line of out.split(/\r?\n/)) {
+      const info = parseLinuxHostProcessLine(line);
+      if (info) return info;
+    }
+  } catch (err) {
+    console.warn('[Aura Host Healer] Failed to inspect Linux host process list:', err);
+  }
+  return null;
+}
+
+/**
+ * Parses JSON output from `Get-CimInstance Win32_Process` on Windows
+ * to locate the main Antigravity.exe host process.
+ */
+export function parseWin32HostProcessRecords(rawJson: string): HostProcessInfo | null {
+  const trimmed = rawJson.trim();
+  if (!trimmed || trimmed === 'null') return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  const records = Array.isArray(parsed) ? parsed : [parsed];
+  for (const rec of records) {
+    if (!rec || typeof rec !== 'object') continue;
+    const item = rec as {
+      ProcessId?: unknown;
+      ExecutablePath?: unknown;
+      CommandLine?: unknown;
+    };
+    const pid = Number(item.ProcessId);
+    if (!Number.isFinite(pid) || pid <= 0) continue;
+
+    const executablePath =
+      typeof item.ExecutablePath === 'string' ? item.ExecutablePath.trim() : '';
+    const command =
+      typeof item.CommandLine === 'string' && item.CommandLine.trim()
+        ? item.CommandLine.trim()
+        : executablePath;
+
+    if (!executablePath || !/(?:^|[\\/])antigravity\.exe$/i.test(executablePath)) {
+      continue;
+    }
+    if (command.includes('--type=') || /language_server/i.test(command)) {
+      continue;
+    }
+
+    return {
+      pid,
+      appBundlePath: executablePath,
+      command,
+      hasRemoteDebuggingPort: /(?:^|\s)--remote-debugging-port(?:=|\s|$)/i.test(command)
+    };
+  }
+  return null;
+}
+
+/**
+ * Inspects running processes on Windows via CIM/PowerShell to locate the main Antigravity host process.
+ */
+export function inspectWin32HostProcess(): HostProcessInfo | null {
+  if (process.platform !== 'win32') return null;
+  try {
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='Antigravity.exe'\" | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 5000,
+        windowsHide: true
+      }
+    );
+    return parseWin32HostProcessRecords(out);
+  } catch (err) {
+    console.warn('[Aura Host Healer] Failed to inspect Windows host process list:', err);
+    return null;
+  }
+}
+
 function readRelaunchLock(lockPath: string): RelaunchLockRecord | null {
   try {
     if (!fs.existsSync(lockPath)) return null;
@@ -153,7 +291,11 @@ function writeRelaunchLock(lockPath: string, record: RelaunchLockRecord): void {
  * Antigravity host PID, waits for its single-instance lock to exit cleanly,
  * and relaunches the `.app` with `--remote-debugging-port=0` using a clean env.
  */
-export function spawnDetachedMacRelaunch(host: HostProcessInfo, logPath?: string): void {
+function spawnDetachedPosixRelaunch(
+  host: HostProcessInfo,
+  launchLines: string[],
+  logPath?: string
+): void {
   const unsetList = [
     'ELECTRON_RUN_AS_NODE',
     'NODE_PATH',
@@ -189,14 +331,7 @@ export function spawnDetachedMacRelaunch(host: HostProcessInfo, logPath?: string
     '  exit 0',
     'fi',
     'sleep 0.3',
-    'if [ -n "$log_file" ]; then',
-    '  open -a "$2" --args --remote-debugging-port=0 >> "$log_file" 2>&1',
-    '  rc=$?',
-    'else',
-    '  open -a "$2" --args --remote-debugging-port=0',
-    '  rc=$?',
-    'fi',
-    'log "open -a exited with status=$rc"'
+    ...launchLines
   ].join('\n');
 
   const child = spawn(
@@ -212,8 +347,104 @@ export function spawnDetachedMacRelaunch(host: HostProcessInfo, logPath?: string
 }
 
 /**
+ * Spawns a detached POSIX shell script that gracefully terminates the current
+ * Antigravity host PID, waits for its single-instance lock to exit cleanly,
+ * and relaunches the `.app` with `--remote-debugging-port=0` using a clean env.
+ */
+export function spawnDetachedMacRelaunch(host: HostProcessInfo, logPath?: string): void {
+  spawnDetachedPosixRelaunch(
+    host,
+    [
+      'if [ -n "$log_file" ]; then',
+      '  open -a "$2" --args --remote-debugging-port=0 >> "$log_file" 2>&1',
+      '  rc=$?',
+      'else',
+      '  open -a "$2" --args --remote-debugging-port=0',
+      '  rc=$?',
+      'fi',
+      'log "open -a exited with status=$rc"'
+    ],
+    logPath
+  );
+}
+
+/**
+ * Spawns a detached POSIX shell script that gracefully terminates the current
+ * Antigravity Linux host PID and relaunches it with `--remote-debugging-port=0`.
+ */
+export function spawnDetachedLinuxRelaunch(host: HostProcessInfo, logPath?: string): void {
+  spawnDetachedPosixRelaunch(
+    host,
+    [
+      'if [ -n "$log_file" ]; then',
+      '  nohup "$2" --remote-debugging-port=0 >> "$log_file" 2>&1 < /dev/null &',
+      'else',
+      '  nohup "$2" --remote-debugging-port=0 > /dev/null 2>&1 < /dev/null &',
+      'fi',
+      'log "linux relaunch spawned pid=$!"'
+    ],
+    logPath
+  );
+}
+
+/**
+ * Spawns a detached PowerShell process that gracefully closes the Windows
+ * Antigravity host process, waits for exit, and relaunches with `--remote-debugging-port=0`.
+ */
+export function spawnDetachedWin32Relaunch(host: HostProcessInfo, logPath?: string): void {
+  const psScript = [
+    '$targetPid = [int]$env:AURA_RELAUNCH_PID',
+    '$exePath = $env:AURA_RELAUNCH_EXE',
+    '$logFile = $env:AURA_RELAUNCH_LOG',
+    'foreach ($name in (Get-ChildItem Env: | Where-Object { $_.Name -match "^(ELECTRON_|NODE_|ANTIGRAVITY_|JETSKI_|AURA_RELAUNCH_)" }).Name) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }',
+    'function Write-Log([string]$msg) { if ($logFile) { try { Add-Content -Path $logFile -Value ("{0} {1}" -f (Get-Date -Format "s"), $msg) -Encoding UTF8 } catch {} } }',
+    'Write-Log "Starting Windows relaunch for PID=$targetPid exe=$exePath"',
+    'Start-Sleep -Milliseconds 200',
+    '$proc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue',
+    'if ($proc) { if (-not $proc.CloseMainWindow()) { & taskkill.exe /PID $targetPid 2>$null | Out-Null } }',
+    '$i = 0',
+    'while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and ($i -lt 125)) { Start-Sleep -Milliseconds 200; $i++ }',
+    'if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) { Write-Log "Timed out waiting for PID=$targetPid to exit; aborting relaunch"; exit 0 }',
+    'Start-Sleep -Milliseconds 300',
+    'Start-Process -FilePath $exePath -ArgumentList @("--remote-debugging-port=0") | Out-Null',
+    'Write-Log "Windows relaunch triggered"'
+  ].join('; ');
+
+  const cleanEnv = buildCleanRelaunchEnv(process.env);
+  cleanEnv.AURA_RELAUNCH_PID = String(host.pid);
+  cleanEnv.AURA_RELAUNCH_EXE = host.appBundlePath;
+  cleanEnv.AURA_RELAUNCH_LOG = logPath ?? '';
+
+  const child = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', psScript],
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      env: cleanEnv
+    }
+  );
+  child.unref();
+}
+
+const HOST_HEAL_HANDLERS: Partial<
+  Record<
+    NodeJS.Platform,
+    {
+      inspect: () => HostProcessInfo | null;
+      relaunch: (host: HostProcessInfo, logPath?: string) => void;
+    }
+  >
+> = {
+  darwin: { inspect: inspectMacHostProcess, relaunch: spawnDetachedMacRelaunch },
+  win32: { inspect: inspectWin32HostProcess, relaunch: spawnDetachedWin32Relaunch },
+  linux: { inspect: inspectLinuxHostProcess, relaunch: spawnDetachedLinuxRelaunch }
+};
+
+/**
  * Verifies CDP readiness and performs a cooldown-guarded automatic relaunch
- * on macOS when the host was launched without `--remote-debugging-port`.
+ * when the host was launched without `--remote-debugging-port`.
  */
 export function ensureHostCdpReady(options: EnsureHostCdpOptions): HostHealResult {
   const platform = options.platform ?? process.platform;
@@ -258,7 +489,8 @@ export function ensureHostCdpReady(options: EnsureHostCdpOptions): HostHealResul
     };
   }
 
-  if (platform !== 'darwin') {
+  const platformHandlers = HOST_HEAL_HANDLERS[platform];
+  if (!platformHandlers) {
     const reason = `unsupported-platform:${platform}`;
     console.warn(`[Aura Host Healer] Auto-relaunch skipped (${reason}). Launch host with --remote-debugging-port=0.`);
     return {
@@ -272,10 +504,10 @@ export function ensureHostCdpReady(options: EnsureHostCdpOptions): HostHealResul
     };
   }
 
-  const inspect = options.inspectHost ?? inspectMacHostProcess;
+  const inspect = options.inspectHost ?? platformHandlers.inspect;
   const host = inspect();
   if (!host) {
-    const error = 'Unable to locate running Antigravity macOS host process.';
+    const error = `Unable to locate running Antigravity ${platform} host process.`;
     console.warn(`[Aura Host Healer] ${error}`);
     return {
       mode: 'relaunch',
@@ -328,7 +560,9 @@ export function ensureHostCdpReady(options: EnsureHostCdpOptions): HostHealResul
       appBundlePath: host.appBundlePath
     });
     const relaunchLogPath = path.join(options.storageDir, RELAUNCH_LOG_FILENAME);
-    const launch = options.triggerRelaunch ?? ((targetHost: HostProcessInfo) => spawnDetachedMacRelaunch(targetHost, relaunchLogPath));
+    const launch =
+      options.triggerRelaunch ??
+      ((targetHost: HostProcessInfo) => platformHandlers.relaunch(targetHost, relaunchLogPath));
     launch(host);
     console.log(
       `[Aura Host Healer] Host PID ${host.pid} lacks --remote-debugging-port; scheduled graceful relaunch of ${host.appBundlePath} with --remote-debugging-port=0.`

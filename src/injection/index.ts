@@ -177,8 +177,8 @@ function bootstrap(): void {
     // 8. 界面汉化与本地化引擎
     const dict = initI18n(modules.i18n === true, currentLocale, boot.i18nDict || {}, selectors.excludeI18n, patchVersion);
 
-    // 9. 侧边栏 Google 账号切换与管理
-    initHostAccountBridge();
+    // 9. 侧边栏 Google 账号展示与管理（非 macOS 自动降级为只读展示）
+    initHostAccountBridge(detectedOs);
 
     // 10. 开放用户自定义前端脚本钩子 (user/custom.js)
     agGlobal.__AG_PATCH_CTX__ = {

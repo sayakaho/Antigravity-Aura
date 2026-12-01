@@ -744,7 +744,7 @@ export class CdpManager {
                     }
                   }
                 } else if (actionPayload.action === 'delete' && actionPayload.email) {
-                  if (this.accountVault) {
+                  if (this.accountVault && this.accountVault.isSwitchingSupported()) {
                     this.accountVault.deleteAccount(actionPayload.email);
                     await this.syncAccounts();
                   }

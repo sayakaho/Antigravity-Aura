@@ -205,6 +205,7 @@ export interface AccountsVaultPayload {
   appCurrentEmail?: string | null;
   cliCurrentEmail?: string | null;
   runtimeSource?: AccountClientSource;
+  switchingSupported?: boolean;
   accounts: AccountItemDTO[];
 }
 export type HarnessId = string;

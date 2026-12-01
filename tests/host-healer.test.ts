@@ -5,7 +5,9 @@ import path from 'node:path';
 import {
   buildCleanRelaunchEnv,
   ensureHostCdpReady,
+  parseLinuxHostProcessLine,
   parseMacHostProcessLine,
+  parseWin32HostProcessRecords,
   type HostProcessInfo
 } from '../src/server/host-healer';
 
@@ -187,6 +189,128 @@ describe('Non-Invasive Host CDP Healer', () => {
       });
       expect(afterCooldown.status).toBe('relaunched');
       expect(relaunchedHosts.length).toBe(2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('parseLinuxHostProcessLine matches main Antigravity binary and AppImage while rejecting helpers', () => {
+    expect(
+      parseLinuxHostProcessLine('1234 /opt/Antigravity/antigravity --enable-features=Wayland')
+    ).toEqual({
+      pid: 1234,
+      appBundlePath: '/opt/Antigravity/antigravity',
+      command: '/opt/Antigravity/antigravity --enable-features=Wayland',
+      hasRemoteDebuggingPort: false
+    });
+
+    expect(
+      parseLinuxHostProcessLine(
+        '2345 "/home/user/Apps/Antigravity-1.0.0.AppImage" --remote-debugging-port=0'
+      )
+    ).toEqual({
+      pid: 2345,
+      appBundlePath: '/home/user/Apps/Antigravity-1.0.0.AppImage',
+      command: '"/home/user/Apps/Antigravity-1.0.0.AppImage" --remote-debugging-port=0',
+      hasRemoteDebuggingPort: true
+    });
+
+    expect(
+      parseLinuxHostProcessLine('3456 /opt/Antigravity/antigravity --type=renderer --no-sandbox')
+    ).toBeNull();
+    expect(
+      parseLinuxHostProcessLine('4567 /home/user/.gemini/antigravity/language_server_linux_x64 --subclient_type hub')
+    ).toBeNull();
+  });
+
+  test('parseWin32HostProcessRecords matches main Antigravity.exe and rejects Electron subprocesses', () => {
+    const jsonArray = JSON.stringify([
+      {
+        ProcessId: 9012,
+        ExecutablePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+        CommandLine: '"C:\\Program Files\\Antigravity\\Antigravity.exe" --type=gpu-process'
+      },
+      {
+        ProcessId: 9001,
+        ExecutablePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+        CommandLine: '"C:\\Program Files\\Antigravity\\Antigravity.exe"'
+      }
+    ]);
+    expect(parseWin32HostProcessRecords(jsonArray)).toEqual({
+      pid: 9001,
+      appBundlePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+      command: '"C:\\Program Files\\Antigravity\\Antigravity.exe"',
+      hasRemoteDebuggingPort: false
+    });
+
+    const singleObject = JSON.stringify({
+      ProcessId: 7788,
+      ExecutablePath: 'D:\\Apps\\Antigravity\\Antigravity.exe',
+      CommandLine: '"D:\\Apps\\Antigravity\\Antigravity.exe" --remote-debugging-port=0'
+    });
+    expect(parseWin32HostProcessRecords(singleObject)).toEqual({
+      pid: 7788,
+      appBundlePath: 'D:\\Apps\\Antigravity\\Antigravity.exe',
+      command: '"D:\\Apps\\Antigravity\\Antigravity.exe" --remote-debugging-port=0',
+      hasRemoteDebuggingPort: true
+    });
+  });
+
+  test('ensureHostCdpReady supports win32 and linux relaunch and skips unsupported platforms', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-healer-xplat-'));
+    try {
+      const winRelaunched: HostProcessInfo[] = [];
+      const winRes = ensureHostCdpReady({
+        isSidecarRuntime: true,
+        storageDir: tmpDir,
+        cdpTargetCount: 0,
+        platform: 'win32',
+        now: 2_000_000,
+        cooldownMs: 30_000,
+        portFilePath: path.join(tmpDir, 'DevToolsActivePort'),
+        env: {},
+        inspectHost: () => ({
+          pid: 9001,
+          appBundlePath: 'C:\\Program Files\\Antigravity\\Antigravity.exe',
+          command: '"C:\\Program Files\\Antigravity\\Antigravity.exe"',
+          hasRemoteDebuggingPort: false
+        }),
+        triggerRelaunch: (h) => winRelaunched.push(h)
+      });
+      expect(winRes.status).toBe('relaunched');
+      expect(winRelaunched.length).toBe(1);
+
+      const linuxRelaunched: HostProcessInfo[] = [];
+      const linuxRes = ensureHostCdpReady({
+        isSidecarRuntime: true,
+        storageDir: tmpDir,
+        cdpTargetCount: 0,
+        platform: 'linux',
+        now: 2_040_000,
+        cooldownMs: 30_000,
+        portFilePath: path.join(tmpDir, 'DevToolsActivePort'),
+        env: {},
+        inspectHost: () => ({
+          pid: 1234,
+          appBundlePath: '/opt/Antigravity/antigravity',
+          command: '/opt/Antigravity/antigravity',
+          hasRemoteDebuggingPort: false
+        }),
+        triggerRelaunch: (h) => linuxRelaunched.push(h)
+      });
+      expect(linuxRes.status).toBe('relaunched');
+      expect(linuxRelaunched.length).toBe(1);
+
+      const unsupportedRes = ensureHostCdpReady({
+        isSidecarRuntime: true,
+        storageDir: tmpDir,
+        cdpTargetCount: 0,
+        platform: 'freebsd',
+        portFilePath: path.join(tmpDir, 'DevToolsActivePort'),
+        env: {}
+      });
+      expect(unsupportedRes.status).toBe('skipped');
+      expect(unsupportedRes.reason).toBe('unsupported-platform:freebsd');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

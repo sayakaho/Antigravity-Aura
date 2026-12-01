@@ -84,6 +84,16 @@ function setLatestVault(data: AccountsVaultPayload): void {
 let cachedLiveProfile: ExtractedUserProfile | null = null;
 let isPopoverOpen = false;
 let isSwitching = false;
+let runtimePlatform = 'darwin';
+
+export function isAccountSwitchingSupported(
+  vault: AccountsVaultPayload = getLatestVault()
+): boolean {
+  if (typeof vault.switchingSupported === 'boolean') {
+    return vault.switchingSupported;
+  }
+  return runtimePlatform === 'darwin';
+}
 
 function sendAccountAction(
   action: 'switch' | 'delete' | 'list' | 'sync_profile',
@@ -291,7 +301,7 @@ function renderSidebarAccountBar(): void {
 function renderItemTagsHtml(opts: {
   planLabel?: string;
   clients?: AccountClientSource[];
-  hasCredential?: boolean;
+  showReadOnlyTag?: boolean;
 }): string {
   const tags: string[] = [];
   if (opts.planLabel) {
@@ -302,7 +312,7 @@ function renderItemTagsHtml(opts: {
       tags.push(`<span class="ag-gaccount-client-tag ag-client-${c}">${c === 'cli' ? 'CLI' : 'App'}</span>`);
     }
   }
-  if (opts.hasCredential === false) {
+  if (opts.showReadOnlyTag) {
     tags.push('<span class="ag-gaccount-client-tag ag-client-readonly">Read-only</span>');
   }
   return tags.length > 0 ? `<div class="ag-gaccount-client-tags">${tags.join('')}</div>` : '';
@@ -433,8 +443,13 @@ function renderPopoverContent(): void {
 
   const active = resolveActiveDisplayAccount();
   const vault = getLatestVault();
+  const switchingSupported = isAccountSwitchingSupported(vault);
   const appEmail = (vault.appCurrentEmail || active.email || '').trim().toLowerCase();
   const cliEmail = (vault.cliCurrentEmail || '').trim().toLowerCase();
+
+  if (!isSwitching) {
+    setPopoverFooterTip(getDefaultFooterTip(vault), false);
+  }
 
   const sortedAccounts = sortAccountsForDisplay(
     vault.accounts,
@@ -443,10 +458,17 @@ function renderPopoverContent(): void {
   );
 
   if (sortedAccounts.length === 0) {
-    listEl.innerHTML = `
+    listEl.innerHTML = switchingSupported
+      ? `
       <div class="ag-gaccount-empty">
         <span>Loading accounts...</span><br/>
         <span class="ag-gaccount-empty-sub">Connecting to local credential vault...</span>
+      </div>
+    `
+      : `
+      <div class="ag-gaccount-empty">
+        <span>No active account detected</span><br/>
+        <span class="ag-gaccount-empty-sub">Sign in to Antigravity to view active account & quota.</span>
       </div>
     `;
     return;
@@ -478,24 +500,28 @@ function renderPopoverContent(): void {
       const safeEmail = escapeHtml(acc.email);
       const safeName = escapeHtml(name);
       const hasCredential = acc.hasCredential !== false;
+      const canSwitch = switchingSupported && !isAppActive && hasCredential;
+      const canDelete = switchingSupported && !isAppActive && hasCredential;
       const avatarHtml = renderAvatarHtml(avatarUrl, acc.email, isAccountPro, 'item');
       const tagsHtml = renderItemTagsHtml({
         planLabel,
         clients: effectiveClients,
-        hasCredential
+        showReadOnlyTag: switchingSupported && !hasCredential
       });
       const quotaHtml = renderAccountQuotaHtml(acc.quota, isAppActive);
 
       const itemTitle = isAppActive
         ? `${safeEmail} (Active in App)`
-        : hasCredential
-          ? `Switch App to ${safeEmail}`
-          : `${safeEmail} (CLI session only — log in via App once to save switchable token)`;
+        : !switchingSupported
+          ? `${safeEmail} (Read-only — account switching is only supported on macOS)`
+          : hasCredential
+            ? `Switch App to ${safeEmail}`
+            : `${safeEmail} (CLI session only — log in via App once to save switchable token)`;
 
       const classes = [
         'ag-gaccount-item',
         isAppActive ? 'ag-gaccount-item-current' : '',
-        hasCredential ? '' : 'ag-gaccount-item-readonly'
+        !isAppActive && !canSwitch ? 'ag-gaccount-item-readonly' : ''
       ]
         .filter(Boolean)
         .join(' ');
@@ -512,7 +538,7 @@ function renderPopoverContent(): void {
               </div>
             </div>
             <div class="ag-gaccount-item-right">
-              ${!isAppActive && hasCredential ? `<button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>` : ''}
+              ${canDelete ? `<button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>` : ''}
             </div>
           </div>
           ${quotaHtml}
@@ -520,6 +546,10 @@ function renderPopoverContent(): void {
       `;
     })
     .join('');
+
+  if (!switchingSupported) {
+    return;
+  }
 
   // Bind click for switching
   listEl.querySelectorAll('.ag-gaccount-item').forEach((item) => {
@@ -548,6 +578,7 @@ function renderPopoverContent(): void {
 }
 
 function triggerSwitchAccount(email: string, target?: AccountClientSource | 'both'): void {
+  if (!isAccountSwitchingSupported()) return;
   isSwitching = true;
   cachedLiveProfile = null;
   const popover = document.getElementById('ag-gaccount-popover');
@@ -571,6 +602,12 @@ function triggerSwitchAccount(email: string, target?: AccountClientSource | 'bot
 
 const DEFAULT_FOOTER_TIP =
   'App & CLI accounts are tracked independently; App logins save tokens.';
+const READONLY_FOOTER_TIP =
+  'Account switching is only supported on macOS. Viewing active account & quota.';
+
+function getDefaultFooterTip(vault: AccountsVaultPayload = getLatestVault()): string {
+  return isAccountSwitchingSupported(vault) ? DEFAULT_FOOTER_TIP : READONLY_FOOTER_TIP;
+}
 
 function setPopoverFooterTip(text: string, isError = false): void {
   const tipEl = document.getElementById('ag-gaccount-footer-tip');
@@ -594,7 +631,7 @@ function openPopover(): void {
   isPopoverOpen = true;
   if (!isSwitching) {
     hideSwitchLoadingOverlay();
-    setPopoverFooterTip(DEFAULT_FOOTER_TIP, false);
+    setPopoverFooterTip(getDefaultFooterTip(), false);
   }
   triggerBtn.setAttribute('aria-expanded', 'true');
   sendAccountAction('list');
@@ -668,7 +705,7 @@ function ensurePopoverDom(): void {
     </div>
 
     <div class="ag-gaccount-footer-tip" id="ag-gaccount-footer-tip">
-      ${DEFAULT_FOOTER_TIP}
+      ${getDefaultFooterTip()}
     </div>
   `;
 
@@ -774,7 +811,8 @@ export function mountSidebarAccountButton(): void {
 /**
  * Global receiver called by Sidecar via CDP Runtime.evaluate
  */
-export function initHostAccountBridge(): void {
+export function initHostAccountBridge(platform = 'darwin'): void {
+  runtimePlatform = platform;
   const win = window as any;
   if (win.__ag_account_probe_interval) {
     clearInterval(win.__ag_account_probe_interval);
@@ -799,7 +837,7 @@ export function initHostAccountBridge(): void {
     if (res && res.ok === false) {
       setPopoverFooterTip(res.error || 'Failed to switch account.', true);
     } else if (res && res.ok === true && !res.reloaded) {
-      setPopoverFooterTip(DEFAULT_FOOTER_TIP, false);
+      setPopoverFooterTip(getDefaultFooterTip(), false);
     }
   };
 

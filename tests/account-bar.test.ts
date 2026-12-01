@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+  isAccountSwitchingSupported,
   probeAndSyncProfile,
   renderAccountQuotaHtml,
   resolveActiveDisplayAccount
@@ -212,5 +213,22 @@ describe('AccountBar SSOT Display Resolution', () => {
     expect(inactiveCalibratedHtml).not.toContain('ag-gaccount-quota-bar');
 
     expect(renderAccountQuotaHtml(undefined, false)).toBe('');
+  });
+
+  test('isAccountSwitchingSupported respects payload flag and platform default', () => {
+    expect(
+      isAccountSwitchingSupported({
+        currentEmail: null,
+        switchingSupported: false,
+        accounts: []
+      })
+    ).toBe(false);
+    expect(
+      isAccountSwitchingSupported({
+        currentEmail: null,
+        switchingSupported: true,
+        accounts: []
+      })
+    ).toBe(true);
   });
 });

@@ -528,4 +528,67 @@ describe('AccountVault Unit Tests', () => {
     expect(inactiveItem.quota?.fiveHourFraction).toBeUndefined();
     expect((inactiveItem.quota as any).history).toBeUndefined();
   });
+
+  test('non-macOS platforms expose read-only App & CLI accounts and block switching/saving/deleting', () => {
+    const fakeCliLogPath = path.join(tempDir, 'cli.log');
+    fs.writeFileSync(
+      fakeAppStoragePath,
+      JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'win-app@example.com' })
+    );
+    fs.writeFileSync(
+      fakeCliLogPath,
+      'I1126 13:12:02.098428 268 server_oauth.go:226] OAuth: authenticated successfully as win-cli@example.com\n'
+    );
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      cliLogPath: fakeCliLogPath,
+      platform: 'win32'
+    });
+
+    expect(vault.isSwitchingSupported()).toBe(false);
+
+    const list = vault.listAccounts();
+    expect(list.switchingSupported).toBe(false);
+    expect(list.currentEmail).toBe('win-app@example.com');
+    expect(list.appCurrentEmail).toBe('win-app@example.com');
+    expect(list.cliCurrentEmail).toBe('win-cli@example.com');
+    expect(list.accounts.map((a) => a.email)).toEqual([
+      'win-app@example.com',
+      'win-cli@example.com'
+    ]);
+    expect(list.accounts.every((a) => a.hasCredential === false)).toBe(true);
+
+    expect(() => vault.saveCurrentAccount('app')).toThrow(/only supported on macOS/);
+    expect(() => vault.switchAccount('win-cli@example.com', 'app')).toThrow(/only supported on macOS/);
+    expect(() => vault.deleteAccount('win-cli@example.com')).toThrow(/only supported on macOS/);
+    expect(vault.syncProfile({ email: 'win-app@example.com', displayName: 'Win User' })).toBe(false);
+  });
+
+  test('non-macOS deduplicates shared App and CLI active email in read-only list', () => {
+    const fakeCliLogPath = path.join(tempDir, 'cli.log');
+    fs.writeFileSync(
+      fakeAppStoragePath,
+      JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'shared@example.com' })
+    );
+    fs.writeFileSync(
+      fakeCliLogPath,
+      'I1126 13:12:02.098428 268 server_oauth.go:226] OAuth: authenticated successfully as shared@example.com\n'
+    );
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      cliLogPath: fakeCliLogPath,
+      platform: 'linux'
+    });
+
+    const list = vault.listAccounts();
+    expect(list.switchingSupported).toBe(false);
+    expect(list.accounts.length).toBe(1);
+    expect(list.accounts[0].email).toBe('shared@example.com');
+    expect(list.accounts[0].activeClients).toEqual(['app', 'cli']);
+    expect(list.accounts[0].hasCredential).toBe(false);
+  });
 });

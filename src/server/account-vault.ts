@@ -44,6 +44,7 @@ export interface AccountVaultListResult {
   appCurrentEmail: string | null;
   cliCurrentEmail: string | null;
   runtimeSource: AccountClientSource;
+  switchingSupported?: boolean;
   accounts: AccountSummaryDTO[];
 }
 
@@ -61,6 +62,7 @@ export interface AccountVaultOptions {
   cliLogPath?: string;
   runtimeSource?: AccountClientSource;
   allowCliKeychainRead?: boolean;
+  platform?: NodeJS.Platform;
   execKeychainCmd?: (args: string[]) => string;
 }
 
@@ -102,6 +104,8 @@ export class AccountVault {
   private readonly cliLogPath: string;
   private readonly runtimeSource: AccountClientSource;
   private readonly allowCliKeychainRead: boolean;
+  private readonly platform: NodeJS.Platform;
+  private readonly switchingSupported: boolean;
   private readonly execKeychain: (args: string[]) => string;
 
   constructor(options?: AccountVaultOptions) {
@@ -121,12 +125,14 @@ export class AccountVault {
       options?.allowCliKeychainRead ??
       (process.env.AURA_DISABLE_CLI_KEYCHAIN_READ !== '1' &&
         process.env.AURA_ENABLE_CLI_KEYCHAIN_READ !== '0');
+    this.platform = options?.platform ?? process.platform;
+    this.switchingSupported = Boolean(options?.execKeychainCmd) || this.platform === 'darwin';
 
     this.execKeychain =
       options?.execKeychainCmd ||
       ((args: string[]) => {
-        if (process.platform !== 'darwin') {
-          throw new Error(`Keychain integration is currently only supported on macOS (current: ${process.platform})`);
+        if (this.platform !== 'darwin') {
+          throw new Error(`Account switching is only supported on macOS (current: ${this.platform})`);
         }
         return execFileSync('/usr/bin/security', args, {
           encoding: 'utf8',
@@ -134,6 +140,16 @@ export class AccountVault {
           timeout: 2500
         });
       });
+  }
+
+  public isSwitchingSupported(): boolean {
+    return this.switchingSupported;
+  }
+
+  private assertSwitchingSupported(): void {
+    if (!this.switchingSupported) {
+      throw new Error(`Account switching is only supported on macOS (current: ${this.platform}).`);
+    }
   }
 
   public getVaultPath(): string {
@@ -267,7 +283,7 @@ export class AccountVault {
     source: AccountClientSource = this.runtimeSource
   ): { email: string; payload: string } | null {
     if (source === 'cli') {
-      if (this.allowCliKeychainRead) {
+      if (this.switchingSupported && this.allowCliKeychainRead) {
         const cliKeychain = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE.cli);
         if (cliKeychain) return cliKeychain;
       }
@@ -278,8 +294,10 @@ export class AccountVault {
       return null;
     }
 
-    const appKeychain = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE.app);
-    if (appKeychain) return appKeychain;
+    if (this.switchingSupported) {
+      const appKeychain = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE.app);
+      if (appKeychain) return appKeychain;
+    }
 
     const appUsername = readAccountFromStorageFile(this.appStoragePath);
     if (appUsername) {
@@ -323,6 +341,7 @@ export class AccountVault {
     success: boolean;
     email: string;
   } {
+    this.assertSwitchingSupported();
     const current = this.getCurrentKeychainAccount(source);
     if (!current || !current.email || !current.payload) {
       throw new Error(`No active Antigravity credentials found in ${source} Keychain to save.`);
@@ -417,25 +436,27 @@ export class AccountVault {
       };
     });
 
-    // Surface an active CLI-only account that does not yet have a stored payload in vault
-    if (
-      cliCurrentEmail &&
-      !accounts.some((a) => a.email.toLowerCase() === cliCurrentEmail.toLowerCase())
-    ) {
-      const cal = calibratedPlans[cliCurrentEmail.toLowerCase()];
-      accounts.push({
-        email: cliCurrentEmail,
-        displayName: deriveDisplayName(cliCurrentEmail),
-        isPro: cal?.isPro,
-        planName: cal?.planName,
-        savedAt: now,
-        lastUsedAt: now,
-        isCurrent: Boolean(
-          currentEmail && cliCurrentEmail.toLowerCase() === currentEmail.toLowerCase()
-        ),
-        activeClients: resolveActiveClients(cliCurrentEmail),
-        hasCredential: false
-      });
+    // Surface active App/CLI accounts that do not yet have a stored payload in vault as read-only entries
+    for (const activeEmail of [appCurrentEmail, cliCurrentEmail]) {
+      if (
+        activeEmail &&
+        !accounts.some((a) => a.email.toLowerCase() === activeEmail.toLowerCase())
+      ) {
+        const cal = calibratedPlans[activeEmail.toLowerCase()];
+        accounts.push({
+          email: activeEmail,
+          displayName: deriveDisplayName(activeEmail),
+          isPro: cal?.isPro,
+          planName: cal?.planName,
+          savedAt: now,
+          lastUsedAt: now,
+          isCurrent: Boolean(
+            currentEmail && activeEmail.toLowerCase() === currentEmail.toLowerCase()
+          ),
+          activeClients: resolveActiveClients(activeEmail),
+          hasCredential: false
+        });
+      }
     }
 
     const sortedAccounts = sortAccountsForDisplay(accounts, appCurrentEmail, cliCurrentEmail);
@@ -445,6 +466,7 @@ export class AccountVault {
       appCurrentEmail,
       cliCurrentEmail,
       runtimeSource: this.runtimeSource,
+      switchingSupported: this.switchingSupported,
       accounts: sortedAccounts
     };
   }
@@ -461,7 +483,7 @@ export class AccountVault {
     const vault = this.loadVault();
     let key = this.findSavedAccountKey(vault, trimmed);
 
-    if (!key) {
+    if (!key && this.switchingSupported) {
       try {
         this.saveCurrentAccount('app');
       } catch {}
@@ -528,6 +550,7 @@ export class AccountVault {
     targetEmail: string,
     target: AccountSwitchTarget = this.runtimeSource
   ): AccountSwitchResult {
+    this.assertSwitchingSupported();
     const trimmed = targetEmail.trim();
     if (!trimmed) {
       throw new Error('Target email must not be empty.');
@@ -590,6 +613,7 @@ export class AccountVault {
   }
 
   public deleteAccount(email: string): { success: boolean; email: string } {
+    this.assertSwitchingSupported();
     const trimmed = email.trim();
     const vault = this.loadVault();
     const key = this.findSavedAccountKey(vault, trimmed);

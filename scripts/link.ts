@@ -51,7 +51,8 @@ if (fs.existsSync(targetLink)) {
 }
 
 try {
-  fs.symlinkSync(distPath, targetLink, 'dir');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(distPath, targetLink, linkType);
   console.log(`[Aura Link] Successfully linked ${target.displayName} plugin: ${targetLink} -> ${distPath}`);
   console.log(`[Aura Link] Please restart ${target.displayName} to load the plugin.`);
 } catch (err) {
