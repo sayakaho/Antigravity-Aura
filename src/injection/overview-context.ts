@@ -1,4 +1,5 @@
 import {
+  applyLiveContextTotals,
   CONTEXT_CATEGORY_COLORS,
   CONTEXT_CATEGORY_ORDER,
   getContextCategoryLabels
@@ -25,7 +26,6 @@ interface OverviewContextLocale {
   drawerMcp: string;
   drawerSkills: string;
   drawerAgents: string;
-  drawerMessages: string;
   cacheTitle: string;
   cacheNow: string;
   cacheSession: string;
@@ -45,7 +45,6 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP servers',
     drawerSkills: 'Skills',
     drawerAgents: 'Custom agents',
-    drawerMessages: 'Heaviest turns',
     cacheTitle: 'Cache hit',
     cacheNow: 'Latest',
     cacheSession: 'Session',
@@ -63,7 +62,6 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP 服务',
     drawerSkills: '已装载技能',
     drawerAgents: '子代理',
-    drawerMessages: '高占用消息',
     cacheTitle: '缓存命中',
     cacheNow: '最近一次',
     cacheSession: '会话累计',
@@ -81,7 +79,6 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP サーバー',
     drawerSkills: 'スキル',
     drawerAgents: 'カスタムエージェント',
-    drawerMessages: '消費量の多いメッセージ',
     cacheTitle: 'キャッシュヒット',
     cacheNow: '直近',
     cacheSession: 'セッション累計',
@@ -99,7 +96,6 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP 서버',
     drawerSkills: '스킬',
     drawerAgents: '커스텀 에이전트',
-    drawerMessages: '상위 점유 메시지',
     cacheTitle: '캐시 적중',
     cacheNow: '최근',
     cacheSession: '세션 누적',
@@ -262,16 +258,6 @@ function buildDrawers(
     });
   }
 
-  const chatMsgs = byKey.get('chat_messages');
-  if (chatMsgs && chatMsgs.items.length > 0) {
-    drawers.push({
-      key: 'drawer:messages',
-      label: t.drawerMessages,
-      count: chatMsgs.items.length,
-      items: chatMsgs.items.slice(0, 8).map((item) => ({ name: item.name, tokens: item.tokens }))
-    });
-  }
-
   return drawers;
 }
 
@@ -372,7 +358,6 @@ function buildHealthStripSvg(tiers: CacheHealthSummary['tiers']): string {
 export function buildCacheHtml(cache: CacheCardInput, t: OverviewContextLocale): string {
   const { health } = cache;
   if (health.hits.length === 0) return '';
-  const lastTone = hitToneClass(cache.lastHitPct);
   const sessionTone = hitToneClass(cache.sessionHitPct);
   const defaultReadout = `${t.cacheNow} ${cache.lastHitPct.toFixed(1)}% · ${t.cacheSession} ${cache.sessionHitPct.toFixed(1)}%`;
   const breaksBadge =
@@ -384,15 +369,14 @@ export function buildCacheHtml(cache: CacheCardInput, t: OverviewContextLocale):
     `<div class="ag-ov-ctx-cache">`,
     `<div class="ag-ov-ctx-cache-head">`,
     `<span class="ag-ov-ctx-cache-title">${escapeHtml(t.cacheTitle)}</span>`,
-    `<span class="ag-ov-ctx-cache-val ${lastTone}">${cache.lastHitPct.toFixed(1)}%</span>`,
     breaksBadge,
+    `<span class="ag-ov-ctx-cache-readout" data-ag-default="${escapeHtml(defaultReadout)}" data-ag-default-tone="${sessionTone}"><span class="${sessionTone}">${escapeHtml(defaultReadout)}</span></span>`,
     `</div>`,
     `<div class="ag-ov-ctx-cache-chart" data-ag-cache-hits="${health.hits.join(',')}" data-ag-cache-tiers="${health.tiers.join(',')}" data-ag-cache-turns="${health.turnCount}">`,
     buildSparklineSvg(health.hits),
     buildHealthStripSvg(health.tiers),
     `<span class="ag-ov-ctx-cache-cursor"></span>`,
     `</div>`,
-    `<div class="ag-ov-ctx-cache-readout" data-ag-default="${escapeHtml(defaultReadout)}"><span class="${sessionTone}">${escapeHtml(defaultReadout)}</span></div>`,
     `</div>`
   ].join('');
 }
@@ -520,7 +504,6 @@ export function buildOverviewContextHtml(
     `<div class="ag-ov-ctx-summary"><span class="ag-ov-ctx-used">${escapeHtml(summaryLeft)}</span><span class="ag-ov-ctx-ratio">${escapeHtml(summaryRight)}</span></div>`,
     `<div class="ag-ov-ctx-bar" role="img" aria-label="${escapeHtml(summaryLeft)}">${barSegmentsHtml}</div>`,
     `<div class="ag-ov-ctx-rows">${catRowsHtml}</div>`,
-    `<div class="ag-ov-ctx-divider"></div>`,
     freeRowHtml,
     cacheHtml,
     drawersHtml,
@@ -548,7 +531,9 @@ export function renderOverviewContextSection(payload?: LiveMetricsPayload | null
       ? activeMetrics
       : null;
 
-  const breakdown = validMetrics?.contextBreakdown ?? null;
+  const breakdown = validMetrics?.contextBreakdown
+    ? applyLiveContextTotals(validMetrics.contextBreakdown, validMetrics.ctxTok, validMetrics.ctxPct)
+    : null;
   const cacheInput: CacheCardInput | null =
     validMetrics?.cacheHealth &&
     typeof validMetrics.lastCacheHitPct === 'number' &&
@@ -560,7 +545,7 @@ export function renderOverviewContextSection(payload?: LiveMetricsPayload | null
         }
       : null;
   const expandedSig = Array.from(state.expandedKeys).sort().join(',');
-  const sig = `${validMetrics?.cascadeId ?? ''}|${validMetrics?.sig ?? ''}|${state.language}|${state.collapsed ? '1' : '0'}|${expandedSig}`;
+  const sig = `${validMetrics?.cascadeId ?? ''}|${validMetrics?.sig ?? ''}|${validMetrics?.ctxTok ?? ''}|${validMetrics?.ctxPct ?? ''}|${breakdown?.limitTokens ?? ''}|${state.language}|${state.collapsed ? '1' : '0'}|${expandedSig}`;
 
   let section = document.getElementById(OVERVIEW_CONTEXT_SECTION_ID);
   if (!section) {
@@ -815,7 +800,13 @@ function bindSectionInteractions(): void {
     if (related && chart.contains(related)) return;
     const readout = chart.parentElement?.querySelector<HTMLElement>('.ag-ov-ctx-cache-readout');
     const cursor = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-cursor');
-    if (readout) readout.textContent = readout.getAttribute('data-ag-default') || '';
+    if (readout) {
+      const defaultText = readout.getAttribute('data-ag-default') || '';
+      const defaultTone = readout.getAttribute('data-ag-default-tone') || '';
+      readout.innerHTML = defaultTone
+        ? `<span class="${escapeHtml(defaultTone)}">${escapeHtml(defaultText)}</span>`
+        : escapeHtml(defaultText);
+    }
     if (cursor) cursor.style.opacity = '0';
   };
 

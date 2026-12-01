@@ -1,4 +1,4 @@
-import type { AuraConfig, ContextCategoryKey } from '../types';
+import type { AuraConfig, ContextBreakdownData, ContextCategoryKey } from '../types';
 
 export const CONTEXT_CATEGORY_COLORS: Record<ContextCategoryKey, string> = {
   mcp_tools: '#3B82F6',
@@ -78,4 +78,29 @@ export function getContextCategoryLabels(
     return CONTEXT_CATEGORY_LABELS[language];
   }
   return CONTEXT_CATEGORY_LABELS.default;
+}
+
+/** 将本地估算明细的占用与余量对齐到 API 实测总上下文（`ctxTok`） */
+export function applyLiveContextTotals(
+  breakdown: ContextBreakdownData,
+  ctxTok?: number,
+  ctxPct?: number
+): ContextBreakdownData {
+  if (typeof ctxTok !== 'number' || !Number.isFinite(ctxTok) || ctxTok <= 0) {
+    return breakdown;
+  }
+  const limitTokens = breakdown.limitTokens;
+  const freeTokens = Math.max(0, limitTokens - ctxTok);
+  const usedPct =
+    typeof ctxPct === 'number' && Number.isFinite(ctxPct)
+      ? Math.max(0, Math.round(ctxPct))
+      : limitTokens > 0
+        ? Math.round((ctxTok / limitTokens) * 100)
+        : 0;
+  return {
+    ...breakdown,
+    usedTokens: ctxTok,
+    freeTokens,
+    usedPct
+  };
 }

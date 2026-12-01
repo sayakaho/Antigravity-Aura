@@ -3,6 +3,7 @@ import {
   buildOverviewContextHtml,
   formatContextTokens
 } from '../src/injection/overview-context';
+import { applyLiveContextTotals } from '../src/shared/context-meta';
 import { summarizeCacheHealth } from '../src/shared/cache-health';
 import type { ContextBreakdownData } from '../src/types';
 
@@ -53,8 +54,15 @@ describe('overview context card', () => {
     expect(html).toContain('360.3K');
     expect((html.match(/ag-ov-ctx-seg"/g) ?? []).length).toBe(2);
     expect(html).not.toContain('ag-ov-ctx-sublist');
+    expect(html).not.toContain('ag-ov-ctx-divider');
+    expect(html).not.toContain('Heaviest turns');
+    expect(html).not.toContain('drawer:messages');
+    expect(html).toContain('drawer:mcp');
+    expect(html).toContain('drawer:tools');
+    expect(html).toContain('drawer:skills');
+    expect(html).toContain('drawer:agents');
 
-    const withAllCategories: ContextBreakdownData = {
+    const withChat: ContextBreakdownData = {
       ...sample,
       categories: [
         ...sample.categories,
@@ -108,13 +116,38 @@ describe('overview context card', () => {
         }
       ]
     };
-    const fullHtml = buildOverviewContextHtml(withAllCategories, 'default', false, new Set());
-    expect(fullHtml).toContain('drawer:prompt');
-    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Rules"');
-    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Skills"');
-    expect(fullHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Plugins"');
-    expect(fullHtml).toContain('<div class="ag-ov-ctx-row"><span class="ag-ov-ctx-dot" style="background-color:#D97757"></span><span class="ag-ov-ctx-lbl">Chat messages</span>');
-    expect(fullHtml).not.toContain('cat:chat_messages');
+    const chatHtml = buildOverviewContextHtml(withChat, 'default', false, new Set());
+    expect(chatHtml).toContain('drawer:prompt');
+    expect(chatHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Rules"');
+    expect(chatHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Skills"');
+    expect(chatHtml).toContain('data-ag-ctx-action="open-settings" data-ag-ctx-section="Plugins"');
+    expect(chatHtml).toContain('<div class="ag-ov-ctx-row"><span class="ag-ov-ctx-dot" style="background-color:#D97757"></span><span class="ag-ov-ctx-lbl">Chat messages</span>');
+    expect(chatHtml).not.toContain('cat:chat_messages');
+    expect(chatHtml).not.toContain('drawer:messages');
+    expect(chatHtml).not.toContain('Heaviest turns');
+  });
+
+  test('unifies context usage, pct and free space with live API ctxTok/ctxPct', () => {
+    const localHeavy: ContextBreakdownData = {
+      ...sample,
+      usedTokens: 173_100,
+      limitTokens: 512_000,
+      freeTokens: 338_900,
+      usedPct: 33.8
+    };
+    const unified = applyLiveContextTotals(localHeavy, 166_000, 32);
+    expect(unified.usedTokens).toBe(166_000);
+    expect(unified.usedPct).toBe(32);
+    expect(unified.freeTokens).toBe(346_000);
+
+    const html = buildOverviewContextHtml(unified, 'default', false, new Set());
+    expect(html).toContain('>32%<');
+    expect(html).toContain('32% used');
+    expect(html).toContain('166K / 512K');
+    expect(html).toContain('346K');
+    expect(html).toContain('67.6%');
+    expect(html).not.toContain('173.1K');
+    expect(html).not.toContain('33.8%');
   });
 
   test('expands lower drawers on demand and escapes names', () => {
@@ -187,6 +220,12 @@ describe('overview cache hit block', () => {
     expect(html).toContain('ag-ov-ctx-strip');
     expect(html).toContain('data-ag-cache-hits="90,95,10,92"');
     expect(html).toContain('Session 71.3%');
+    expect(html).toContain('ag-ov-ctx-cache-head');
+    expect(html).toContain('ag-ov-ctx-cache-readout');
+    expect(html).not.toContain('ag-ov-ctx-cache-val');
+    expect(html.indexOf('ag-ov-ctx-cache-readout')).toBeLessThan(
+      html.indexOf('ag-ov-ctx-cache-chart')
+    );
     expect(buildOverviewContextHtml(sample, 'default', false, new Set(), null)).not.toContain('ag-ov-ctx-cache');
   });
 
