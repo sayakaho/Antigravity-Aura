@@ -2,6 +2,25 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.5.1] - 2026-12-01
+
+### Added
+- **Multi-Source Live Quota Ingest**: `QuotaTracker` now accepts App and CLI snapshots through `POST /api/quota/ingest` and exposes fresh read views over `GET /api/quota/live`, with mirror-only isolation so ingested CLI data never overwrites IDE-owned calibration. The App Sidecar and the `:51980` core server sync bidirectionally.
+- **Native CLI Quota Bridge**: Bundled a `SessionStart` keepalive hook and an idempotent statusLine wrapper (`bin/cli-statusline-bridge.mjs`) that reports Antigravity CLI quota without altering existing user status line commands. CLI-active accounts now show live quota chips in the account bar and standalone vault views. Opt out with `"cliQuotaBridge": false` or `AURA_CLI_QUOTA_BRIDGE=0`.
+- **`bun run bump` Release Script**: `scripts/version.ts` updates `package.json`, `plugin.json`, and prepends a dated `CHANGELOG.md` section from a single command (`bump 0.5.1`, `bump patch`, `--dry-run`).
+
+### Changed
+- **Cycle-Integral Calibration**: 5h / weekly capacity is now anchored on resetTime-keyed cycle integrals (`recentCycles`) with weighted-median outlier filtering, replacing artificial token/cost upper bounds with per-model-family cost convergence.
+- **Single-Writer Persistence**: The `:51980` core server is the only writer; the Sidecar consumes a read-only store and re-evaluates calibration on pending drain. A 60s async DB flush grace period prevents false baseline resets on delayed local commits.
+- **Release Pipeline as a Gate, Not an Editor**: CI no longer rewrites manifests at build time — it fails when the tag disagrees with `package.json` / `plugin.json`. README version badges now resolve from the latest GitHub Release, so they no longer need hand editing. `package.json` remains the single version source and CI asserts the generated `plugin.json` matches the tag.
+
+### Fixed
+- **Cross-Source Freshness**: CLI snapshots win when App readings are more than 60s stale, calibration and baseline records resolve case-insensitively, and the overview cache is invalidated after an account switch.
+- **Baseline Drift Guards**: Small quota recoveries (≥0.05%) now reset the baseline even without `resetTime`, and external/cross-device drains are held as pending instead of being attributed as local usage.
+- **Physical Lower Bound Persistence**: Extrapolated capacity is written back into `recentCycles` so later aggregation cannot revert a raised lower bound.
+- **Quota Heatmap Accuracy**: 5h / 7d windows that reset without `resetTime` start at `now`, aggregation tolerates +5s step skew, daily cells fall back to the owning account's calibration snapshots, and uncalibrated buckets render as `Calibrating` instead of a fabricated cost.
+- **Robust Ingest Signatures**: Quota signatures bucket `resetTime` to 5-minute intervals and drop sub-second `reset_in_seconds` jitter, so unchanged fractions no longer churn `summaryVersion`.
+
 ## [0.5.0] - 2026-12-01
 
 ### Added

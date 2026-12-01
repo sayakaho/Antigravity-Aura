@@ -90,17 +90,21 @@ jobs:
             IS_PRERELEASE="true"
           fi
 
-          # Sync ephemeral CI manifests when tag encodes a valid SemVer string
+          # The tag is the release authority; manifests must already agree with it.
           if printf '%s' "${VERSION}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$'; then
             node -e '
               const fs = require("node:fs");
-              const nextVer = process.argv[1];
-              for (const file of ["package.json", "plugin.json"]) {
+              const expected = process.argv[1];
+              const mismatched = ["package.json", "plugin.json"].filter((file) => {
                 const json = JSON.parse(fs.readFileSync(file, "utf8"));
-                if (json.version !== nextVer) {
-                  json.version = nextVer;
-                  fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n", "utf8");
-                }
+                return json.version !== expected;
+              });
+              if (mismatched.length > 0) {
+                const seen = mismatched
+                  .map((file) => `${file}=${JSON.parse(fs.readFileSync(file, "utf8")).version}`)
+                  .join(", ");
+                throw new Error(`Manifest version does not match tag ${expected} (${seen}). Run ` +
+                  `\`bun run bump ${expected}\` and commit the result before tagging.`);
               }
             ' "${VERSION}"
           fi

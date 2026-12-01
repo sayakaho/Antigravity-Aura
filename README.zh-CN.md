@@ -6,7 +6,7 @@
 
 **面向 Google Antigravity 与多端 AI Harness 的性能监控 Web 控制台、SQLite 请求分析器与 Anthropic 风格界面套件。**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-7A1F1A.svg)](https://github.com/sayakaho/Antigravity-Aura/releases)
+[![Version](https://img.shields.io/github/v/release/sayakaho/Antigravity-Aura?color=7A1F1A)](https://github.com/sayakaho/Antigravity-Aura/releases)
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
@@ -108,6 +108,10 @@
 
 安装完成后重启 Antigravity 即可加载插件。
 
+### CLI 配额桥接
+
+为了让 Antigravity CLI 的配额与 IDE 配额一并展示，Aura 会在 Sidecar 首次启动时安装 statusLine 包装脚本，并改写 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（可通过 `ANTIGRAVITY_CLI_DATA_DIR` 覆盖路径）。若你原本配置了自定义状态栏命令，会被保留并串联执行。在 `config.json` 中设置 `"cliQuotaBridge": false`，或设置 `AURA_CLI_QUOTA_BRIDGE=0`，然后重启 Antigravity 即可还原原命令并移除桥接。
+
 ### 下载构建产物
 
 1. 去 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 下载最新的 `aura-dashboard-v*.zip`。
@@ -159,7 +163,9 @@ bun run reload
 | `custom.js` | 配置目录 | 启用 `modules.customJs` 后在顶层窗口执行的扩展脚本 |
 | `i18n.override.json` | 配置目录 | 覆盖当前激活语言词典的自定义词条 |
 | `accounts_vault.json` | 配置目录 | Google 多账号快速切换与凭据保险库本地存储 |
-| `account_timeline*.json` / `quota_*.json` | 配置目录 | 运行时自动维护的账号时间线与 5h / 7d 配额差分校准数据 |
+| `account_timeline.json` / `account_timeline.cli.json` | 配置目录 | 运行时自动维护的账号时间线，分别归属 IDE 与 CLI 会话 |
+| `quota_calibration.json` / `quota_baselines.json` | 配置目录 | 5h / 7d 配额容量校准数据与按账号保存的窗口基线 |
+| `bin/cli-statusline-bridge.mjs` | 配置目录 | 自动生成的 statusLine 包装脚本，将 CLI 配额转发到 `/api/quota/ingest` |
 | `aura_requests_index.db` / `aura_analytics_cache_v20.json` | 缓存目录 | 可重建的 SQLite 请求明细索引与聚合分析缓存 |
 | `web/` | 缓存目录 | 导出的静态离线快照包（`index.html` 与分片 JSONP 数据） |
 

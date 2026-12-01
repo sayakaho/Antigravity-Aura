@@ -6,7 +6,7 @@
 
 **Multi-harness AI telemetry Web Console, SQLite request & session inspector, and Claude-inspired interface suite for Google Antigravity.**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-7A1F1A.svg)](https://github.com/sayakaho/Antigravity-Aura/releases)
+[![Version](https://img.shields.io/github/v/release/sayakaho/Antigravity-Aura?color=7A1F1A)](https://github.com/sayakaho/Antigravity-Aura/releases)
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
@@ -108,6 +108,10 @@ Install the Antigravity Aura plugin from https://github.com/sayakaho/Antigravity
 
 Restart Antigravity after installation completes to load the plugin.
 
+### CLI Quota Bridge
+
+To surface Antigravity CLI quota alongside IDE quota, Aura installs a statusLine wrapper on first Sidecar boot and rewrites the `statusLine.command` in `~/.gemini/antigravity-cli/settings.json` (override the location with `ANTIGRAVITY_CLI_DATA_DIR`). Existing custom status line commands are preserved and chained. Disable it with `"cliQuotaBridge": false` in `config.json` or `AURA_CLI_QUOTA_BRIDGE=0`, then restart Antigravity to restore the original command.
+
 ### Release Archive
 
 1. Grab the latest `aura-dashboard-v*.zip` from [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases).
@@ -159,7 +163,9 @@ On first launch, Aura initializes persistent config and cache directories (overr
 | `custom.js` | Config | Top-level window script executed when `modules.customJs` is enabled |
 | `i18n.override.json` | Config | Custom key-value overrides merged over the active locale dictionary |
 | `accounts_vault.json` | Config | Local credential vault and profile metadata for Google multi-account quick switching |
-| `account_timeline*.json` / `quota_*.json` | Config | Auto-managed runtime state for account timelines and differential 5h / 7d quota calibration |
+| `account_timeline.json` / `account_timeline.cli.json` | Config | Auto-managed runtime state attributing IDE and CLI account spans separately |
+| `quota_calibration.json` / `quota_baselines.json` | Config | Differential 5h / 7d quota capacity calibration and per-account window baselines |
+| `bin/cli-statusline-bridge.mjs` | Config | Generated statusLine wrapper forwarding CLI quota to `/api/quota/ingest` |
 | `aura_requests_index.db` / `aura_analytics_cache_v20.json` | Cache | Rebuildable SQLite request index and analytics aggregation cache |
 | `web/` | Cache | Exported static offline snapshot bundle (`index.html` + chunked JSONP data) |
 

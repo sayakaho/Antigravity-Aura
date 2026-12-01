@@ -56,7 +56,10 @@ On first startup, the Sidecar seeds template files from `<plugin_root>/sidecars/
 | `config.json` | Schema-validated master configuration (`AuraConfig`). |
 | `accounts_vault.json` | Persistent snapshot database of saved Google accounts, OAuth tokens, avatars, and membership tiers. |
 | `account_timeline.json` | Temporal intervals tracking active account spans for token usage attribution across sessions. |
+| `account_timeline.cli.json` | CLI-side mirror of account spans so Antigravity CLI sessions are attributed separately from the IDE. |
 | `quota_calibration.json` | Empirical 5h and weekly quota token capacities calibrated against Language Server summary RPCs. |
+| `quota_baselines.json` | Per-account window baselines (5h / weekly) used to diff live usage and detect external drains. |
+| `bin/cli-statusline-bridge.mjs` | Generated statusLine wrapper that forwards `antigravity` CLI quota to `/api/quota/ingest` while transparently chaining any user-defined upstream command. |
 | `custom.css` | User stylesheet appended after built-in styles when `modules.customCss` is `true`. |
 | `i18n.override.json` | Custom JSON dictionary merged on top of active translation dictionaries. |
 | `custom.js` | Top-level window hook evaluated with `(ctx, boot)` when `modules.customJs` is `true`. |
@@ -74,6 +77,11 @@ On first startup, the Sidecar seeds template files from `<plugin_root>/sidecars/
 
 ### Host Resilience & Auto-Healer
 `src/server/host-healer.ts` automatically inspects the Antigravity host `app.asar` on Sidecar boot. If `--remote-debugging-port=0` is missing from `dist/main.js`, it patches the asar in-place in memory, establishing CDP connectivity without requiring terminal command lines or manual tooling.
+
+### CLI Quota Bridge
+The Antigravity CLI reports quota only through its status line, which the IDE Sidecar cannot observe. On boot (and on `SessionStart`) Aura idempotently installs `bin/cli-statusline-bridge.mjs` and rewrites the `statusLine.command` entry in `~/.gemini/antigravity-cli/settings.json` (override with `ANTIGRAVITY_CLI_DATA_DIR`) to route through it:
+- The wrapper posts quota snapshots to `POST /api/quota/ingest` (throttled to 5s, signature-deduped) and, when an upstream command existed, shells out to it so custom status lines keep working.
+- Setting `cliQuotaBridge: false` in `config.json`, or `AURA_CLI_QUOTA_BRIDGE=0`, restores the original command and removes the bridge on the next boot.
 
 ---
 
@@ -119,6 +127,8 @@ The Sidecar listens locally on `ANTIGRAVITY_SIDECAR_WEB_PORT` (standalone fallba
 | :--- | :--- |
 | `GET /api/analytics/overview` | Global token totals, cache efficiency, weighted/P50 TPS, avg TTFT, turn latency, daily/hourly series, model/tool/project distributions. |
 | `GET /api/analytics/session?id=<uuid>` | Step-by-step TPS, TTFT, latency, token counts, and model/tool breakdowns for the target or latest active conversation. |
+| `GET /api/quota/live` | Live quota snapshots ingested from the App and CLI, including freshness timestamps and mirror-only read-view state. |
+| `POST /api/quota/ingest` | Body: `QuotaIngestPayload` (`source`, `email`, plus either `groups[]` or raw CLI `quota`). Deduplicates by signature, reconciles the active account, and invalidates the overview cache. Returns `400` on non-object or incomplete payloads. |
 
 ### Common CLI & `curl` Examples
 
@@ -145,6 +155,11 @@ curl -s -X POST http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/relo
 # Inspect analytics overview or active session metrics
 curl -s http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/analytics/overview
 curl -s http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/analytics/session
+
+# Report a live quota snapshot (the CLI bridge posts this shape; `source` is app or cli)
+curl -s -X POST http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/quota/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"source":"cli","email":"user@example.com","quota":{"gemini-5h":{"remaining_fraction":0.75,"reset_in_seconds":9000}}}'
 ```
 
 ---
@@ -153,11 +168,12 @@ curl -s http://127.0.0.1:${ANTIGRAVITY_SIDECAR_WEB_PORT:-51980}/api/analytics/se
 
 When modifying plugin source code inside the repository rather than editing runtime files in `AURA_CONFIG_DIR`:
 
-- **Single-Bundle Inlining**: `scripts/build.ts` compiles `src/panel/index.ts` and `src/injection/index.ts` in-memory, embeds read-only panel/injection HTML, CSS, JS, and `i18n.json` via `define.__AURA_EMBEDDED_ASSETS__` into `dist/sidecars/dashboard/main.mjs` (`EMBEDDED_ASSETS` returns `null` in unit tests so disk fallback remains active), and copies `src/presets/*` into `dist/sidecars/dashboard/user/`.
+- **Single-Bundle Inlining**: `scripts/build.ts` compiles `src/panel/index.ts` and `src/injection/index.ts` in-memory, embeds read-only panel/injection HTML, CSS, JS, and `i18n.json` via `define.__AURA_EMBEDDED_ASSETS__` into `dist/plugins/antigravity/sidecars/dashboard/main.mjs` (`EMBEDDED_ASSETS` returns `null` in unit tests so disk fallback remains active), and copies `src/presets/*` into `dist/plugins/antigravity/sidecars/dashboard/user/`.
+- **Release Versioning**: `package.json` is the sole version source (`scripts/build.ts` reads it into `define.__AURA_VERSION__`, CI-generated manifests, and the panel cache-bust token). Run `bun run bump <x.y.z|patch|minor|major>` to update `package.json`, `plugin.json`, and prepend a dated `CHANGELOG.md` section; CI rejects any tag whose version disagrees with the manifests. README version badges resolve from the latest GitHub Release, so they need no manual edit.
 - **Unified TPS Contract**: Live telemetry capsule and all Analytics views share the exact same throughput rules in `src/shared/tps.ts` (`stream >= 0.25s` and `rate ∈ (0, 600] tok/s`, otherwise E2E latency; token-weighted aggregations).
 - **Build & Validate Commands**:
   ```bash
   bun run typecheck && bun test && bun run build
-  agy plugin validate ./dist
+  agy plugin validate ./dist/plugins/antigravity
   bun run link:plugin
   ```
