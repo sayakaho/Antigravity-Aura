@@ -340,4 +340,57 @@ describe('CLI Quota Ingest & Bridge', () => {
     expect(clean.ANTIGRAVITY_SIDECAR_WEB_PORT).toBeUndefined();
     expect(clean.ANTIGRAVITY_APP_DATA_DIR).toBeUndefined();
   });
+
+  test('ignores sub-second reset_in_seconds jitter in signature and prefers fresher CLI when app is stale', () => {
+    const storageDir = makeTempDir('aura-qt-jitter-');
+    const tracker = new QuotaTracker({ storageDir, disableLocalLsFetch: true });
+    const email = 'dual@example.com';
+    const t0 = 1_796_200_000_000;
+
+    const first = tracker.ingestQuotaSnapshot({
+      source: 'cli',
+      email,
+      timestamp: t0,
+      quota: {
+        'gemini-5h': { remaining_fraction: 0.75, reset_in_seconds: 10_000 }
+      }
+    });
+    expect(first.accepted).toBe(true);
+    expect(first.changed).toBe(true);
+
+    // 5s later, remaining_fraction is identical and reset_in_seconds ticks down by 5s (+450ms jitter)
+    const jittered = tracker.ingestQuotaSnapshot({
+      source: 'cli',
+      email,
+      timestamp: t0 + 5_450,
+      quota: {
+        'gemini-5h': { remaining_fraction: 0.75, reset_in_seconds: 9_995 }
+      }
+    });
+    expect(jittered.accepted).toBe(true);
+    expect(jittered.changed).toBe(false);
+
+    // Stale app (>60s older than CLI) on same email should yield to fresher CLI snapshot
+    tracker.ingestQuotaSnapshot({
+      source: 'app',
+      email,
+      timestamp: t0,
+      quota: {
+        'gemini-5h': { remaining_fraction: 0.90, reset_in_seconds: 10_000 }
+      }
+    });
+    tracker.ingestQuotaSnapshot({
+      source: 'cli',
+      email,
+      modelId: 'gemini-4-hydrogen',
+      timestamp: t0 + 90_000,
+      quota: {
+        'gemini-5h': { remaining_fraction: 0.62, reset_in_seconds: 9_910 }
+      }
+    });
+
+    const resolved = tracker.resolveLiveSourceForAccount(email, t0 + 90_000);
+    expect(resolved?.sourceKey).toBe('ingest:cli');
+    expect(resolved?.summary?.response?.groups?.[0]?.buckets?.[0]?.remainingFraction).toBe(0.62);
+  });
 });

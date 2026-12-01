@@ -248,4 +248,109 @@ describe('Account Token Consumption & Quota Model', () => {
     expect(todayCell?.fiveHourCost).toBe(30.0);
     expect(todayCell?.sevenDayCost).toBe(110.0);
   });
+
+  test('buildQuotaHeatmapData derives maxCost from daily spend and omits uncalibrated bucket estimates', () => {
+    const fixedNow = new Date('2026-11-15T12:00:00Z');
+    const overview = makeBaseOverview();
+    overview.dailyAccountStats = {
+      '2026-11-14': {
+        'a@example.com': {
+          account: 'a@example.com',
+          cost: 2.0,
+          inTok: 100_000,
+          outTok: 10_000,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 1,
+          conversationIds: ['c1']
+        }
+      },
+      '2026-11-15': {
+        'a@example.com': {
+          account: 'a@example.com',
+          cost: 10.0,
+          inTok: 500_000,
+          outTok: 50_000,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 2,
+          conversationIds: ['c2']
+        }
+      }
+    };
+    overview.accountDistribution = [
+      {
+        account: 'a@example.com',
+        cost: 12.0,
+        totalTokens: 660_000,
+        inputTok: 600_000,
+        outTok: 60_000,
+        cacheRead: 0,
+        thinkTok: 0,
+        requests: 3,
+        conversationCount: 2,
+        isCurrent: true,
+        quotaCapacity: {
+          status: 'calibrated',
+          fiveHourCost: 80.0,
+          sevenDayCost: 240.0
+        }
+      },
+      {
+        account: 'uncalibrated@example.com',
+        cost: 0,
+        totalTokens: 0,
+        inputTok: 0,
+        outTok: 0,
+        cacheRead: 0,
+        thinkTok: 0,
+        requests: 0,
+        conversationCount: 0,
+        isCurrent: false,
+        quotaCapacity: { status: 'calibrating' }
+      }
+    ];
+
+    const heatmap = buildQuotaHeatmapData(overview, fixedNow);
+    // maxCost should be max daily spend ($10.0), not diluted by $80.0 5h quota cap
+    expect(heatmap.maxCost).toBe(10.0);
+    const maxDayCell = heatmap.cells.find((c) => c.date === '2026-11-15');
+    expect(maxDayCell?.level).toBe(4);
+
+    // Uncalibrated account overview must not fabricate $35/$100 defaults
+    const uncalOverview = makeBaseOverview();
+    uncalOverview.dailyAccountStats = {
+      '2026-11-15': {
+        'u@example.com': {
+          account: 'u@example.com',
+          cost: 1.5,
+          inTok: 100_000,
+          outTok: 10_000,
+          cacheRead: 0,
+          thinkTok: 0,
+          requests: 1,
+          conversationIds: ['c3']
+        }
+      }
+    };
+    uncalOverview.accountDistribution = [
+      {
+        account: 'u@example.com',
+        cost: 1.5,
+        totalTokens: 110_000,
+        inputTok: 100_000,
+        outTok: 10_000,
+        cacheRead: 0,
+        thinkTok: 0,
+        requests: 1,
+        conversationCount: 1,
+        isCurrent: true,
+        quotaCapacity: { status: 'calibrating' }
+      }
+    ];
+    const uncalHeatmap = buildQuotaHeatmapData(uncalOverview, fixedNow);
+    const uncalCell = uncalHeatmap.cells.find((c) => c.date === '2026-11-15');
+    expect(uncalCell?.fiveHourCost).toBeUndefined();
+    expect(uncalCell?.sevenDayCost).toBeUndefined();
+  });
 });

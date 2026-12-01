@@ -189,6 +189,7 @@ async function executeAccountSwitch(
           analyticsEngine.getQuotaTracker().fetchUserStatus(true),
           analyticsEngine.getQuotaTracker().fetchQuotaSummary(true)
         ]).then(() => {
+          analyticsEngine.invalidateOverviewCache();
           void cdpManager?.syncAccounts();
         });
       }, opts?.reloadDelayMs ?? 300);

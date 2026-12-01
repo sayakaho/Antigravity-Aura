@@ -869,9 +869,11 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
       }
       arr.push({ ts: st.ts, modelId: st.modelId, tokens: st.tokens, cost: st.cost });
 
-      const prevLatest = latestModelByAccount.get(st.acc);
-      if (!prevLatest || st.ts >= prevLatest.ts) {
-        latestModelByAccount.set(st.acc, { ts: st.ts, modelId: st.modelId });
+      if (st.modelId && st.modelId !== 'unknown') {
+        const prevLatest = latestModelByAccount.get(st.acc);
+        if (!prevLatest || st.ts >= prevLatest.ts) {
+          latestModelByAccount.set(st.acc, { ts: st.ts, modelId: st.modelId });
+        }
       }
     }
   }
@@ -933,16 +935,35 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             ));
 
       if (shouldCalibrate) {
-        const preferredModelId = latestModelByAccount.get(acc)?.modelId || liveSource?.modelId;
+        const cliLiveModelId =
+          liveSource?.sourceKey === 'ingest:cli' &&
+          liveSource.modelId &&
+          liveSource.modelId !== 'unknown'
+            ? liveSource.modelId
+            : undefined;
+        const preferredModelId =
+          cliLiveModelId || latestModelByAccount.get(acc)?.modelId || liveSource?.modelId;
         const quotaWindows = quotaTracker.getActiveQuotaWindows(
           preferredModelId,
           liveSource ? liveSource.summary : undefined
         );
         const activeGroupId = quotaWindows.activeGroupId;
-        const windowStart5hMs = quotaWindows.windowStart5hMs ?? (nowMs - 5 * 3600 * 1000);
-        const windowStartWeeklyMs = quotaWindows.windowStartWeeklyMs ?? (nowMs - 7 * 86400 * 1000);
+        const is5hFullWithoutReset =
+          quotaWindows.windowStart5hMs === undefined &&
+          typeof quotaWindows.frac5h === 'number' &&
+          quotaWindows.frac5h >= 0.9999;
+        const isWeeklyFullWithoutReset =
+          quotaWindows.windowStartWeeklyMs === undefined &&
+          typeof quotaWindows.fracWeekly === 'number' &&
+          quotaWindows.fracWeekly >= 0.9999;
+        const windowStart5hMs =
+          quotaWindows.windowStart5hMs ?? (is5hFullWithoutReset ? nowMs : nowMs - 5 * 3600 * 1000);
+        const windowStartWeeklyMs =
+          quotaWindows.windowStartWeeklyMs ??
+          (isWeeklyFullWithoutReset ? nowMs : nowMs - 7 * 86400 * 1000);
         const windowStart5hSec = Math.floor(windowStart5hMs / 1000);
         const windowStartWeeklySec = Math.floor(windowStartWeeklyMs / 1000);
+        const stepCeilingSec = nowSec + 5;
 
         let tokens5h = 0;
         let cost5h = 0;
@@ -953,11 +974,15 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
         if (accountRecentSteps && accountRecentSteps.length > 0) {
           for (const st of accountRecentSteps) {
             if (!doesModelBelongToQuotaGroup(st.modelId, activeGroupId)) continue;
-            if (st.ts >= windowStart5hSec && st.ts <= nowSec) {
+            if (!is5hFullWithoutReset && st.ts >= windowStart5hSec && st.ts <= stepCeilingSec) {
               tokens5h += st.tokens;
               cost5h += st.cost;
             }
-            if (st.ts >= windowStartWeeklySec && st.ts <= nowSec) {
+            if (
+              !isWeeklyFullWithoutReset &&
+              st.ts >= windowStartWeeklySec &&
+              st.ts <= stepCeilingSec
+            ) {
               tokens7d += st.tokens;
               cost7d += st.cost;
             }
@@ -965,37 +990,37 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
         } else {
           // Fallback for environments without step-level samples (e.g. legacy caches or mock tests).
           // Weight hourly buckets by their overlap with the exact rolling/discrete window to avoid full-hour overcounting.
-          let matchedAny5hHour = false;
           for (const hk of Object.keys(globalHourlyAccountStats)) {
             const st = globalHourlyAccountStats[hk]?.[acc];
             if (!st) continue;
             const { startMs, endMs } = parseHourKeyInterval(hk);
-            const ratio5h = computeIntervalOverlapRatio(startMs, endMs, windowStart5hMs, nowMs);
-            if (ratio5h > 0) {
-              matchedAny5hHour = true;
-              tokens5h += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio5h);
-              cost5h += (st.cost || 0) * ratio5h;
+            if (!is5hFullWithoutReset) {
+              const ratio5h = computeIntervalOverlapRatio(startMs, endMs, windowStart5hMs, nowMs);
+              if (ratio5h > 0) {
+                tokens5h += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio5h);
+                cost5h += (st.cost || 0) * ratio5h;
+              }
             }
-            const ratio7d = computeIntervalOverlapRatio(startMs, endMs, windowStartWeeklyMs, nowMs);
-            if (ratio7d > 0) {
-              tokens7d += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio7d);
-              cost7d += (st.cost || 0) * ratio7d;
-            }
-          }
-
-          if (!matchedAny5hHour) {
-            for (let i = 0; i < 5; i++) {
-              const d = new Date(nowMs - i * 3600 * 1000);
-              const hk = formatLocalDateAndHourKeys(d).hourKey;
-              const st = globalHourlyAccountStats[hk]?.[acc];
-              if (st) {
-                tokens5h += st.inTok + st.outTok + st.cacheRead;
-                cost5h += st.cost || 0;
+            if (!isWeeklyFullWithoutReset) {
+              const ratio7d = computeIntervalOverlapRatio(
+                startMs,
+                endMs,
+                windowStartWeeklyMs,
+                nowMs
+              );
+              if (ratio7d > 0) {
+                tokens7d += Math.round((st.inTok + st.outTok + st.cacheRead) * ratio7d);
+                cost7d += (st.cost || 0) * ratio7d;
               }
             }
           }
 
-          if (tokens7d === 0 && cost7d === 0 && Object.keys(globalDailyAccountStats).length > 0) {
+          if (
+            !isWeeklyFullWithoutReset &&
+            tokens7d === 0 &&
+            cost7d === 0 &&
+            Object.keys(globalDailyAccountStats).length > 0
+          ) {
             const startDateKey = formatLocalDateKey(new Date(windowStartWeeklyMs));
             for (const [dk, dayAccounts] of Object.entries(globalDailyAccountStats)) {
               if (dk >= startDateKey) {

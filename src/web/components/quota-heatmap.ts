@@ -251,9 +251,17 @@ export class AuraQuotaHeatmapElement extends LitElement {
                 ></div>
               `;
             }
+            const cap5hText =
+              typeof cell.fiveHourCost === 'number'
+                ? `5h ~$${cell.fiveHourCost.toFixed(2)}`
+                : '5h Calibrating';
+            const cap7dText =
+              typeof cell.sevenDayCost === 'number'
+                ? `7d ~$${cell.sevenDayCost.toFixed(2)}`
+                : '7d Calibrating';
             const label = cell.hasActivity
-              ? `${cell.date}: $${cell.cost.toFixed(2)}, ${formatCompactNumber(cell.totalTokens)} tokens, 5h ~$${cell.fiveHourCost.toFixed(2)}, 7d ~$${cell.sevenDayCost.toFixed(2)}`
-              : `${cell.date}: ${cell.planName}, 5h ~$${cell.fiveHourCost.toFixed(2)}, 7d ~$${cell.sevenDayCost.toFixed(2)}`;
+              ? `${cell.date}: $${cell.cost.toFixed(2)}, ${formatCompactNumber(cell.totalTokens)} tokens, ${cap5hText}, ${cap7dText}`
+              : `${cell.date}: ${cell.planName}, ${cap5hText}, ${cap7dText}`;
             return html`
               <button
                 type="button"
@@ -300,11 +308,11 @@ export class AuraQuotaHeatmapElement extends LitElement {
                   <div class="tip-divider"></div>
                   <div class="tip-row">
                     <span>5h Quota Bucket</span>
-                    <strong>~$${tip.fiveHourCost.toFixed(2)}</strong>
+                    <strong>${typeof tip.fiveHourCost === 'number' ? `~$${tip.fiveHourCost.toFixed(2)}` : 'Calibrating...'}</strong>
                   </div>
                   <div class="tip-row">
                     <span>7d Quota Bucket</span>
-                    <strong>~$${tip.sevenDayCost.toFixed(2)}</strong>
+                    <strong>${typeof tip.sevenDayCost === 'number' ? `~$${tip.sevenDayCost.toFixed(2)}` : 'Calibrating...'}</strong>
                   </div>
                 `
               : tip.hasSnap
@@ -315,11 +323,11 @@ export class AuraQuotaHeatmapElement extends LitElement {
                     </div>
                     <div class="tip-row">
                       <span>5h Quota Budget</span>
-                      <strong>~$${tip.fiveHourCost.toFixed(2)}</strong>
+                      <strong>${typeof tip.fiveHourCost === 'number' ? `~$${tip.fiveHourCost.toFixed(2)}` : 'Calibrating...'}</strong>
                     </div>
                     <div class="tip-row">
                       <span>7d Quota Budget</span>
-                      <strong>~$${tip.sevenDayCost.toFixed(2)}</strong>
+                      <strong>${typeof tip.sevenDayCost === 'number' ? `~$${tip.sevenDayCost.toFixed(2)}` : 'Calibrating...'}</strong>
                     </div>
                   `
                 : html`

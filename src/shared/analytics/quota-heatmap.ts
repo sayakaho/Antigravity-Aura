@@ -1,3 +1,4 @@
+import { estimateQuotaBucketCost } from '../account-display';
 import { formatLocalDateKey } from '../format';
 import type {
   AccountDailyStat,
@@ -17,8 +18,8 @@ export interface QuotaHeatmapCell {
   outTok: number;
   cacheRead: number;
   requests: number;
-  fiveHourCost: number;
-  sevenDayCost: number;
+  fiveHourCost?: number;
+  sevenDayCost?: number;
   planName: string;
   groupName?: string;
 }
@@ -78,14 +79,6 @@ function resolveSnapshotOnOrBefore(
   return bestBefore || earliest;
 }
 
-function estimateBucketCost(cost?: number, tokens?: number, fallbackCost = 35.0): number {
-  if (typeof cost === 'number') return cost;
-  if (typeof tokens === 'number' && tokens > 0) {
-    return Math.round(((tokens * 0.35) / 1_000_000) * 100) / 100;
-  }
-  return fallbackCost;
-}
-
 /**
  * Builds the 52-week (364-day) capacity and daily quota activity heatmap model.
  */
@@ -142,11 +135,22 @@ export function buildQuotaHeatmapData(
 
   const fallbackHistoryMap = buildMergedHistoryMap(fallbackCapacity?.history || []);
   const accountHistoryMaps = new Map<string, Map<string, CalibrationSnapshot>>();
+  const exactSnapOwnerByDate = new Map<string, string>();
   const exactSnapDates = new Set<string>(fallbackHistoryMap.keys());
+  if (activeAccount) {
+    for (const dk of fallbackHistoryMap.keys()) {
+      exactSnapOwnerByDate.set(dk, activeAccount.account);
+    }
+  }
   for (const [acc, cap] of perAccountCapacities.entries()) {
     const m = buildMergedHistoryMap(cap.history || []);
     accountHistoryMaps.set(acc, m);
-    for (const dk of m.keys()) exactSnapDates.add(dk);
+    for (const dk of m.keys()) {
+      exactSnapDates.add(dk);
+      if (!exactSnapOwnerByDate.has(dk)) {
+        exactSnapOwnerByDate.set(dk, acc);
+      }
+    }
   }
 
   const rawDailyAccountStats = overview?.dailyAccountStats;
@@ -174,6 +178,17 @@ export function buildQuotaHeatmapData(
         if (resolved || accCap) return { snap: resolved, cap: accCap };
       }
     }
+
+    const ownerAcc = exactSnapOwnerByDate.get(dateStr);
+    if (ownerAcc) {
+      const ownerMap = accountHistoryMaps.get(ownerAcc);
+      const ownerCap = perAccountCapacities.get(ownerAcc);
+      const ownerSnap = ownerMap?.get(dateStr);
+      if (ownerSnap || ownerCap) {
+        return { snap: ownerSnap, cap: ownerCap };
+      }
+    }
+
     return {
       snap: resolveSnapshotOnOrBefore(fallbackHistoryMap, dateStr),
       cap: fallbackCapacity
@@ -187,14 +202,9 @@ export function buildQuotaHeatmapData(
   for (let i = 0; i < dayList.length; i++) {
     const dateStr = dayList[i];
     const dayStat = aggDailyStats[dateStr];
-    const ctx = resolveDayContext(dateStr);
-    resolvedContexts[i] = ctx;
-    const snap = fallbackHistoryMap.get(dateStr) || ctx.snap;
+    resolvedContexts[i] = resolveDayContext(dateStr);
     const dayCost = dayStat?.cost || 0;
-    const snapCost =
-      snap?.fiveHourCost || (snap?.fiveHourTokens ? snap.fiveHourTokens / 5_000_000 : 0);
-    const effectiveCost = Math.max(dayCost, snapCost);
-    if (effectiveCost > maxCost) maxCost = effectiveCost;
+    if (dayCost > maxCost) maxCost = dayCost;
   }
   if (maxCost <= 0) maxCost = 10;
 
@@ -211,15 +221,13 @@ export function buildQuotaHeatmapData(
     const hasSnap = exactSnapDates.has(dateStr);
 
     const effectiveCap = contextCap || fallbackCapacity;
-    const fiveHourCost = estimateBucketCost(
+    const fiveHourCost = estimateQuotaBucketCost(
       effectiveSnap?.fiveHourCost ?? effectiveCap?.fiveHourCost,
-      effectiveSnap?.fiveHourTokens ?? effectiveCap?.fiveHourTokens,
-      35.0
+      effectiveSnap?.fiveHourTokens ?? effectiveCap?.fiveHourTokens
     );
-    const sevenDayCost = estimateBucketCost(
+    const sevenDayCost = estimateQuotaBucketCost(
       effectiveSnap?.sevenDayCost ?? effectiveCap?.sevenDayCost,
-      effectiveSnap?.sevenDayTokens ?? effectiveCap?.sevenDayTokens,
-      100.0
+      effectiveSnap?.sevenDayTokens ?? effectiveCap?.sevenDayTokens
     );
     const planName =
       effectiveSnap?.planName ||
@@ -230,7 +238,7 @@ export function buildQuotaHeatmapData(
 
     let level: 0 | 1 | 2 | 3 | 4 = 0;
     if (hasActivity || hasSnap) {
-      const ratio = Math.min(1, Math.max(0.05, cost / maxCost));
+      const ratio = hasActivity ? Math.min(1, Math.max(0.05, cost / maxCost)) : 0.05;
       if (ratio > 0.65) level = 4;
       else if (ratio > 0.4) level = 3;
       else if (ratio > 0.15) level = 2;
@@ -248,8 +256,8 @@ export function buildQuotaHeatmapData(
       outTok,
       cacheRead,
       requests,
-      fiveHourCost,
-      sevenDayCost,
+      ...(fiveHourCost !== undefined ? { fiveHourCost } : {}),
+      ...(sevenDayCost !== undefined ? { sevenDayCost } : {}),
       planName,
       ...(effectiveSnap?.groupName ? { groupName: effectiveSnap.groupName } : {})
     };

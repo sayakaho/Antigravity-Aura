@@ -142,6 +142,25 @@ function spawnUpstream(cmd, stdinBuf) {
   });
 }
 
+function buildQuotaSigPayload(quota) {
+  const out = {};
+  for (const key of Object.keys(quota).sort()) {
+    const entry = quota[key];
+    if (!entry || typeof entry !== 'object') continue;
+    const resetBucket = entry.reset_time
+      ? String(entry.reset_time)
+      : typeof entry.reset_in_seconds === 'number' && Number.isFinite(entry.reset_in_seconds)
+        ? String(Math.round((Date.now() / 1000 + entry.reset_in_seconds) / 300))
+        : '';
+    out[key] = [
+      typeof entry.remaining_fraction === 'number' ? Number(entry.remaining_fraction).toFixed(6) : '',
+      entry.disabled === true ? 1 : 0,
+      resetBucket
+    ];
+  }
+  return JSON.stringify(out);
+}
+
 async function postQuotaIngest(port, rawText) {
   let parsed;
   try {
@@ -161,7 +180,7 @@ async function postQuotaIngest(port, rawText) {
         ? parsed.model.display_name
         : undefined;
   const planTier = typeof parsed.plan_tier === 'string' ? parsed.plan_tier : undefined;
-  const sig = \`\${email.toLowerCase()}|\${modelId || ''}|\${JSON.stringify(quota)}\`;
+  const sig = \`\${email.toLowerCase()}|\${modelId || ''}|\${buildQuotaSigPayload(quota)}\`;
   const stampPath = path.join(os.tmpdir(), \`aura-cli-ingest-\${process.getuid?.() ?? 'u'}.stamp\`);
   if (shouldThrottleIngest(stampPath, sig)) {
     return;

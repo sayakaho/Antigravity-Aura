@@ -21,20 +21,55 @@ export function toCompactAccountQuota(cap?: AccountQuotaCapacity): AccountQuotaD
   };
 }
 
+function isFractionDifferent(a?: number, b?: number): boolean {
+  if (typeof a !== 'number' && typeof b !== 'number') return false;
+  if (typeof a !== 'number' || typeof b !== 'number') return true;
+  return Math.abs(a - b) > 1e-6;
+}
+
 export function enrichAccountsWithQuota(
   vaultResult: AccountVaultListResult,
   analyticsEngine: GlobalAnalyticsEngine,
   opts?: { forceOverview?: boolean }
 ): AccountVaultListResult {
-  const overview = analyticsEngine.getGlobalOverview(Boolean(opts?.forceOverview));
-  const statMap = new Map<string, AccountTokenStat>();
-  for (const stat of overview.accountDistribution || []) {
-    if (stat.account) {
-      statMap.set(stat.account.toLowerCase(), stat);
+  const quotaTracker = analyticsEngine.getQuotaTracker();
+  let overview = analyticsEngine.getGlobalOverview(Boolean(opts?.forceOverview));
+  const buildStatMap = (items: AccountTokenStat[] = []) => {
+    const map = new Map<string, AccountTokenStat>();
+    for (const stat of items) {
+      if (stat.account) {
+        map.set(stat.account.toLowerCase(), stat);
+      }
+    }
+    return map;
+  };
+  let statMap = buildStatMap(overview.accountDistribution);
+
+  if (!opts?.forceOverview) {
+    let needsRefresh = false;
+    for (const acc of vaultResult.accounts) {
+      const liveSource = quotaTracker.resolveLiveSourceForAccount(acc.email);
+      if (!liveSource) continue;
+      const stat = statMap.get(acc.email.toLowerCase());
+      if (!stat?.quotaCapacity) {
+        needsRefresh = true;
+        break;
+      }
+      const liveWin = quotaTracker.getActiveQuotaWindows(liveSource.modelId, liveSource.summary);
+      if (
+        isFractionDifferent(liveWin.frac5h, stat.quotaCapacity.fiveHourFraction) ||
+        isFractionDifferent(liveWin.fracWeekly, stat.quotaCapacity.weeklyFraction)
+      ) {
+        needsRefresh = true;
+        break;
+      }
+    }
+    if (needsRefresh) {
+      overview = analyticsEngine.getGlobalOverview(true);
+      statMap = buildStatMap(overview.accountDistribution);
     }
   }
 
-  const quotaTracker = analyticsEngine.getQuotaTracker();
   const liveLsEmail = quotaTracker.getLatestUserStatus()?.userStatus?.email?.trim().toLowerCase() || null;
   const activeEmails = new Set<string>();
   if (liveLsEmail) activeEmails.add(liveLsEmail);
@@ -61,12 +96,12 @@ export function enrichAccountsWithQuota(
             acc.email,
             stat?.quotaCapacity?.fiveHourUsed ?? 0,
             stat?.quotaCapacity?.sevenDayUsed ?? 0,
-            undefined,
-            undefined,
+            stat?.totalTokens ?? (liveSource ? 0 : undefined),
+            stat?.cost ?? (liveSource ? 0 : undefined),
             stat?.quotaCapacity?.fiveHourUsedCost,
             stat?.quotaCapacity?.sevenDayUsedCost,
             isLiveAccount,
-            undefined,
+            liveSource?.modelId,
             liveSource || undefined
           );
     const quota = toCompactAccountQuota(cap);

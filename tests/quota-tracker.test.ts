@@ -1047,4 +1047,179 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
   });
+
+  test('resets baseline on small quota recovery (<5%) even without resetTime', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-small-recovery-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'recovery@example.com';
+
+    // Prior window ends at 0.96 remaining
+    tracker.recordObservation(account, 10_000_000, 0.96, 0.98, 10.0, 'Gemini Models');
+    // Window resets to 1.00 (+0.04 < 0.05) with resetTime omitted
+    tracker.recordObservation(account, 10_000_000, 1.0, 0.98, 10.0, 'Gemini Models');
+    // New window consumes 5% (1.00 -> 0.95) with 5M tokens, $1.00 -> true capacity is 100M / $20
+    tracker.recordObservation(account, 15_000_000, 0.95, 0.98, 11.0, 'Gemini Models');
+
+    const rec = tracker.getCalibrationRecord(account);
+    expect(rec?.fiveHourTokens).toBe(100_000_000);
+    expect(rec?.fiveHourCost).toBe(20.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('guards against external drain >=2% with sub-threshold local tokens and persists extrapolated physical lower bound', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-ext-lb-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir, externalDrainGraceMs: 60_000 });
+    const account = 'GuardCase@example.com';
+    const t0 = 1_796_100_000_000;
+    const reset5h = new Date(t0 + 4 * 3600_000).toISOString();
+
+    tracker.recordObservation(account, 10_000_000, 0.90, 0.95, 10.0, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      nowMs: t0
+    });
+
+    // External drain of 5% while local had only 20k tokens (< minDeltaTokens 80k) must enter pending grace
+    tracker.recordObservation(account, 10_020_000, 0.85, 0.95, 10.04, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      nowMs: t0 + 1000
+    });
+    expect(tracker.hasPendingDrain(account.toLowerCase())).toBe(true);
+
+    // After grace expires without catch-up, external drain resets baseline cleanly
+    tracker.recordObservation(account, 10_020_000, 0.85, 0.95, 10.04, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      nowMs: t0 + 65_000
+    });
+    expect(tracker.hasPendingDrain(account)).toBe(false);
+    expect(tracker.getCalibrationRecord(account)).toBeUndefined();
+
+    // Case-insensitive calibration record reuse + extrapolated lower bound when currCap >= used but < used / usedFrac
+    tracker.recordObservation(account.toLowerCase(), 11_020_000, 0.80, 0.95, 11.04, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      nowMs: t0 + 70_000
+    });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBe(20.0);
+
+    // At 40% remaining (60% used), usedCost = $18 (< $20 directly, but 18 / 0.60 = $30 physical lower bound!)
+    tracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.40, resetTime: reset5h }
+            ]
+          }
+        ]
+      }
+    });
+    const cap = tracker.getAccountQuotaCapacity(
+      account,
+      18_000_000,
+      18_000_000,
+      undefined,
+      undefined,
+      18.0,
+      18.0,
+      true,
+      'gemini-4-hydrogen'
+    );
+    expect(cap.fiveHourCost).toBe(30.0);
+    expect(cap.fiveHourTokens).toBe(30_000_000);
+
+    // Next cycle with 0 used must not regress below the persisted physical lower bound
+    const capNext = tracker.getAccountQuotaCapacity(account, 0, 0, undefined, undefined, 0, 0, true, 'gemini-4-hydrogen');
+    expect(capNext.fiveHourCost).toBeGreaterThanOrEqual(30.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('reports zero window usage when bucket is 100% full without resetTime and honors live CLI model group', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-full-reset-${Date.now()}-${Math.random()}`);
+    const quotaTracker = new QuotaTracker({ storageDir: tmpDir });
+    const accountTracker = new AccountTracker({
+      storageDir: tmpDir,
+      resolveAuthoritativeAccount: () => 'cli-dev@example.com'
+    });
+
+    const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
+    // CLI reports full 1.0 Gemini bucket without resetTime, while active model is Gemini
+    quotaTracker.ingestQuotaSnapshot({
+      source: 'cli',
+      email: 'cli-dev@example.com',
+      modelId: 'gemini-4-hydrogen',
+      timestamp: nowMs,
+      quota: {
+        'gemini-5h': { remaining_fraction: 1.0 }
+      }
+    });
+
+    const entry: CacheEntry = {
+      sig: 's-full',
+      inTok: 1_000_000,
+      outTok: 100_000,
+      cacheRead: 0,
+      thinkTok: 0,
+      ttft: 1,
+      stream: 1,
+      reqCount: 1,
+      lastModified: nowMs,
+      dailyAccountStats: {
+        '2026-12-01': {
+          'cli-dev@example.com': {
+            account: 'cli-dev@example.com',
+            inTok: 1_000_000,
+            outTok: 100_000,
+            cacheRead: 0,
+            thinkTok: 0,
+            requests: 1,
+            cost: 4.5,
+            conversationIds: ['c-full']
+          }
+        }
+      },
+      recentAccountSteps: [
+        // Step from 2 hours ago (expired window before reset)
+        { ts: nowSec - 7200, acc: 'cli-dev@example.com', modelId: 'gemini-4-hydrogen', tokens: 1_100_000, cost: 4.5 }
+      ]
+    };
+
+    const overview = buildGlobalOverview({
+      summaries: [
+        {
+          conversationId: 'c-full',
+          title: 'Full',
+          stepCount: 1,
+          lastModifiedTime: new Date(nowMs).toISOString(),
+          projectId: 'p1',
+          agentName: '',
+          workspaceUris: '',
+          status: 'done',
+          parentConversationId: '',
+          nestingDepth: 0
+        }
+      ],
+      sessionTree: buildSessionTreeIndex([]),
+      entries: new Map([['c-full', entry]]),
+      accountTracker,
+      quotaTracker,
+      homeDir: tmpDir
+    });
+
+    const acc = overview.accountDistribution?.find((a) => a.account === 'cli-dev@example.com');
+    expect(acc?.quotaCapacity?.fiveHourFraction).toBe(1.0);
+    expect(acc?.quotaCapacity?.fiveHourUsed).toBe(0);
+    expect(acc?.quotaCapacity?.fiveHourUsedCost).toBe(0);
+
+    accountTracker.close();
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
 });

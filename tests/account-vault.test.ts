@@ -591,4 +591,69 @@ describe('AccountVault Unit Tests', () => {
     expect(list.accounts[0].activeClients).toEqual(['app', 'cli']);
     expect(list.accounts[0].hasCredential).toBe(false);
   });
+
+  test('enrichAccountsWithQuota refreshes stale cached overview when live QuotaTracker fractions changed', () => {
+    const qt = new QuotaTracker({ storageDir: tempDir, disableLocalLsFetch: true });
+    qt.setLatestUserStatusForTesting({ userStatus: { email: 'live@example.com' } });
+    qt.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              {
+                bucketId: '5h',
+                displayName: '5h',
+                window: '5h',
+                remainingFraction: 0.42,
+                resetTime: new Date(Date.now() + 3600_000).toISOString()
+              }
+            ]
+          }
+        ]
+      }
+    });
+
+    let calls = 0;
+    const mockEngine = {
+      getGlobalOverview: (force = false) => {
+        calls++;
+        const frac = force ? 0.42 : 0.88;
+        return {
+          accountDistribution: [
+            {
+              account: 'live@example.com',
+              totalTokens: 1000,
+              inputTok: 500,
+              outTok: 500,
+              cacheRead: 0,
+              thinkTok: 0,
+              requests: 1,
+              conversationCount: 1,
+              quotaCapacity: {
+                status: 'calibrated',
+                fiveHourCost: 30,
+                fiveHourFraction: frac
+              }
+            }
+          ]
+        };
+      },
+      getQuotaTracker: () => qt
+    } as any;
+
+    const enriched = enrichAccountsWithQuota(
+      {
+        currentEmail: 'live@example.com',
+        appCurrentEmail: 'live@example.com',
+        cliCurrentEmail: null,
+        runtimeSource: 'app',
+        accounts: [{ email: 'live@example.com', savedAt: 1, lastUsedAt: 2, isCurrent: true }]
+      },
+      mockEngine
+    );
+
+    expect(calls).toBe(2);
+    expect(enriched.accounts[0].quota?.fiveHourFraction).toBe(0.42);
+  });
 });
