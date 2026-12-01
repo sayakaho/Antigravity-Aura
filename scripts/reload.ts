@@ -16,6 +16,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { sanitizeCoreServerEnv } from '../src/server/cli-bridge';
 import { AURA_CACHE_DIR, getFileMtimeSig } from '../src/server/paths';
 import { DEFAULT_AURA_WEB_HOST, resolveAuraWebPort } from '../src/server/web-server';
 import { parseBuildArgs, runBuild } from './build';
@@ -281,12 +282,7 @@ async function main(): Promise<void> {
 
   fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
   const logFd = fs.openSync(LOG_FILE, 'w');
-  const childEnv: Record<string, string | undefined> = {
-    ...process.env,
-    AURA_WEB_PORT: String(opts.port)
-  };
-  delete childEnv.ANTIGRAVITY_SIDECAR_WEB_PORT;
-  delete childEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+  const childEnv = sanitizeCoreServerEnv(process.env, opts.port);
 
   const child = spawn('node', [SERVER_ENTRY, `--port=${opts.port}`, `--host=${opts.host}`], {
     cwd: ROOT_DIR,

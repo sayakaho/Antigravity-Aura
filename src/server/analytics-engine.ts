@@ -219,6 +219,11 @@ export class GlobalAnalyticsEngine {
     return this.revision;
   }
 
+  public invalidateOverviewCache(): void {
+    this.overviewCache.clear();
+    this.revision++;
+  }
+
   public startWatching(debounceMs = 400): void {
     if (this.isWatching) return;
     this.isWatching = true;

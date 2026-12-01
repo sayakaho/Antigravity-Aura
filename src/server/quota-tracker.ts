@@ -3,9 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type {
+  AccountClientSource,
   AccountPlanDetails,
   AccountQuotaCapacity,
   CalibrationSnapshot,
+  CliStatusLineQuotaEntry,
+  LiveQuotaSourceSnapshot,
+  QuotaIngestPayload,
+  QuotaIngestResult,
   QuotaWindowTransition
 } from '../types';
 import { formatLocalDateAndHourKeys } from '../shared/format';
@@ -96,7 +101,32 @@ export interface QuotaTrackerOptions {
   csrfToken?: string;
   fetchTimeoutMs?: number;
   cacheTtlMs?: number;
+  disableLocalLsFetch?: boolean;
+  ingestedSourceTtlMs?: number;
 }
+
+export interface QuotaOverrideSource {
+  sourceKey?: string;
+  summary: RetrieveUserQuotaSummaryResponse | null;
+  userStatus?: GetUserStatusResponse | null;
+  summaryVersion: number;
+  mirrorOnly?: boolean;
+}
+
+interface IngestedQuotaSourceState {
+  source: AccountClientSource;
+  email: string;
+  planTier?: string;
+  modelId?: string;
+  updatedAt: number;
+  summaryVersion: number;
+  signature: string;
+  mirrorOnly: boolean;
+  quotaSummary: RetrieveUserQuotaSummaryResponse;
+  userStatus?: GetUserStatusResponse;
+}
+
+const DEFAULT_INGESTED_SOURCE_TTL_MS = 5 * 60_000;
 
 const MIN_5H_TOKENS = 1_000_000;
 const MAX_5H_TOKENS = 2_000_000_000;
@@ -135,6 +165,208 @@ export function doesModelBelongToQuotaGroup(modelId: string, groupId?: string): 
 function normalizeQuotaGroupKey(groupId?: string): string {
   const g = (groupId || '').trim();
   return g || 'default';
+}
+
+function inferGroupDisplayName(rawKey: string, explicitGroupId?: string, modelId?: string): string {
+  const k = rawKey.toLowerCase();
+  if (k.includes('gemini')) return 'Gemini Models';
+  if (k.includes('claude') || k.includes('gpt') || k.includes('3p') || k.includes('anthropic') || k.includes('openai') || k.includes('oss')) {
+    return 'Claude and GPT models';
+  }
+  if (explicitGroupId?.trim()) return explicitGroupId.trim();
+  if (modelId) {
+    const m = modelId.toLowerCase();
+    if (m.includes('gemini')) return 'Gemini Models';
+    if (m !== 'unknown') return 'Claude and GPT models';
+  }
+  return 'default';
+}
+
+function inferBucketWindow(rawKey: string): '5h' | 'weekly' | null {
+  const k = rawKey.toLowerCase();
+  if (k.includes('5h') || k.includes('five')) return '5h';
+  if (k.includes('week') || k.includes('7d')) return 'weekly';
+  return null;
+}
+
+function extractPlanDetailsFromUserStatus(
+  status?: GetUserStatusResponse | null
+): AccountPlanDetails | undefined {
+  const userStatus = status?.userStatus;
+  const planInfo = userStatus?.planStatus?.planInfo;
+  const userTier = userStatus?.userTier;
+  if (!planInfo?.planName && !userTier?.name && !userTier?.id) {
+    return undefined;
+  }
+  return {
+    planName: planInfo?.planName,
+    teamsTier: planInfo?.teamsTier,
+    monthlyPromptCredits: planInfo?.monthlyPromptCredits,
+    monthlyFlowCredits: planInfo?.monthlyFlowCredits,
+    userTierId: userTier?.id,
+    userTierName: userTier?.name
+  };
+}
+
+function buildQuotaSummarySignature(
+  email: string,
+  summary: RetrieveUserQuotaSummaryResponse
+): string {
+  const groups = summary.response?.groups || [];
+  const parts: string[] = [email.toLowerCase()];
+  for (const g of groups) {
+    const bParts = (g.buckets || []).map(
+      (b) => `${b.window}:${Number(b.remainingFraction).toFixed(6)}:${b.resetTime || ''}`
+    );
+    parts.push(`${g.displayName || g.description || 'default'}[${bParts.join(',')}]`);
+  }
+  return parts.join('|');
+}
+
+function buildUserStatusFromPlan(
+  email: string,
+  planTier?: string,
+  explicitPlanDetails?: AccountPlanDetails
+): GetUserStatusResponse | undefined {
+  const trimmedTier = planTier?.trim();
+  const explicitName = explicitPlanDetails?.planName || explicitPlanDetails?.userTierName;
+  if (!trimmedTier && !explicitName) {
+    return {
+      userStatus: {
+        email
+      }
+    };
+  }
+  const normalizedPlanName =
+    explicitPlanDetails?.planName ||
+    (/ultra/i.test(trimmedTier || '')
+      ? 'Ultra'
+      : /pro/i.test(trimmedTier || '')
+        ? 'Pro'
+        : trimmedTier);
+  return {
+    userStatus: {
+      email,
+      planStatus: {
+        planInfo: {
+          planName: normalizedPlanName,
+          teamsTier: explicitPlanDetails?.teamsTier,
+          monthlyPromptCredits: explicitPlanDetails?.monthlyPromptCredits,
+          monthlyFlowCredits: explicitPlanDetails?.monthlyFlowCredits
+        }
+      },
+      userTier: {
+        id: explicitPlanDetails?.userTierId,
+        name: explicitPlanDetails?.userTierName || trimmedTier || normalizedPlanName
+      }
+    }
+  };
+}
+
+export function normalizeIngestedQuotaPayload(payload: QuotaIngestPayload): {
+  source: AccountClientSource;
+  email: string;
+  observedAt: number;
+  quotaSummary: RetrieveUserQuotaSummaryResponse;
+  userStatus?: GetUserStatusResponse;
+  signature: string;
+} | null {
+  if (!payload || (payload.source !== 'app' && payload.source !== 'cli')) {
+    return null;
+  }
+  const rawEmail = (payload.email || payload.userStatus?.userStatus?.email || '').trim();
+  if (!rawEmail || !rawEmail.includes('@')) {
+    return null;
+  }
+  const observedAt =
+    typeof payload.timestamp === 'number' && Number.isFinite(payload.timestamp) && payload.timestamp > 0
+      ? payload.timestamp
+      : Date.now();
+
+  let quotaSummary: RetrieveUserQuotaSummaryResponse | null = null;
+  if (payload.quotaSummary?.response?.groups && payload.quotaSummary.response.groups.length > 0) {
+    quotaSummary = payload.quotaSummary;
+  } else if (Array.isArray(payload.groups) && payload.groups.length > 0) {
+    const groups: UserQuotaGroup[] = payload.groups
+      .map((g) => ({
+        displayName: g.displayName || payload.activeGroupId || 'default',
+        description: g.description,
+        buckets: (g.buckets || [])
+          .filter(
+            (b) =>
+              typeof b.remainingFraction === 'number' &&
+              Number.isFinite(b.remainingFraction) &&
+              b.remainingFraction >= 0 &&
+              b.remainingFraction <= 1
+          )
+          .map((b) => ({
+            bucketId: b.bucketId || b.window,
+            displayName: b.displayName || b.window,
+            window: b.window,
+            remainingFraction: b.remainingFraction,
+            resetTime: b.resetTime || ''
+          }))
+      }))
+      .filter((g) => g.buckets && g.buckets.length > 0);
+    if (groups.length > 0) {
+      quotaSummary = { response: { groups } };
+    }
+  } else if (payload.quota && typeof payload.quota === 'object') {
+    const grouped = new Map<string, UserQuotaBucket[]>();
+    for (const [key, entry] of Object.entries(payload.quota)) {
+      if (!entry || entry.disabled === true) continue;
+      const e = entry as CliStatusLineQuotaEntry;
+      if (
+        typeof e.remaining_fraction !== 'number' ||
+        !Number.isFinite(e.remaining_fraction) ||
+        e.remaining_fraction < 0 ||
+        e.remaining_fraction > 1
+      ) {
+        continue;
+      }
+      const win = inferBucketWindow(key);
+      if (!win) continue;
+      const groupName = inferGroupDisplayName(key, payload.activeGroupId, payload.modelId);
+      let resetTime = typeof e.reset_time === 'string' ? e.reset_time.trim() : '';
+      if (!resetTime && typeof e.reset_in_seconds === 'number' && Number.isFinite(e.reset_in_seconds) && e.reset_in_seconds > 0) {
+        resetTime = new Date(observedAt + e.reset_in_seconds * 1000).toISOString();
+      }
+      const list = grouped.get(groupName) || [];
+      list.push({
+        bucketId: key,
+        displayName: win === '5h' ? 'Five Hour Limit Remaining' : 'Weekly Limit Remaining',
+        window: win,
+        remainingFraction: e.remaining_fraction,
+        resetTime
+      });
+      grouped.set(groupName, list);
+    }
+    if (grouped.size > 0) {
+      const groups: UserQuotaGroup[] = Array.from(grouped.entries()).map(([displayName, buckets]) => ({
+        displayName,
+        buckets
+      }));
+      quotaSummary = { response: { groups } };
+    }
+  }
+
+  if (!quotaSummary) {
+    return null;
+  }
+
+  const userStatus =
+    payload.userStatus?.userStatus
+      ? payload.userStatus
+      : buildUserStatusFromPlan(rawEmail, payload.planTier, payload.planDetails);
+
+  return {
+    source: payload.source,
+    email: rawEmail,
+    observedAt,
+    quotaSummary,
+    userStatus,
+    signature: buildQuotaSummarySignature(rawEmail, quotaSummary)
+  };
 }
 
 function aggregateStableWindowCapacity(
@@ -334,6 +566,8 @@ export class QuotaTracker {
   private readonly csrfToken: string;
   private readonly fetchTimeoutMs: number;
   private readonly cacheTtlMs: number;
+  private readonly disableLocalLsFetch: boolean;
+  private readonly ingestedSourceTtlMs: number;
 
   private latestQuotaSummary: RetrieveUserQuotaSummaryResponse | null = null;
   private latestUserStatus: GetUserStatusResponse | null = null;
@@ -347,6 +581,7 @@ export class QuotaTracker {
   private readonly calibrations = new Map<string, PersistedCalibrationRecord>();
   private readonly dirtyAccounts = new Set<string>();
   private readonly lastObservedSummaryVersionByAccount = new Map<string, number>();
+  private readonly ingestedSources = new Map<AccountClientSource, IngestedQuotaSourceState>();
 
   constructor(options?: QuotaTrackerOptions) {
     this.storageDir =
@@ -359,12 +594,16 @@ export class QuotaTracker {
     this.csrfToken = options?.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN || '';
     this.fetchTimeoutMs = options?.fetchTimeoutMs || 1500;
     this.cacheTtlMs = options?.cacheTtlMs || 20_000;
+    this.disableLocalLsFetch = Boolean(options?.disableLocalLsFetch);
+    this.ingestedSourceTtlMs = options?.ingestedSourceTtlMs || DEFAULT_INGESTED_SOURCE_TTL_MS;
 
     this.loadCalibrations();
     this.loadBaselines();
-    // Warm up background fetch on startup so first evaluation does not hit uninitialized state
-    void this.fetchQuotaSummary();
-    void this.fetchUserStatus();
+    if (!this.disableLocalLsFetch) {
+      // Warm up background fetch on startup so first evaluation does not hit uninitialized state
+      void this.fetchQuotaSummary();
+      void this.fetchUserStatus();
+    }
   }
 
   public getLatestQuotaSummary(): RetrieveUserQuotaSummaryResponse | null {
@@ -386,24 +625,137 @@ export class QuotaTracker {
     this.lastObservedSummaryVersionByAccount.clear();
   }
 
-  public getLatestPlanDetails(): AccountPlanDetails | undefined {
-    const status = this.latestUserStatus?.userStatus;
-    const planInfo = status?.planStatus?.planInfo;
-    const userTier = status?.userTier;
-    if (!planInfo?.planName && !userTier?.name && !userTier?.id) {
-      return undefined;
+  public ingestQuotaSnapshot(
+    payload: QuotaIngestPayload,
+    opts?: { mirrorOnly?: boolean }
+  ): QuotaIngestResult {
+    const normalized = normalizeIngestedQuotaPayload(payload);
+    if (!normalized) {
+      return {
+        accepted: false,
+        changed: false,
+        email: null,
+        source: payload?.source === 'app' ? 'app' : 'cli'
+      };
     }
+
+    const prev = this.ingestedSources.get(normalized.source);
+    const sameEmail = Boolean(prev && prev.email.toLowerCase() === normalized.email.toLowerCase());
+    const changed = !prev || !sameEmail || prev.signature !== normalized.signature;
+    const nextVersion = prev ? (changed ? prev.summaryVersion + 1 : prev.summaryVersion) : 1;
+
+    const mergedUserStatus =
+      normalized.userStatus?.userStatus?.planStatus?.planInfo?.planName ||
+      normalized.userStatus?.userStatus?.userTier?.name
+        ? normalized.userStatus
+        : sameEmail && prev?.userStatus
+          ? prev.userStatus
+          : normalized.userStatus;
+
+    this.ingestedSources.set(normalized.source, {
+      source: normalized.source,
+      email: normalized.email,
+      planTier: payload.planTier?.trim() || (sameEmail ? prev?.planTier : undefined),
+      modelId: payload.modelId?.trim() || (sameEmail ? prev?.modelId : undefined),
+      updatedAt: normalized.observedAt,
+      summaryVersion: nextVersion,
+      signature: normalized.signature,
+      mirrorOnly: Boolean(opts?.mirrorOnly),
+      quotaSummary: normalized.quotaSummary,
+      userStatus: mergedUserStatus
+    });
+
     return {
-      planName: planInfo?.planName,
-      teamsTier: planInfo?.teamsTier,
-      monthlyPromptCredits: planInfo?.monthlyPromptCredits,
-      monthlyFlowCredits: planInfo?.monthlyFlowCredits,
-      userTierId: userTier?.id,
-      userTierName: userTier?.name
+      accepted: true,
+      changed,
+      email: normalized.email,
+      source: normalized.source
     };
   }
 
-  public getActiveQuotaWindows(preferredModelId?: string): {
+  public getLiveQuotaSources(nowMs = Date.now()): LiveQuotaSourceSnapshot[] {
+    const active: LiveQuotaSourceSnapshot[] = [];
+    for (const [source, state] of this.ingestedSources.entries()) {
+      if (nowMs - state.updatedAt > this.ingestedSourceTtlMs) {
+        this.ingestedSources.delete(source);
+        continue;
+      }
+      active.push({
+        source: state.source,
+        email: state.email,
+        planTier: state.planTier,
+        modelId: state.modelId,
+        updatedAt: state.updatedAt,
+        summaryVersion: state.summaryVersion,
+        quotaSummary: state.quotaSummary,
+        userStatus: state.userStatus
+      });
+    }
+    return active;
+  }
+
+  public getAllLiveQuotaEmails(nowMs = Date.now()): Set<string> {
+    const emails = new Set<string>();
+    const localEmail = this.latestUserStatus?.userStatus?.email?.trim().toLowerCase();
+    if (localEmail) {
+      emails.add(localEmail);
+    }
+    for (const src of this.getLiveQuotaSources(nowMs)) {
+      emails.add(src.email.toLowerCase());
+    }
+    return emails;
+  }
+
+  public resolveLiveSourceForAccount(
+    account: string,
+    nowMs = Date.now()
+  ): QuotaOverrideSource | null {
+    const lower = account.trim().toLowerCase();
+    if (!lower) return null;
+
+    const localEmail = this.latestUserStatus?.userStatus?.email?.trim().toLowerCase();
+    if (localEmail && localEmail === lower && this.latestQuotaSummary) {
+      return {
+        sourceKey: 'local-ls',
+        summary: this.latestQuotaSummary,
+        userStatus: this.latestUserStatus,
+        summaryVersion: this.quotaSummaryVersion,
+        mirrorOnly: false
+      };
+    }
+
+    // Prefer 'app' over 'cli' when both clients are logged into the same account
+    // so only one authoritative stream drives differential calibration.
+    const orderedSources: AccountClientSource[] = ['app', 'cli'];
+    for (const src of orderedSources) {
+      const state = this.ingestedSources.get(src);
+      if (!state) continue;
+      if (nowMs - state.updatedAt > this.ingestedSourceTtlMs) {
+        this.ingestedSources.delete(src);
+        continue;
+      }
+      if (state.email.toLowerCase() === lower) {
+        return {
+          sourceKey: `ingest:${src}`,
+          summary: state.quotaSummary,
+          userStatus: state.userStatus,
+          summaryVersion: state.summaryVersion,
+          mirrorOnly: state.mirrorOnly
+        };
+      }
+    }
+
+    return null;
+  }
+
+  public getLatestPlanDetails(statusOverride?: GetUserStatusResponse | null): AccountPlanDetails | undefined {
+    return extractPlanDetailsFromUserStatus(statusOverride ?? this.latestUserStatus);
+  }
+
+  public getActiveQuotaWindows(
+    preferredModelId?: string,
+    summaryOverride?: RetrieveUserQuotaSummaryResponse | null
+  ): {
     frac5h?: number;
     fracWeekly?: number;
     activeGroup?: UserQuotaGroup;
@@ -413,7 +765,10 @@ export class QuotaTracker {
     resetTime5h?: string;
     resetTimeWeekly?: string;
   } {
-    return extractActiveQuotaFractions(this.latestQuotaSummary, preferredModelId);
+    return extractActiveQuotaFractions(
+      summaryOverride === undefined ? this.latestQuotaSummary : summaryOverride,
+      preferredModelId
+    );
   }
 
   public setLatestQuotaSummaryForTesting(summary: RetrieveUserQuotaSummaryResponse | null): void {
@@ -665,6 +1020,9 @@ export class QuotaTracker {
   }
 
   public async fetchUserStatus(force = false): Promise<GetUserStatusResponse | null> {
+    if (this.disableLocalLsFetch) {
+      return this.latestUserStatus;
+    }
     const now = Date.now();
     if (!force && this.latestUserStatus && now - this.lastFetchTime < this.cacheTtlMs) {
       return this.latestUserStatus;
@@ -716,6 +1074,9 @@ export class QuotaTracker {
   }
 
   public async fetchQuotaSummary(force = false): Promise<RetrieveUserQuotaSummaryResponse | null> {
+    if (this.disableLocalLsFetch) {
+      return this.latestQuotaSummary;
+    }
     const now = Date.now();
     if (!force && this.latestQuotaSummary && now - this.lastFetchTime < this.cacheTtlMs) {
       return this.latestQuotaSummary;
@@ -1169,7 +1530,8 @@ export class QuotaTracker {
     frac5h?: number,
     fracWeekly?: number,
     currentAccountCost?: number,
-    activeGroupId?: string
+    activeGroupId?: string,
+    planDetailsOverride?: AccountPlanDetails
   ): void {
     const base = this.baselines.get(account);
     if (!base) {
@@ -1243,7 +1605,7 @@ export class QuotaTracker {
     const existingGroupView = this.resolveGroupCalibrationView(existingRecord, effectiveGroupName);
     const groupRec: GroupCalibrationRecord = { ...existingGroupView };
 
-    const planDetails = this.getLatestPlanDetails();
+    const planDetails = planDetailsOverride || this.getLatestPlanDetails();
     if (planDetails) {
       record.planDetails = planDetails;
     }
@@ -1330,7 +1692,8 @@ export class QuotaTracker {
     cost5h?: number,
     cost7d?: number,
     isCurrentAccount: boolean = false,
-    preferredModelId?: string
+    preferredModelId?: string,
+    overrideSource?: QuotaOverrideSource
   ): AccountQuotaCapacity {
     // READ-ONLY SHORT-CIRCUIT FOR INACTIVE ACCOUNTS:
     // Do NOT calculate, do NOT update, do NOT touch RPCs or write calibrations for accounts that are not currently active.
@@ -1364,37 +1727,55 @@ export class QuotaTracker {
       };
     }
 
-    const now = Date.now();
-    if (now - this.lastFetchTime >= this.cacheTtlMs && !this.inFlightFetch) {
-      void this.fetchQuotaSummary();
-      void this.fetchUserStatus();
+    const resolvedOverride = overrideSource ?? this.resolveLiveSourceForAccount(account);
+    const activeSummary = resolvedOverride ? resolvedOverride.summary : this.latestQuotaSummary;
+    const activeStatus = resolvedOverride ? resolvedOverride.userStatus : this.latestUserStatus;
+    const activeSummaryVersion = resolvedOverride
+      ? resolvedOverride.summaryVersion
+      : this.quotaSummaryVersion;
+    const isMirrorOnly = Boolean(resolvedOverride?.mirrorOnly);
+    const versionKey = resolvedOverride?.sourceKey
+      ? `${account}:${resolvedOverride.sourceKey}`
+      : account;
+
+    if (!resolvedOverride && !this.disableLocalLsFetch) {
+      const now = Date.now();
+      if (now - this.lastFetchTime >= this.cacheTtlMs && !this.inFlightFetch) {
+        void this.fetchQuotaSummary();
+        void this.fetchUserStatus();
+      }
     }
 
     const { frac5h, fracWeekly, activeGroupId } = extractActiveQuotaFractions(
-      this.latestQuotaSummary,
+      activeSummary,
       preferredModelId
     );
 
-    // CRITICAL: Drive differential calibration ONLY for the currently active account
+    const resolvedPlanDetails = this.getLatestPlanDetails(activeStatus);
+
+    // CRITICAL: Drive differential calibration ONLY for active, non-mirrored sources
     // and only when a fresh quota summary snapshot has arrived to prevent async skew.
-    const lastObservedVer = this.lastObservedSummaryVersionByAccount.get(account);
+    const lastObservedVer = this.lastObservedSummaryVersionByAccount.get(versionKey);
     if (
+      !isMirrorOnly &&
       typeof totalAccountTokens === 'number' &&
-      this.latestQuotaSummary &&
-      lastObservedVer !== this.quotaSummaryVersion
+      activeSummary &&
+      lastObservedVer !== activeSummaryVersion
     ) {
-      this.lastObservedSummaryVersionByAccount.set(account, this.quotaSummaryVersion);
+      this.lastObservedSummaryVersionByAccount.set(versionKey, activeSummaryVersion);
       this.recordObservation(
         account,
         totalAccountTokens,
         frac5h,
         fracWeekly,
         totalAccountCost,
-        activeGroupId
+        activeGroupId,
+        resolvedPlanDetails
       );
     }
 
-    const record = this.calibrations.get(account) || {
+    const existingRecord = this.findCalibrationRecord(account);
+    const record = existingRecord || {
       sampleCount5h: 0,
       sampleCountWeekly: 0,
       lastUpdated: Date.now()
@@ -1402,48 +1783,50 @@ export class QuotaTracker {
 
     const groupKey = normalizeQuotaGroupKey(activeGroupId);
     const groupRec: GroupCalibrationRecord = {
-      ...this.resolveGroupCalibrationView(this.calibrations.get(account), activeGroupId)
+      ...this.resolveGroupCalibrationView(existingRecord, activeGroupId)
     };
 
-    const updated5h = this.enforceWindowPhysicalLowerBound({
-      windowType: '5h',
-      groupRec,
-      usedTokens: tokens5h,
-      usedCost: cost5h,
-      remainingFraction: frac5h
-    });
-    const updated7d = this.enforceWindowPhysicalLowerBound({
-      windowType: 'weekly',
-      groupRec,
-      usedTokens: tokens7d,
-      usedCost: cost7d,
-      remainingFraction: fracWeekly
-    });
-
-    if (updated5h || updated7d) {
-      groupRec.lastUpdated = Date.now();
-      this.syncGroupIntoRecord(record, groupKey, groupRec);
-      const planDetails = record.planDetails || this.getLatestPlanDetails();
-      const { dateKey } = formatLocalDateAndHourKeys(new Date());
-      this.upsertDailyHistory(record, {
-        timestamp: record.lastUpdated,
-        dateKey,
-        fiveHourCost: groupRec.fiveHourCost,
-        fiveHourTokens: groupRec.fiveHourTokens,
-        sevenDayCost: groupRec.sevenDayCost,
-        sevenDayTokens: groupRec.sevenDayTokens,
-        userTier: planDetails?.userTierName || planDetails?.userTierId,
-        planName: planDetails?.planName,
-        deltaCost: 0,
-        deltaTokens: 0,
-        groupName: activeGroupId
+    if (!isMirrorOnly) {
+      const updated5h = this.enforceWindowPhysicalLowerBound({
+        windowType: '5h',
+        groupRec,
+        usedTokens: tokens5h,
+        usedCost: cost5h,
+        remainingFraction: frac5h
       });
-      this.calibrations.set(account, record);
-      this.dirtyAccounts.add(account);
-      this.saveCalibrations();
+      const updated7d = this.enforceWindowPhysicalLowerBound({
+        windowType: 'weekly',
+        groupRec,
+        usedTokens: tokens7d,
+        usedCost: cost7d,
+        remainingFraction: fracWeekly
+      });
+
+      if (updated5h || updated7d) {
+        groupRec.lastUpdated = Date.now();
+        this.syncGroupIntoRecord(record, groupKey, groupRec);
+        const planDetails = record.planDetails || resolvedPlanDetails;
+        const { dateKey } = formatLocalDateAndHourKeys(new Date());
+        this.upsertDailyHistory(record, {
+          timestamp: record.lastUpdated,
+          dateKey,
+          fiveHourCost: groupRec.fiveHourCost,
+          fiveHourTokens: groupRec.fiveHourTokens,
+          sevenDayCost: groupRec.sevenDayCost,
+          sevenDayTokens: groupRec.sevenDayTokens,
+          userTier: planDetails?.userTierName || planDetails?.userTierId,
+          planName: planDetails?.planName,
+          deltaCost: 0,
+          deltaTokens: 0,
+          groupName: activeGroupId
+        });
+        this.calibrations.set(account, record);
+        this.dirtyAccounts.add(account);
+        this.saveCalibrations();
+      }
     }
 
-    const planDetails = record?.planDetails || this.getLatestPlanDetails();
+    const planDetails = record?.planDetails || resolvedPlanDetails;
     const isCalibrated = !!(
       groupRec.fiveHourTokens ||
       groupRec.sevenDayTokens ||

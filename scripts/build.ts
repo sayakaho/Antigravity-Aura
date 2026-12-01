@@ -402,6 +402,18 @@ async function buildPluginTarget(
   if (target.id === 'antigravity') {
     copyFileSafe(path.join(ROOT_DIR, 'README.md'), path.join(pluginDir, 'README.md'));
     copyFileSafe(path.join(ROOT_DIR, 'assets', 'logo.webp'), path.join(pluginDir, 'assets', 'logo.webp'));
+    const hookRes = await build({
+      entrypoints: [path.join(SRC_DIR, 'server', 'cli-session-hook.ts')],
+      outdir: path.join(pluginDir, 'hooks'),
+      naming: 'session-start.mjs',
+      minify: shouldMinify,
+      sourcemap: 'none',
+      target: 'node',
+      format: 'esm'
+    });
+    if (!hookRes.success) {
+      throw new Error(`Antigravity hook build failed:\n${hookRes.logs.map(String).join('\n')}`);
+    }
   }
 
   if (target.includeSidecarRuntime) {

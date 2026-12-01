@@ -508,7 +508,7 @@ function renderPopoverContent(): void {
         clients: effectiveClients,
         showReadOnlyTag: switchingSupported && !hasCredential
       });
-      const quotaHtml = renderAccountQuotaHtml(acc.quota, isAppActive);
+      const quotaHtml = renderAccountQuotaHtml(acc.quota, isAppActive || isCliActive);
 
       const itemTitle = isAppActive
         ? `${safeEmail} (Active in App)`

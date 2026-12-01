@@ -917,15 +917,27 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     return Math.min(1, (overlapEnd - overlapStart + 1) / span);
   }
 
+  const liveQuotaEmails = quotaTracker.getAllLiveQuotaEmails(nowMs);
+
   for (const [acc, item] of Object.entries(globalAccountMap)) {
     if (!item.isUntracked) {
-      const shouldCalibrate = liveLsEmail
-        ? acc.toLowerCase() === liveLsEmail.toLowerCase()
-        : Boolean(currentAccount && acc.toLowerCase() === currentAccount.toLowerCase());
+      const liveSource = quotaTracker.resolveLiveSourceForAccount(acc, nowMs);
+      const shouldCalibrate =
+        Boolean(liveSource) ||
+        (liveLsEmail
+          ? acc.toLowerCase() === liveLsEmail.toLowerCase()
+          : Boolean(
+              liveQuotaEmails.size === 0 &&
+                currentAccount &&
+                acc.toLowerCase() === currentAccount.toLowerCase()
+            ));
 
       if (shouldCalibrate) {
         const preferredModelId = latestModelByAccount.get(acc)?.modelId;
-        const quotaWindows = quotaTracker.getActiveQuotaWindows(preferredModelId);
+        const quotaWindows = quotaTracker.getActiveQuotaWindows(
+          preferredModelId,
+          liveSource ? liveSource.summary : undefined
+        );
         const activeGroupId = quotaWindows.activeGroupId;
         const windowStart5hMs = quotaWindows.windowStart5hMs ?? (nowMs - 5 * 3600 * 1000);
         const windowStartWeeklyMs = quotaWindows.windowStartWeeklyMs ?? (nowMs - 7 * 86400 * 1000);
@@ -1028,7 +1040,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
           cost5h,
           cost7d,
           true,
-          preferredModelId
+          preferredModelId,
+          liveSource || undefined
         );
         item.quotaCapacity = cap;
         item.userTier = cap.userTier;

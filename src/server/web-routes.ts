@@ -6,6 +6,7 @@ import { ModelPricingRegistry } from '../shared/pricing';
 import type {
   HarnessId,
   OfflineSnapshotManifest,
+  QuotaIngestPayload,
   RequestSortBy,
   RequestSortDir,
   RequestsQueryParams
@@ -527,6 +528,57 @@ export function registerWebAndRequestRoutes(
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+    },
+    'POST'
+  );
+
+  app.api(
+    '/api/quota/live',
+    () => ({
+      ok: true,
+      data: analyticsEngine.getQuotaTracker().getLiveQuotaSources()
+    }),
+    'GET'
+  );
+
+  let ingestEvalTimer: ReturnType<typeof setTimeout> | null = null;
+
+  app.api(
+    '/api/quota/ingest',
+    (data?: Record<string, unknown>) => {
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return new ResponseCtor(
+          JSON.stringify({ ok: false, error: 'Invalid quota ingest payload.' }),
+          { contentType: 'application/json', status: 400 }
+        );
+      }
+
+      const payload = data as unknown as QuotaIngestPayload;
+      const quotaTracker = analyticsEngine.getQuotaTracker();
+      const result = quotaTracker.ingestQuotaSnapshot(payload);
+      if (!result.accepted || !result.email) {
+        return new ResponseCtor(
+          JSON.stringify({ ok: false, error: 'Invalid or incomplete quota ingest payload.' }),
+          { contentType: 'application/json', status: 400 }
+        );
+      }
+
+      if (result.changed) {
+        accountTracker.reconcileActiveAccount(result.email, result.source);
+        analyticsEngine.invalidateOverviewCache();
+        if (ingestEvalTimer) {
+          clearTimeout(ingestEvalTimer);
+        }
+        ingestEvalTimer = setTimeout(() => {
+          ingestEvalTimer = null;
+          try {
+            analyticsEngine.getGlobalOverview(false);
+          } catch {}
+        }, 120);
+        ingestEvalTimer.unref?.();
+      }
+
+      return { ok: true, data: result };
     },
     'POST'
   );

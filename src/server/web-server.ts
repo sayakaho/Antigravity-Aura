@@ -7,6 +7,7 @@ import { toPanelConfigDTO } from '../shared/config-schema';
 import { ModelPricingRegistry } from '../shared/pricing';
 import { resolveAnalyticsSessionId } from '../shared/session';
 import { AccountTracker } from './account-tracker';
+import { enrichAccountsWithQuota } from './account-quota';
 import { AccountVault } from './account-vault';
 import { GlobalAnalyticsEngine } from './analytics-engine';
 import { getBundleSnapshot, loadAndNormalizeDiskConfig } from './config-bundle';
@@ -100,7 +101,8 @@ export async function startStandaloneWebServer(
       accountVault.getActiveAccountEmail(source)
   });
   const quotaTracker = new QuotaTracker({
-    storageDir: AURA_CONFIG_DIR
+    storageDir: AURA_CONFIG_DIR,
+    disableLocalLsFetch: !process.env.ANTIGRAVITY_LS_ADDRESS
   });
   const analyticsEngine = new GlobalAnalyticsEngine(
     ANTIGRAVITY_DATA_DIR,
@@ -207,7 +209,7 @@ export async function startStandaloneWebServer(
 
   getHandlers.set('/api/accounts/vault', () => ({
     ok: true,
-    data: accountVault.listAccounts()
+    data: enrichAccountsWithQuota(accountVault.listAccounts(), analyticsEngine)
   }));
 
   getHandlers.set('/api/pricing', async (data) => {

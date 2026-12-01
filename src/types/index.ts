@@ -186,6 +186,94 @@ export interface AccountQuotaDTO {
   planName?: string;
 }
 
+export interface CliStatusLineQuotaEntry {
+  remaining_fraction?: number;
+  remaining_amount?: number;
+  reset_time?: string;
+  reset_in_seconds?: number;
+  disabled?: boolean;
+}
+
+export interface QuotaIngestBucket {
+  bucketId?: string;
+  displayName?: string;
+  window: '5h' | 'weekly' | string;
+  remainingFraction: number;
+  resetTime?: string;
+}
+
+export interface QuotaIngestGroup {
+  displayName: string;
+  description?: string;
+  buckets: QuotaIngestBucket[];
+}
+
+export interface QuotaIngestPayload {
+  source: AccountClientSource;
+  email: string;
+  planTier?: string;
+  planDetails?: AccountPlanDetails;
+  modelId?: string;
+  activeGroupId?: string;
+  groups?: QuotaIngestGroup[];
+  quota?: Record<string, CliStatusLineQuotaEntry>;
+  quotaSummary?: {
+    response?: {
+      groups?: Array<{
+        displayName: string;
+        description?: string;
+        buckets?: Array<{
+          bucketId: string;
+          displayName: string;
+          description?: string;
+          window: '5h' | 'weekly' | string;
+          remainingFraction: number;
+          resetTime: string;
+        }>;
+      }>;
+      description?: string;
+    };
+  };
+  userStatus?: {
+    userStatus?: {
+      name?: string;
+      email?: string;
+      planStatus?: {
+        planInfo?: {
+          teamsTier?: string;
+          planName?: string;
+          monthlyPromptCredits?: number;
+          monthlyFlowCredits?: number;
+        };
+      };
+      userTier?: {
+        id?: string;
+        name?: string;
+        description?: string;
+      };
+    };
+  };
+  timestamp?: number;
+}
+
+export interface LiveQuotaSourceSnapshot {
+  source: AccountClientSource;
+  email: string;
+  planTier?: string;
+  modelId?: string;
+  updatedAt: number;
+  summaryVersion: number;
+  quotaSummary: QuotaIngestPayload['quotaSummary'];
+  userStatus?: QuotaIngestPayload['userStatus'];
+}
+
+export interface QuotaIngestResult {
+  accepted: boolean;
+  changed: boolean;
+  email: string | null;
+  source: AccountClientSource;
+}
+
 export interface AccountItemDTO {
   email: string;
   displayName?: string;

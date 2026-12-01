@@ -4,6 +4,7 @@
  * without requiring UI authentication tokens.
  */
 
+import { ensureCliStatuslineBridge } from './cli-bridge';
 import { DEFAULT_AURA_WEB_HOST, resolveAuraWebPort, startStandaloneWebServer } from './web-server';
 
 function parseCliArgs(argv: string[]): { port?: number; host?: string; watch?: boolean } {
@@ -32,6 +33,7 @@ const targetPort = resolveAuraWebPort(cliOpts.port);
 const targetHost = cliOpts.host || DEFAULT_AURA_WEB_HOST;
 
 try {
+  ensureCliStatuslineBridge({ webPort: targetPort });
   const handle = await startStandaloneWebServer(cliOpts);
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
     process.on(sig, () => {

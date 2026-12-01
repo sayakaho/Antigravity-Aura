@@ -36,28 +36,39 @@ export function enrichAccountsWithQuota(
 
   const quotaTracker = analyticsEngine.getQuotaTracker();
   const liveLsEmail = quotaTracker.getLatestUserStatus()?.userStatus?.email?.trim().toLowerCase() || null;
-  const targetActiveEmail =
-    liveLsEmail ||
-    vaultResult.appCurrentEmail?.toLowerCase() ||
-    vaultResult.currentEmail?.toLowerCase() ||
-    null;
+  const activeEmails = new Set<string>();
+  if (liveLsEmail) activeEmails.add(liveLsEmail);
+  if (vaultResult.appCurrentEmail) activeEmails.add(vaultResult.appCurrentEmail.toLowerCase());
+  if (vaultResult.cliCurrentEmail) activeEmails.add(vaultResult.cliCurrentEmail.toLowerCase());
+  if (vaultResult.currentEmail) activeEmails.add(vaultResult.currentEmail.toLowerCase());
+  for (const email of quotaTracker.getAllLiveQuotaEmails()) {
+    activeEmails.add(email);
+  }
 
   const accounts = vaultResult.accounts.map((acc) => {
     const lower = acc.email.toLowerCase();
     const stat = statMap.get(lower);
-    const isLiveAccount = Boolean(targetActiveEmail && lower === targetActiveEmail);
+    const liveSource = quotaTracker.resolveLiveSourceForAccount(acc.email);
+    const isLiveAccount = Boolean(liveSource) || activeEmails.has(lower);
+    const statHasLiveFraction =
+      stat?.quotaCapacity &&
+      (typeof stat.quotaCapacity.fiveHourFraction === 'number' ||
+        typeof stat.quotaCapacity.weeklyFraction === 'number');
     const cap =
-      stat?.quotaCapacity ||
-      quotaTracker.getAccountQuotaCapacity(
-        acc.email,
-        0,
-        0,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        isLiveAccount
-      );
+      stat?.quotaCapacity && (!liveSource || statHasLiveFraction)
+        ? stat.quotaCapacity
+        : quotaTracker.getAccountQuotaCapacity(
+            acc.email,
+            stat?.quotaCapacity?.fiveHourUsed ?? 0,
+            stat?.quotaCapacity?.sevenDayUsed ?? 0,
+            undefined,
+            undefined,
+            stat?.quotaCapacity?.fiveHourUsedCost,
+            stat?.quotaCapacity?.sevenDayUsedCost,
+            isLiveAccount,
+            undefined,
+            liveSource || undefined
+          );
     const quota = toCompactAccountQuota(cap);
     const resolvedPlanName = acc.planName || cap?.planName;
     const resolvedIsPro =

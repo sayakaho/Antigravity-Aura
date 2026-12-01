@@ -12,6 +12,7 @@ import { ClaudeCodeHarnessAdapter } from '../harness/adapters/claude-code';
 import { AccountTracker } from './account-tracker';
 import { enrichAccountsWithQuota } from './account-quota';
 import { AccountVault } from './account-vault';
+import { ensureCliStatuslineBridge, sanitizeCoreServerEnv } from './cli-bridge';
 import { restartLanguageServer } from './language-server';
 import { CdpManager } from './cdp-client';
 import { ensureHostCdpReady, type HostHealResult } from './host-healer';
@@ -608,9 +609,7 @@ async function ensureStandaloneWebServerReady(): Promise<string | null> {
     }
 
     try {
-      const childEnv: Record<string, string | undefined> = { ...process.env, AURA_WEB_PORT: String(webPort) };
-      delete childEnv.ANTIGRAVITY_SIDECAR_WEB_PORT;
-      delete childEnv.ANTIGRAVITY_SIDECAR_UI_TOKEN;
+      const childEnv = sanitizeCoreServerEnv(process.env, webPort);
 
       const child = spawn(entry.runtime, entry.args, {
         detached: true,
@@ -742,6 +741,101 @@ function scheduleOfflineExport(delayMs = 5000, forceWindow = false): void {
   }, effectiveDelay);
 }
 
+let lastPushedAppQuotaVersion = -1;
+let lastMirrorPullMs = 0;
+let quotaSyncInFlight: Promise<void> | null = null;
+
+async function syncQuotaWithCoreServer(forcePush = false): Promise<void> {
+  if (!isRealSidecarRuntime || stopped) return;
+  if (quotaSyncInFlight) return quotaSyncInFlight;
+
+  quotaSyncInFlight = (async () => {
+    const baseUrl = `http://127.0.0.1:${resolveFixedWebPort()}`;
+    const localSummary = quotaTracker.getLatestQuotaSummary();
+    const localStatus = quotaTracker.getLatestUserStatus();
+    const localEmail = localStatus?.userStatus?.email?.trim();
+    const currentVer = quotaTracker.getQuotaSummaryVersion();
+
+    if (localSummary && localEmail && (forcePush || currentVer !== lastPushedAppQuotaVersion)) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 800);
+        const res = await fetch(`${baseUrl}/api/quota/ingest`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            source: RUNTIME_CLIENT_SOURCE,
+            email: localEmail,
+            quotaSummary: localSummary,
+            userStatus: localStatus,
+            timestamp: Date.now()
+          }),
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          lastPushedAppQuotaVersion = currentVer;
+        }
+      } catch {}
+    }
+
+    const now = Date.now();
+    if (now - lastMirrorPullMs >= 10_000) {
+      lastMirrorPullMs = now;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 800);
+        const res = await fetch(`${baseUrl}/api/quota/live`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (res.ok) {
+          const json = (await res.json()) as {
+            ok?: boolean;
+            data?: Array<{
+              source: 'app' | 'cli';
+              email: string;
+              planTier?: string;
+              modelId?: string;
+              updatedAt: number;
+              quotaSummary?: unknown;
+              userStatus?: unknown;
+            }>;
+          };
+          if (json?.ok && Array.isArray(json.data)) {
+            let mirrorChanged = false;
+            for (const item of json.data) {
+              if (!item || item.source === RUNTIME_CLIENT_SOURCE) continue;
+              const ingestRes = quotaTracker.ingestQuotaSnapshot(
+                {
+                  source: item.source,
+                  email: item.email,
+                  planTier: item.planTier,
+                  modelId: item.modelId,
+                  timestamp: item.updatedAt,
+                  quotaSummary: item.quotaSummary as any,
+                  userStatus: item.userStatus as any
+                },
+                { mirrorOnly: true }
+              );
+              if (ingestRes.accepted && ingestRes.changed) {
+                accountTracker.reconcileActiveAccount(ingestRes.email || item.email, item.source);
+                mirrorChanged = true;
+              }
+            }
+            if (mirrorChanged) {
+              analyticsEngine.invalidateOverviewCache();
+              void cdpManager?.syncAccounts();
+            }
+          }
+        }
+      } catch {}
+    }
+  })().finally(() => {
+    quotaSyncInFlight = null;
+  });
+
+  return quotaSyncInFlight;
+}
+
 function scheduleNextSync(): void {
   if (stopped) return;
   const intervalMs = getActiveConfig().telemetry.interval;
@@ -752,6 +846,7 @@ function scheduleNextSync(): void {
       accountTracker.reconcileActiveAccount(undefined, 'app');
       accountTracker.reconcileActiveAccount(undefined, 'cli');
     }
+    void syncQuotaWithCoreServer();
     const stampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
     if (stampSig !== lastReloadStampSig) {
       lastReloadStampSig = stampSig;
@@ -798,6 +893,16 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
 writeSidecarPidFile();
 await app.run();
 console.log('[Sidecar Engine] Web UI running, initiating CDP sync...');
+if (isRealSidecarRuntime && !stopped) {
+  try {
+    ensureCliStatuslineBridge({ webPort: resolveFixedWebPort() });
+  } catch {}
+  void ensureStandaloneWebServerReady().then((readyOrigin) => {
+    if (readyOrigin && !stopped) {
+      void syncQuotaWithCoreServer(true);
+    }
+  });
+}
 await cdpManager.sync(true);
 if (cdpManager.getTargetCount() === 0 && isRealSidecarRuntime && !stopped) {
   // Brief grace period in case the host is still finalizing its initial window/port file

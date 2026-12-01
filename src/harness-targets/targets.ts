@@ -60,10 +60,26 @@ export const antigravityPluginTarget: HarnessPluginTarget = {
       }
     };
 
+    const hooksConfig = {
+      'aura-session-keepalive': {
+        SessionStart: [
+          {
+            type: 'command',
+            command: 'node ./hooks/session-start.mjs',
+            timeout: 5
+          }
+        ]
+      }
+    };
+
     return [
       {
         relativePath: 'plugin.json',
         content: toJson(pluginManifest)
+      },
+      {
+        relativePath: 'hooks.json',
+        content: toJson(hooksConfig)
       },
       {
         relativePath: path.join('sidecars', 'dashboard', 'package.json'),
