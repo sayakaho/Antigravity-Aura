@@ -42,6 +42,7 @@ import type {
 import type { TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
+import { loadWebPreferences } from '../web-preferences';
 
 const RANGE_OPTIONS: Array<{ val: TimeRangeOption; label: string }> = [
   { val: 'session', label: 'Session' },
@@ -896,7 +897,7 @@ export class AuraOverviewViewElement extends LitElement {
     this.overview = null;
     this.sessionData = null;
     this.loading = false;
-    this.range = 'last-7-days';
+    this.range = loadWebPreferences().defaultRange;
     this.customStart = '';
     this.customEnd = '';
     this.projectScope = 'follow';

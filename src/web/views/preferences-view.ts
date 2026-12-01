@@ -5,11 +5,20 @@ import '@m3e/web/callout';
 import '@m3e/web/icon-button';
 import '@m3e/web/segmented-button';
 import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
-import '@m3e/web/switch';
 import { M3eSnackbar } from '@m3e/web/snackbar';
+import '@m3e/web/switch';
 import type { M3eSwitchElement } from '@m3e/web/switch';
-import type { AuraConfig, DeepPartial, OfflineSnapshotManifest, PanelConfigDTO, SidecarStatusResponse } from '../../types';
-import type { AccountVaultSnapshot, AuraWebDataClient, RuntimeMode } from '../data-client';
+import type { OfflineSnapshotManifest } from '../../types';
+import type { AuraWebDataClient, RuntimeMode } from '../data-client';
+import {
+  DEFAULT_WEB_PREFERENCES,
+  inspectWebStorageUsage,
+  type DefaultLandingTab,
+  type DefaultOverviewRange,
+  type PollIntervalMs,
+  type SnapshotMaxRequests,
+  type WebPreferences
+} from '../web-preferences';
 import '../ui/tooltip';
 
 const SEED_PRESETS = [
@@ -20,20 +29,46 @@ const SEED_PRESETS = [
   { hex: '#2563EB', label: 'Cobalt Blue' }
 ];
 
+const LANDING_TAB_OPTIONS: Array<{ val: DefaultLandingTab; label: string }> = [
+  { val: 'last', label: 'Last Tab' },
+  { val: 'overview', label: 'Overview' },
+  { val: 'requests', label: 'Requests' },
+  { val: 'sessions', label: 'Sessions' }
+];
+
+const DEFAULT_RANGE_OPTIONS: Array<{ val: DefaultOverviewRange; label: string }> = [
+  { val: 'session', label: 'Session' },
+  { val: 'today', label: 'Today' },
+  { val: 'last-7-days', label: '7 Days' },
+  { val: 'last-30-days', label: '30 Days' },
+  { val: 'all-time', label: 'All Time' }
+];
+
+const POLL_INTERVAL_OPTIONS: Array<{ val: PollIntervalMs; label: string }> = [
+  { val: 1500, label: '1.5s' },
+  { val: 2500, label: '2.5s' },
+  { val: 5000, label: '5s' },
+  { val: 10000, label: '10s' }
+];
+
+const SNAPSHOT_LIMIT_OPTIONS: Array<{ val: SnapshotMaxRequests; label: string }> = [
+  { val: 2500, label: '2.5K' },
+  { val: 10000, label: '10K' },
+  { val: 25000, label: '25K' },
+  { val: 50000, label: '50K' }
+];
+
 export class AuraPreferencesViewElement extends LitElement {
   static properties = {
     client: { type: Object },
     mode: { type: String },
     seedColor: { type: String },
     scheme: { type: String },
-    config: { type: Object, state: true },
-    readOnly: { type: Boolean, state: true },
-    fonts: { type: Array, state: true },
-    vault: { type: Object, state: true },
-    status: { type: Object, state: true },
+    webPrefs: { type: Object },
     manifest: { type: Object, state: true },
     offlinePath: { type: String, state: true },
-    exporting: { type: Boolean, state: true }
+    exporting: { type: Boolean, state: true },
+    storageStats: { type: Object, state: true }
   };
 
   static styles = css`
@@ -51,7 +86,7 @@ export class AuraPreferencesViewElement extends LitElement {
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
       gap: 18px;
     }
     .card {
@@ -99,66 +134,13 @@ export class AuraPreferencesViewElement extends LitElement {
       color: var(--md-sys-color-on-surface-variant);
       margin-top: 2px;
     }
-    .select-wrap {
-      position: relative;
-      display: inline-flex;
-      align-items: center;
-      max-width: 240px;
+    .seg-wrap {
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
-    .select-wrap select {
-      appearance: none;
-      background: var(--md-sys-color-surface-container-highest);
-      color: var(--md-sys-color-on-surface);
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 35%, transparent);
-      border-radius: 9999px;
-      padding: 8px 34px 8px 14px;
-      font: inherit;
-      font-size: 12.5px;
-      font-weight: 500;
-      cursor: pointer;
-      width: 100%;
-    }
-    @supports (appearance: base-select) {
-      .select-wrap select,
-      .select-wrap select::picker(select) {
-        appearance: base-select;
-      }
-      .select-wrap select {
-        display: inline-flex;
-        align-items: center;
-      }
-      .select-wrap select::picker-icon {
-        display: none;
-      }
-      .select-wrap select::picker(select) {
-        background: var(--md-sys-color-surface-container-high);
-        color: var(--md-sys-color-on-surface);
-        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 40%, transparent);
-        border-radius: var(--aura-shape-md, 16px);
-        padding: 0.375rem;
-        margin-block-start: 0.25rem;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
-      }
-      .select-wrap select option {
-        padding: 0.4375rem 0.625rem;
-        border-radius: 10px;
-        font-size: 12.5px;
-        cursor: pointer;
-      }
-      .select-wrap select option:hover {
-        background: var(--md-sys-color-surface-container-highest);
-      }
-      .select-wrap select option:checked {
-        background: var(--md-sys-color-secondary-container);
-        color: var(--md-sys-color-on-secondary-container);
-        font-weight: 600;
-      }
-    }
-    .select-wrap aura-icon {
-      position: absolute;
-      right: 10px;
-      pointer-events: none;
-      color: var(--md-sys-color-on-surface-variant);
+    .seg-wrap::-webkit-scrollbar {
+      display: none;
     }
     .swatch-row {
       display: flex;
@@ -180,6 +162,12 @@ export class AuraPreferencesViewElement extends LitElement {
     .swatch.active {
       border-color: var(--md-sys-color-on-surface);
       box-shadow: 0 0 0 2px var(--md-sys-color-surface);
+    }
+    .btn-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
     }
     m3e-callout.mode-callout {
       display: block;
@@ -208,63 +196,83 @@ export class AuraPreferencesViewElement extends LitElement {
   declare mode: RuntimeMode;
   declare seedColor: string;
   declare scheme: 'auto' | 'light' | 'dark';
+  declare webPrefs: WebPreferences;
 
-  declare config: PanelConfigDTO | null;
-  declare readOnly: boolean;
-  declare fonts: string[];
-  declare vault: AccountVaultSnapshot | null;
-  declare status: SidecarStatusResponse | null;
   declare manifest: OfflineSnapshotManifest | null;
   declare offlinePath: string;
   declare exporting: boolean;
+  declare storageStats: { keyCount: number; totalBytes: number };
 
   constructor() {
     super();
     this.mode = 'live';
     this.seedColor = '#D97757';
     this.scheme = 'auto';
-    this.config = null;
-    this.readOnly = true;
-    this.fonts = [];
-    this.vault = null;
-    this.status = null;
+    this.webPrefs = { ...DEFAULT_WEB_PREFERENCES };
     this.manifest = null;
     this.offlinePath = '';
     this.exporting = false;
+    this.storageStats = inspectWebStorageUsage();
   }
 
   connectedCallback(): void {
     super.connectedCallback();
+    this.refreshStorageStats();
     void this.loadAll();
   }
 
+  public refreshStorageStats(): void {
+    this.storageStats = inspectWebStorageUsage();
+  }
+
   public async loadAll(): Promise<void> {
+    this.refreshStorageStats();
     if (!this.client) return;
     const info = this.client.getRuntimeInfo();
     this.manifest = info.offlineManifest;
     this.offlinePath = info.offlineIndexPath;
 
     if (this.mode === 'offline') {
-      this.readOnly = true;
       return;
     }
 
-    const [cfgRes, fonts, vault, status] = await Promise.all([
-      this.client.getConfig(),
-      this.client.getSystemFonts(),
-      this.client.getAccountVault(),
-      this.client.getStatus(),
-      this.client.refreshWebInfo()
-    ]);
-    this.config = cfgRes.config;
-    this.readOnly = cfgRes.readOnly;
-    this.fonts = fonts;
-    this.vault = vault;
-    this.status = status;
+    await this.client.refreshWebInfo();
 
     const latestInfo = this.client.getRuntimeInfo();
     this.manifest = latestInfo.offlineManifest;
     this.offlinePath = latestInfo.offlineIndexPath;
+  }
+
+  private emitThemeChange(detail: { seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }) {
+    this.dispatchEvent(
+      new CustomEvent('theme-change', {
+        detail,
+        bubbles: true,
+        composed: true
+      })
+    );
+    queueMicrotask(() => this.refreshStorageStats());
+  }
+
+  private emitPrefsChange(patch: Partial<WebPreferences>) {
+    this.dispatchEvent(
+      new CustomEvent('web-prefs-change', {
+        detail: patch,
+        bubbles: true,
+        composed: true
+      })
+    );
+    queueMicrotask(() => this.refreshStorageStats());
+  }
+
+  private emitResetWebState(scope: 'views' | 'all') {
+    this.dispatchEvent(
+      new CustomEvent('reset-web-state', {
+        detail: { scope },
+        bubbles: true,
+        composed: true
+      })
+    );
   }
 
   private async copyText(text: string) {
@@ -276,24 +284,11 @@ export class AuraPreferencesViewElement extends LitElement {
     }
   }
 
-  private async patchConfig(patch: DeepPartial<AuraConfig>) {
-    if (this.readOnly) {
-      M3eSnackbar.open('Read-only mode: open via IDE Dashboard link with token to save host settings.');
-      return;
-    }
-    const res = await this.client.saveConfig(patch);
-    if (res.ok && res.config) {
-      this.config = res.config;
-      M3eSnackbar.open('Configuration applied to Antigravity host.');
-    } else {
-      M3eSnackbar.open(`Save failed: ${res.error || 'Unknown error'}`);
-    }
-  }
-
   private async exportSnapshot() {
     this.exporting = true;
     try {
-      const res = await this.client.exportOfflineSnapshot();
+      const limit = this.webPrefs?.snapshotMaxRequests ?? DEFAULT_WEB_PREFERENCES.snapshotMaxRequests;
+      const res = await this.client.exportOfflineSnapshot({ maxRequests: limit });
       if (res.ok && res.data) {
         this.manifest = res.data.manifest;
         this.offlinePath = res.data.offlineIndexPath;
@@ -308,22 +303,25 @@ export class AuraPreferencesViewElement extends LitElement {
     }
   }
 
+  private formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
   render() {
-    const cfg = this.config;
+    const prefs = this.webPrefs || DEFAULT_WEB_PREFERENCES;
 
     return html`
-      ${this.readOnly
+      ${this.mode === 'offline'
         ? html`
             <m3e-callout variant="secondary" class="mode-callout" role="status">
               <aura-icon
                 slot="icon"
-                name="${this.mode === 'offline' ? 'cloud_off' : 'tune'}"
+                name="cloud_off"
                 size="18"
                 aria-hidden="true"
               ></aura-icon>
-              ${this.mode === 'offline'
-                ? 'Offline Snapshot Mode: viewing exported static data. Run `bun run web` or start the Aura server to query live databases.'
-                : 'Standalone Web Console Mode: host-specific theme & account mutations are managed inside the Antigravity IDE side panel.'}
+              Offline Snapshot Mode: viewing exported static data. Run \`bun run web\` or start the Aura server to query live databases.
             </m3e-callout>
           `
         : null}
@@ -347,13 +345,7 @@ export class AuraPreferencesViewElement extends LitElement {
                     .checked=${live(this.scheme === s)}
                     @change=${(e: Event) => {
                       if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
-                      this.dispatchEvent(
-                        new CustomEvent('theme-change', {
-                          detail: { scheme: s },
-                          bubbles: true,
-                          composed: true
-                        })
-                      );
+                      this.emitThemeChange({ scheme: s });
                     }}
                   >
                     ${s.toUpperCase()}
@@ -378,18 +370,109 @@ export class AuraPreferencesViewElement extends LitElement {
                     class="swatch ${this.seedColor.toUpperCase() === p.hex.toUpperCase() ? 'active' : ''}"
                     style="background:${p.hex}"
                     aria-label="Theme color ${p.label}"
-                    @click=${() =>
-                      this.dispatchEvent(
-                        new CustomEvent('theme-change', {
-                          detail: { seedColor: p.hex },
-                          bubbles: true,
-                          composed: true
-                        })
-                      )}
+                    @click=${() => this.emitThemeChange({ seedColor: p.hex })}
                   ></button>
                   <aura-tooltip for="${swatchId}" position="above">${p.label}</aura-tooltip>
                 `;
               })}
+            </div>
+          </div>
+        </div>
+
+        <!-- Web Console Behavior -->
+        <div class="card">
+          <h3 class="card-title">Web Console Behavior</h3>
+          <div class="card-sub">Startup defaults and live telemetry polling preferences</div>
+
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Default Landing Tab</div>
+              <div class="row-desc">Initial page when opening without a deep link</div>
+            </div>
+            <div class="seg-wrap">
+              <m3e-segmented-button hide-selection-indicator>
+                ${LANDING_TAB_OPTIONS.map(
+                  (opt) => html`
+                    <m3e-button-segment
+                      value=${opt.val}
+                      .checked=${live(prefs.defaultTab === opt.val)}
+                      @change=${(e: Event) => {
+                        if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
+                        this.emitPrefsChange({ defaultTab: opt.val });
+                      }}
+                    >
+                      ${opt.label}
+                    </m3e-button-segment>
+                  `
+                )}
+              </m3e-segmented-button>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Default Overview Range</div>
+              <div class="row-desc">Initial time window for Overview charts and KPIs</div>
+            </div>
+            <div class="seg-wrap">
+              <m3e-segmented-button hide-selection-indicator>
+                ${DEFAULT_RANGE_OPTIONS.map(
+                  (opt) => html`
+                    <m3e-button-segment
+                      value=${opt.val}
+                      .checked=${live(prefs.defaultRange === opt.val)}
+                      @change=${(e: Event) => {
+                        if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
+                        this.emitPrefsChange({ defaultRange: opt.val });
+                      }}
+                    >
+                      ${opt.label}
+                    </m3e-button-segment>
+                  `
+                )}
+              </m3e-segmented-button>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Auto-Refresh Telemetry</div>
+              <div class="row-desc">Poll SQLite revision on Overview while tab is visible</div>
+            </div>
+            <m3e-switch
+              icons="selected"
+              ?checked=${prefs.autoRefreshEnabled}
+              ?disabled=${this.mode === 'offline'}
+              @change=${(e: Event) =>
+                this.emitPrefsChange({
+                  autoRefreshEnabled: Boolean((e.target as M3eSwitchElement).checked)
+                })}
+            ></m3e-switch>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Polling Interval</div>
+              <div class="row-desc">Background check cadence in Live mode</div>
+            </div>
+            <div class="seg-wrap">
+              <m3e-segmented-button hide-selection-indicator>
+                ${POLL_INTERVAL_OPTIONS.map(
+                  (opt) => html`
+                    <m3e-button-segment
+                      value=${String(opt.val)}
+                      .checked=${live(prefs.pollIntervalMs === opt.val)}
+                      ?disabled=${this.mode === 'offline' || !prefs.autoRefreshEnabled}
+                      @change=${(e: Event) => {
+                        if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
+                        this.emitPrefsChange({ pollIntervalMs: opt.val });
+                      }}
+                    >
+                      ${opt.label}
+                    </m3e-button-segment>
+                  `
+                )}
+              </m3e-segmented-button>
             </div>
           </div>
         </div>
@@ -437,6 +520,32 @@ export class AuraPreferencesViewElement extends LitElement {
 
           <div class="row">
             <div class="row-meta">
+              <div class="row-label">Export Request Limit</div>
+              <div class="row-desc">Maximum recent requests bundled into chunked JS files</div>
+            </div>
+            <div class="seg-wrap">
+              <m3e-segmented-button hide-selection-indicator>
+                ${SNAPSHOT_LIMIT_OPTIONS.map(
+                  (opt) => html`
+                    <m3e-button-segment
+                      value=${String(opt.val)}
+                      .checked=${live(prefs.snapshotMaxRequests === opt.val)}
+                      ?disabled=${this.mode === 'offline'}
+                      @change=${(e: Event) => {
+                        if (!(e.currentTarget as M3eButtonSegmentElement).checked) return;
+                        this.emitPrefsChange({ snapshotMaxRequests: opt.val });
+                      }}
+                    >
+                      ${opt.label}
+                    </m3e-button-segment>
+                  `
+                )}
+              </m3e-segmented-button>
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="row-meta">
               <div class="row-label">Standalone Local Mode</div>
               <div class="row-desc">Query 100% of SQLite history when Antigravity is closed:</div>
               <div class="mono" style="margin-top:4px;">bun run web</div>
@@ -444,317 +553,48 @@ export class AuraPreferencesViewElement extends LitElement {
           </div>
         </div>
 
-        <!-- Antigravity Host Appearance & Language -->
-        ${cfg
-          ? html`
-              <div class="card">
-                <h3 class="card-title">Host Appearance & Localization</h3>
-                <div class="card-sub">Live Antigravity Electron & Composer theming</div>
+        <!-- Local State & Cache -->
+        <div class="card">
+          <h3 class="card-title">Local State & Cache</h3>
+          <div class="card-sub">Browser-local Web Console preferences, filters, and table layout</div>
 
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Light Preset</div>
-                  </div>
-                  <m3e-segmented-button hide-selection-indicator>
-                    ${[
-                      { val: 'high-contrast', label: 'Claude Light' },
-                      { val: 'claude-desktop-purewhite', label: 'Pure Light' },
-                      { val: 'default', label: 'Native' }
-                    ].map(
-                      (p) => html`
-                        <m3e-button-segment
-                          value=${p.val}
-                          .checked=${live(cfg.presets.light === p.val)}
-                          @change=${(e: Event) => {
-                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                              this.patchConfig({ presets: { ...cfg.presets, light: p.val } });
-                            }
-                          }}
-                        >
-                          ${p.label}
-                        </m3e-button-segment>
-                      `
-                    )}
-                  </m3e-segmented-button>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Dark Preset</div>
-                  </div>
-                  <m3e-segmented-button hide-selection-indicator>
-                    ${[
-                      { val: 'claude-dark', label: 'Claude Dark' },
-                      { val: 'vintage-dark', label: 'Vintage' },
-                      { val: 'default', label: 'Native' }
-                    ].map(
-                      (p) => html`
-                        <m3e-button-segment
-                          value=${p.val}
-                          .checked=${live(cfg.presets.dark === p.val)}
-                          @change=${(e: Event) => {
-                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                              this.patchConfig({ presets: { ...cfg.presets, dark: p.val } });
-                            }
-                          }}
-                        >
-                          ${p.label}
-                        </m3e-button-segment>
-                      `
-                    )}
-                  </m3e-segmented-button>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">UI Language</div>
-                  </div>
-                  <div class="select-wrap">
-                    <select
-                      id="pref-ui-language"
-                      name="language"
-                      aria-label="UI Language"
-                      .value=${cfg.language}
-                      ?disabled=${this.readOnly}
-                      @change=${(e: Event) =>
-                        this.patchConfig({
-                          language: (e.target as HTMLSelectElement).value as AuraConfig['language']
-                        })}
-                    >
-                      <option value="default">English (Default)</option>
-                      <option value="zh-CN">简体中文</option>
-                      <option value="ja-JP">日本語</option>
-                      <option value="ko-KR">한국어</option>
-                    </select>
-                    <aura-icon name="chevron_down" size="16"></aura-icon>
-                  </div>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Vintage Wax Seal Composer</div>
-                  </div>
-                  <m3e-switch
-                    icons="selected"
-                    ?checked=${cfg.composer.waxSeal}
-                    ?disabled=${this.readOnly}
-                    @change=${(e: Event) =>
-                      this.patchConfig({
-                        composer: {
-                          ...cfg.composer,
-                          waxSeal: Boolean((e.target as M3eSwitchElement).checked)
-                        }
-                      })}
-                  ></m3e-switch>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Collinear Bottom Toolbar</div>
-                  </div>
-                  <m3e-switch
-                    icons="selected"
-                    ?checked=${cfg.composer.collinear}
-                    ?disabled=${this.readOnly}
-                    @change=${(e: Event) =>
-                      this.patchConfig({
-                        composer: {
-                          ...cfg.composer,
-                          collinear: Boolean((e.target as M3eSwitchElement).checked)
-                        }
-                      })}
-                  ></m3e-switch>
-                </div>
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Stored Web Entries</div>
+              <div class="row-desc tabular-nums">
+                ${this.storageStats.keyCount} ${this.storageStats.keyCount === 1 ? 'key' : 'keys'} ·
+                ${this.formatBytes(this.storageStats.totalBytes)} across local & session storage
               </div>
+            </div>
+          </div>
 
-              <!-- Host Typography, Telemetry & CDP -->
-              <div class="card">
-                <h3 class="card-title">Typography, Telemetry & Host Engine</h3>
-                <div class="card-sub">
-                  CDP: ${this.status?.connected ? `Connected (${this.status.targetCount} windows · port ${this.status.cdpPort})` : 'Disconnected / Standalone'}
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Primary Sans Font</div>
-                  </div>
-                  <div class="select-wrap">
-                    <select
-                      id="pref-primary-sans"
-                      name="primarySans"
-                      aria-label="Primary Sans Font"
-                      .value=${cfg.typography.primarySans}
-                      ?disabled=${this.readOnly}
-                      @change=${(e: Event) =>
-                        this.patchConfig({
-                          typography: {
-                            ...cfg.typography,
-                            primarySans: (e.target as HTMLSelectElement).value
-                          }
-                        })}
-                    >
-                      <option value="default">Default</option>
-                      ${this.fonts.map((f) => html`<option value="${f}">${f}</option>`)}
-                    </select>
-                    <aura-icon name="chevron_down" size="16"></aura-icon>
-                  </div>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Chat Font Size</div>
-                  </div>
-                  <m3e-segmented-button hide-selection-indicator>
-                    ${[14, 15, 16, 17, 18].map(
-                      (sz) => html`
-                        <m3e-button-segment
-                          value=${String(sz)}
-                          .checked=${live(cfg.typography.fontSize === sz)}
-                          @change=${(e: Event) => {
-                            if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                              this.patchConfig({
-                                typography: { ...cfg.typography, fontSize: sz }
-                              });
-                            }
-                          }}
-                        >
-                          ${sz}px
-                        </m3e-button-segment>
-                      `
-                    )}
-                  </m3e-segmented-button>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Live Metrics Capsule</div>
-                  </div>
-                  <m3e-switch
-                    icons="selected"
-                    ?checked=${cfg.telemetry.enabled}
-                    ?disabled=${this.readOnly}
-                    @change=${(e: Event) =>
-                      this.patchConfig({
-                        telemetry: {
-                          ...cfg.telemetry,
-                          enabled: Boolean((e.target as M3eSwitchElement).checked)
-                        }
-                      })}
-                  ></m3e-switch>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Labs & Developer Mode</div>
-                  </div>
-                  <m3e-switch
-                    icons="selected"
-                    ?checked=${cfg.advanced.labsDeveloperMode}
-                    ?disabled=${this.readOnly}
-                    @change=${(e: Event) =>
-                      this.patchConfig({
-                        advanced: {
-                          ...cfg.advanced,
-                          labsDeveloperMode: Boolean((e.target as M3eSwitchElement).checked)
-                        }
-                      })}
-                  ></m3e-switch>
-                </div>
-
-                <div class="row">
-                  <div class="row-meta">
-                    <div class="row-label">Host Actions</div>
-                    <div class="row-desc">Hot-reapply CSS/runtime or hard-reload Antigravity</div>
-                  </div>
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    <m3e-button
-                      variant="tonal"
-                      size="small"
-                      ?disabled=${this.readOnly}
-                      @click=${async () => {
-                        const r = await this.client.reloadStyles();
-                        M3eSnackbar.open(r.ok ? 'Styles hot-reloaded.' : `Failed: ${r.error}`);
-                      }}
-                    >
-                      Reapply Styles
-                    </m3e-button>
-                    <m3e-button
-                      variant="outlined"
-                      size="small"
-                      ?disabled=${this.readOnly}
-                      @click=${async () => {
-                        const r = await this.client.reloadWindow();
-                        M3eSnackbar.open(r.ok ? 'Host window reloaded.' : `Failed: ${r.error}`);
-                      }}
-                    >
-                      Reload Window
-                    </m3e-button>
-                  </div>
-                </div>
+          <div class="row">
+            <div class="row-meta">
+              <div class="row-label">Reset Saved State</div>
+              <div class="row-desc">
+                Clear view filters & table columns, or reset all Web preferences and theme to defaults
               </div>
-            `
-          : null}
-
-        <!-- Account Vault -->
-        ${this.vault
-          ? html`
-              <div class="card">
-                <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <div>
-                    <h3 class="card-title">Google Account Vault</h3>
-                    <div class="card-sub" style="margin-top:2px;">
-                      Active: ${this.vault.currentEmail || 'None'}
-                    </div>
-                  </div>
-                  <m3e-button
-                    variant="tonal"
-                    size="small"
-                    ?disabled=${this.readOnly}
-                    @click=${async () => {
-                      const r = await this.client.saveCurrentAccount();
-                      M3eSnackbar.open(r.ok ? 'Current account saved.' : `Failed: ${r.error}`);
-                      if (r.ok) void this.loadAll();
-                    }}
-                  >
-                    Save Current
-                  </m3e-button>
-                </div>
-
-                ${this.vault.accounts.map(
-                  (acc) => html`
-                    <div class="row">
-                      <div class="row-meta">
-                        <div class="row-label">${acc.email}</div>
-                        <div class="row-desc">
-                          ${acc.name || ''} ${acc.planName || acc.tier || ''}
-                        </div>
-                      </div>
-                      <div style="display:flex;gap:8px;">
-                        ${acc.email === this.vault?.currentEmail
-                          ? html`<m3e-button variant="filled" size="extra-small" disabled>Active</m3e-button>`
-                          : html`
-                              <m3e-button
-                                variant="tonal"
-                                size="extra-small"
-                                ?disabled=${this.readOnly}
-                                @click=${async () => {
-                                  const r = await this.client.switchAccount(acc.email);
-                                  M3eSnackbar.open(
-                                    r.ok ? `Switched to ${acc.email}` : `Failed: ${r.error}`
-                                  );
-                                  if (r.ok) void this.loadAll();
-                                }}
-                              >
-                                Switch
-                              </m3e-button>
-                            `}
-                      </div>
-                    </div>
-                  `
-                )}
-              </div>
-            `
-          : null}
+            </div>
+            <div class="btn-group">
+              <m3e-button
+                variant="tonal"
+                size="small"
+                ?disabled=${this.storageStats.keyCount === 0}
+                @click=${() => this.emitResetWebState('views')}
+              >
+                Clear View Filters
+              </m3e-button>
+              <m3e-button
+                variant="outlined"
+                size="small"
+                ?disabled=${this.storageStats.keyCount === 0}
+                @click=${() => this.emitResetWebState('all')}
+              >
+                Reset All
+              </m3e-button>
+            </div>
+          </div>
+        </div>
       </div>
     `;
   }

@@ -512,12 +512,16 @@ export function registerWebAndRequestRoutes(
 
   app.api(
     '/api/web/export-offline',
-    () => {
+    (data?: Record<string, unknown>) => {
       try {
+        const rawMax = parseOptionalInt(data?.maxRequests);
+        const maxRequests =
+          rawMax !== undefined ? Math.min(100_000, Math.max(500, rawMax)) : undefined;
         const result = materializeWebOfflineBundle({
           userDir,
           analyticsEngine,
-          accountTracker
+          accountTracker,
+          maxRequests
         });
         return { ok: true, data: result };
       } catch (err) {

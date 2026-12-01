@@ -12,6 +12,13 @@ import { buildSessionOverviewSeries } from '../shared/cache-health';
 import { formatCompactNumber, formatFullNumber } from '../shared/format';
 import type { GlobalAnalyticsOverview, HarnessId, RequestsQueryParams, SessionAnalyticsData } from '../types';
 import { AuraWebDataClient, type RuntimeMode } from './data-client';
+import {
+  clearAuraWebStorage,
+  DEFAULT_WEB_PREFERENCES,
+  loadWebPreferences,
+  saveWebPreferences,
+  type WebPreferences
+} from './web-preferences';
 import './ui/icons';
 import './views/overview-view';
 import './views/preferences-view';
@@ -24,7 +31,7 @@ const NAV_ITEMS: Array<{ id: WebTab; label: string; icon: string; desc: string }
   { id: 'overview', label: 'Overview', icon: 'dashboard', desc: 'Global Telemetry Overview' },
   { id: 'requests', label: 'Requests', icon: 'bolt', desc: 'Request Inspector & Stream' },
   { id: 'sessions', label: 'Sessions', icon: 'timeline', desc: 'Sessions & Request Waterfall' },
-  { id: 'preferences', label: 'Settings', icon: 'tune', desc: 'Preferences & Account Vault' }
+  { id: 'preferences', label: 'Settings', icon: 'tune', desc: 'Web Theme & Offline Snapshots' }
 ];
 
 const QUICK_SEEDS = [
@@ -43,6 +50,7 @@ export class AuraWebAppElement extends LitElement {
     loading: { type: Boolean, state: true },
     seedColor: { type: String, state: true },
     scheme: { type: String, state: true },
+    webPrefs: { type: Object, state: true },
     overview: { type: Object, state: true },
     overviewSource: { type: String, state: true },
     sessionData: { type: Object, state: true }
@@ -564,13 +572,15 @@ export class AuraWebAppElement extends LitElement {
   declare loading: boolean;
   declare seedColor: string;
   declare scheme: 'auto' | 'light' | 'dark';
+  declare webPrefs: WebPreferences;
   declare overview: GlobalAnalyticsOverview | null;
   declare overviewSource: HarnessId;
   declare sessionData: SessionAnalyticsData | null;
 
   constructor() {
     super();
-    this.activeTab = 'overview';
+    this.webPrefs = loadWebPreferences();
+    this.activeTab = this.webPrefs.defaultTab !== 'last' ? this.webPrefs.defaultTab : 'overview';
     this.railExpanded = false;
     this.mode = 'live';
     this.standalone = false;
@@ -581,9 +591,11 @@ export class AuraWebAppElement extends LitElement {
     this.overviewSource = '';
     this.sessionData = null;
     try {
-      const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
-      if (savedTab && ['overview', 'requests', 'sessions', 'preferences'].includes(savedTab)) {
-        this.activeTab = savedTab;
+      if (this.webPrefs.defaultTab === 'last') {
+        const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
+        if (savedTab && ['overview', 'requests', 'sessions', 'preferences'].includes(savedTab)) {
+          this.activeTab = savedTab;
+        }
       }
       const savedRail = localStorage.getItem('aura.web.railExpanded');
       if (savedRail === '1' || savedRail === 'true') {
@@ -642,12 +654,25 @@ export class AuraWebAppElement extends LitElement {
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.onDocVisibilityChange);
     }
+    this.stopStatusPolling();
+    this.autoRefresh?.dispose();
+    this.autoRefresh = null;
+  }
+
+  private stopStatusPolling() {
     if (this.statusPollTimer) {
       clearInterval(this.statusPollTimer);
       this.statusPollTimer = null;
     }
-    this.autoRefresh?.dispose();
-    this.autoRefresh = null;
+  }
+
+  private startOrUpdateStatusPolling() {
+    this.stopStatusPolling();
+    if (this.mode !== 'live' || !this.webPrefs.autoRefreshEnabled) {
+      return;
+    }
+    void this.pollStatus();
+    this.statusPollTimer = setInterval(() => void this.pollStatus(), this.webPrefs.pollIntervalMs);
   }
 
   updated(changedProps: Map<PropertyKey, unknown>): void {
@@ -716,10 +741,7 @@ export class AuraWebAppElement extends LitElement {
         this.handleInspectSession(deepId);
       }
       if (this.mode === 'live') {
-        void this.pollStatus();
-        if (!this.statusPollTimer) {
-          this.statusPollTimer = setInterval(() => void this.pollStatus(), 2500);
-        }
+        this.startOrUpdateStatusPolling();
       }
     } finally {
       this.loading = false;
@@ -729,6 +751,7 @@ export class AuraWebAppElement extends LitElement {
   private async pollStatus() {
     if (
       this.mode !== 'live' ||
+      !this.webPrefs.autoRefreshEnabled ||
       this.activeTab !== 'overview' ||
       this.statusPollInFlight ||
       this.autoRefreshInFlight ||
@@ -796,6 +819,14 @@ export class AuraWebAppElement extends LitElement {
     this.activeTab = tab;
     this.autoRefresh?.onTabChange(tab === 'overview');
     this.syncDocumentTitle();
+    if (tab === 'preferences') {
+      void this.updateComplete.then(() => {
+        const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
+          refreshStorageStats?: () => void;
+        } | null;
+        prefView?.refreshStorageStats?.();
+      });
+    }
     try {
       localStorage.setItem('aura.web.tab', tab);
     } catch {}
@@ -889,6 +920,59 @@ export class AuraWebAppElement extends LitElement {
         localStorage.setItem('aura.web.scheme', detail.scheme);
       } catch {}
     }
+  }
+
+  private handleWebPrefsChange(patch: Partial<WebPreferences>) {
+    this.webPrefs = saveWebPreferences(patch);
+    if ('autoRefreshEnabled' in patch || 'pollIntervalMs' in patch) {
+      this.startOrUpdateStatusPolling();
+    }
+    if (patch.defaultRange) {
+      const ovView = this.renderRoot.querySelector('aura-overview-view') as {
+        range?: string;
+      } | null;
+      if (ovView) {
+        ovView.range = patch.defaultRange;
+      }
+    }
+  }
+
+  private async handleResetWebState(detail: { scope: 'views' | 'all' }) {
+    const removed = clearAuraWebStorage(detail.scope);
+    this.overviewSource = '';
+
+    if (detail.scope === 'all') {
+      this.webPrefs = { ...DEFAULT_WEB_PREFERENCES };
+      this.seedColor = '#D97757';
+      this.scheme = 'auto';
+      this.railExpanded = false;
+      this.startOrUpdateStatusPolling();
+    }
+
+    // Drop cached inactive tab DOM so views re-initialize cleanly from defaults on next visit
+    this.visitedTabs.clear();
+    this.visitedTabs.add(this.activeTab);
+    this.requestUpdate();
+
+    if (this.mode === 'live') {
+      const [overview, sessionData] = await Promise.all([
+        this.client.getOverview(false),
+        this.client.getSessionDetails(undefined, false)
+      ]);
+      this.overview = overview;
+      this.sessionData = sessionData;
+    }
+
+    const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
+      refreshStorageStats?: () => void;
+    } | null;
+    prefView?.refreshStorageStats?.();
+
+    M3eSnackbar.open(
+      detail.scope === 'all'
+        ? `Reset all Web Console preferences and cache (${removed} entries cleared).`
+        : `Cleared view filters and table preferences (${removed} entries cleared).`
+    );
   }
 
   private cycleScheme() {
@@ -1200,6 +1284,10 @@ export class AuraWebAppElement extends LitElement {
                 this.handleInspectSession(e.detail)}
               @theme-change=${(e: CustomEvent<{ seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }>) =>
                 this.handleThemeChange(e.detail)}
+              @web-prefs-change=${(e: CustomEvent<Partial<WebPreferences>>) =>
+                this.handleWebPrefsChange(e.detail)}
+              @reset-web-state=${(e: CustomEvent<{ scope: 'views' | 'all' }>) =>
+                void this.handleResetWebState(e.detail)}
             >
               ${this.visitedTabs.has('overview')
                 ? html`
@@ -1260,6 +1348,7 @@ export class AuraWebAppElement extends LitElement {
                         .mode=${this.mode}
                         .seedColor=${this.seedColor}
                         .scheme=${this.scheme}
+                        .webPrefs=${this.webPrefs}
                       ></aura-preferences-view>
                     </div>
                   `

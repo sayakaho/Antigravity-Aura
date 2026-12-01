@@ -4,13 +4,10 @@ import { ModelPricingRegistry } from '../shared/pricing';
 import { computeWeightedTps } from '../shared/tps';
 import type {
   AccountTimelineEntry,
-  AuraConfig,
-  DeepPartial,
   GlobalAnalyticsOverview,
   HarnessDescriptor,
   HarnessId,
   OfflineSnapshotManifest,
-  PanelConfigDTO,
   RequestDetailResponse,
   RequestNeighborStep,
   RequestRecordItem,
@@ -32,18 +29,6 @@ export interface AccountsPayload {
   activeAccounts: { app: string; cli: string };
   timeline: AccountTimelineEntry[];
   timelines: { app: AccountTimelineEntry[]; cli: AccountTimelineEntry[] };
-}
-
-export interface AccountVaultSnapshot {
-  currentEmail: string;
-  accounts: Array<{
-    email: string;
-    name?: string;
-    picture?: string;
-    tier?: string;
-    planName?: string;
-    savedAt?: number;
-  }>;
 }
 
 export interface WebRuntimeInfo {
@@ -885,65 +870,21 @@ export class AuraWebDataClient {
       : { items: [], totalCount: 0, page: 1, pageSize: 30, hasMore: false };
   }
 
-  public async getConfig(): Promise<{ config: PanelConfigDTO | null; readOnly: boolean }> {
-    if (this.mode === 'offline') return { config: null, readOnly: true };
-    const res = await this.apiGet<{ ok?: boolean; config?: PanelConfigDTO; readOnly?: boolean }>(
-      '/api/config'
-    );
-    return {
-      config: res?.config || null,
-      readOnly: Boolean(res?.readOnly) || (!this.token && !this.standalone)
-    };
-  }
-
-  public async saveConfig(patch: DeepPartial<AuraConfig>): Promise<{ ok: boolean; config?: PanelConfigDTO; error?: string }> {
-    const res = await this.apiPost<{ config?: PanelConfigDTO }>('/api/config', patch);
-    return { ok: res.ok, config: res.data?.config, error: res.error };
-  }
-
-  public async getSystemFonts(): Promise<string[]> {
-    if (this.mode === 'offline') return [];
-    const res = await this.apiGet<{ ok?: boolean; fonts?: string[] }>('/api/system-fonts');
-    return Array.isArray(res?.fonts) ? res.fonts : [];
-  }
-
-  public async getAccountVault(): Promise<AccountVaultSnapshot | null> {
-    if (this.mode === 'offline') return null;
-    const res = await this.apiGet<{ ok?: boolean; data?: AccountVaultSnapshot }>('/api/accounts/vault');
-    return res?.ok && res.data ? res.data : null;
-  }
-
-  public async switchAccount(email: string): Promise<{ ok: boolean; error?: string }> {
-    return this.apiPost('/api/accounts/switch', { email, reloadWindow: true });
-  }
-
-  public async saveCurrentAccount(): Promise<{ ok: boolean; error?: string }> {
-    return this.apiPost('/api/accounts/save-current', {});
-  }
-
-  public async deleteAccount(email: string): Promise<{ ok: boolean; error?: string }> {
-    return this.apiPost('/api/accounts/delete', { email });
-  }
-
-  public async reloadStyles(): Promise<{ ok: boolean; error?: string }> {
-    return this.apiPost('/api/reload', {});
-  }
-
-  public async reloadWindow(): Promise<{ ok: boolean; error?: string }> {
-    return this.apiPost('/api/reload-window', {});
-  }
-
-  public async exportOfflineSnapshot(): Promise<{
+  public async exportOfflineSnapshot(opts?: { maxRequests?: number }): Promise<{
     ok: boolean;
     data?: { webDir: string; offlineIndexPath: string; offlineFileUrl: string; manifest: OfflineSnapshotManifest | null };
     error?: string;
   }> {
+    const payload =
+      opts?.maxRequests && Number.isFinite(opts.maxRequests)
+        ? { maxRequests: Math.floor(opts.maxRequests) }
+        : {};
     const res = await this.apiPost<{
       webDir: string;
       offlineIndexPath: string;
       offlineFileUrl: string;
       manifest: OfflineSnapshotManifest | null;
-    }>('/api/web/export-offline', {});
+    }>('/api/web/export-offline', payload);
     if (res.ok && res.data?.manifest) {
       this.offlineManifest = res.data.manifest;
       this.webInfo = {
