@@ -175,6 +175,8 @@ function bindTooltipInteractions(tt: HTMLElement): void {
       openWebSessionFromCapsule();
     } else if (action === 'open-settings') {
       toggleAuraSidecar();
+    } else if (action === 'toggle-overview') {
+      toggleOverviewPanel();
     }
   };
 }
@@ -219,6 +221,13 @@ const TOGGLE_PANEL_BUTTON_SELECTOR = [
   'button[aria-label="切换侧边面板"]'
 ].join(', ');
 
+const TOGGLE_OVERVIEW_BUTTON_SELECTOR = [
+  'button[data-testid="toggle-overview-panel"]',
+  'button[aria-label="Toggle Overview Panel"]',
+  'button[data-ag-orig-aria-label="Toggle Overview Panel"]',
+  'button[aria-label="切换概览面板"]'
+].join(', ');
+
 const RIGHT_AUX_PANEL_SELECTOR =
   '[data-side-panel-body], [class*="aux-pane"], [class*="side-panel"], [class*="auxiliary"]';
 
@@ -254,11 +263,19 @@ function isElementVisible(el: HTMLElement | null | undefined): boolean {
   return true;
 }
 
-function findToggleSidePanelButton(): HTMLButtonElement | null {
-  const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>(TOGGLE_PANEL_BUTTON_SELECTOR)).filter(
+function findHeaderToggleButton(selector: string): HTMLButtonElement | null {
+  const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>(selector)).filter(
     (btn) => !isInLeftSidebar(btn)
   );
   return candidates.find(isElementVisible) ?? candidates[0] ?? null;
+}
+
+function findToggleSidePanelButton(): HTMLButtonElement | null {
+  return findHeaderToggleButton(TOGGLE_PANEL_BUTTON_SELECTOR);
+}
+
+function findToggleOverviewPanelButton(): HTMLButtonElement | null {
+  return findHeaderToggleButton(TOGGLE_OVERVIEW_BUTTON_SELECTOR);
 }
 
 function isAuraTabElement(tab: HTMLElement): boolean {
@@ -448,6 +465,14 @@ export function toggleAuraSidecar(): void {
     if (!toggleBtn) return;
     toggleBtn.click();
     scheduleAuraTabActivation();
+  } catch {
+    // Non-fatal UI toggle failure
+  }
+}
+
+export function toggleOverviewPanel(): void {
+  try {
+    findToggleOverviewPanelButton()?.click();
   } catch {
     // Non-fatal UI toggle failure
   }

@@ -820,51 +820,71 @@ describe('parseConversationMetrics localization & layout', () => {
       const enPayload = parseConversationMetrics(cascadeId, tmpDir, enCfg, { registry });
       expect(enPayload?.hasData).toBe(true);
       expect(enPayload?.ctxPct).toBe(25);
-      // Left inline telemetry has no status dot and no context ring
+      // Left inline telemetry has single activity icon + compact English labels without middot/dot/ring
       expect(enPayload?.inlineHtml).toContain('ag-pill-seg');
-      expect(enPayload?.inlineHtml).toContain('ag-pill-ico');
+      expect(enPayload?.inlineHtml).toContain('ag-pill-ico-main');
+      expect((enPayload?.inlineHtml?.match(/<svg /g) ?? []).length).toBe(1);
+      expect(enPayload?.inlineHtml).toContain('TTFT');
+      expect(enPayload?.inlineHtml).toContain('Out');
+      expect(enPayload?.inlineHtml).not.toContain('·');
       expect(enPayload?.inlineHtml).not.toContain('ag-pill-dot');
       expect(enPayload?.inlineHtml).not.toContain('ag-pill-ring');
       // Right context trigger holds donut ring + %
       expect(enPayload?.contextInlineHtml).toContain('ag-pill-ring');
       expect(enPayload?.contextInlineHtml).toContain('25%');
-      // Distinct Telemetry Popover Card
-      expect(enPayload?.tooltipHtml).toContain('ag-pop-hero');
+      // Distinct Streamlined Telemetry Popover Card
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-kpi');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-kpi-e2e');
+      expect(enPayload?.tooltipHtml).toContain('E2E 200.0');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-hero');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-flow-turn');
       expect(enPayload?.tooltipHtml).toContain('ag-pop-flows');
       expect(enPayload?.tooltipHtml).toContain('ag-flow-bar');
       expect(enPayload?.tooltipHtml).toContain('Live Telemetry');
       expect(enPayload?.tooltipHtml).toContain('Gen #2 · 2 steps');
+      expect(enPayload?.tooltipHtml).toContain('TTFT');
+      expect(enPayload?.tooltipHtml).toContain('Total');
       expect(enPayload?.tooltipHtml).toContain('1 turn · 2 calls');
       expect(enPayload?.tooltipHtml).toContain('ag-pop-cost');
       expect(enPayload?.tooltipHtml).toContain('Est. $');
       expect(enPayload?.tooltipHtml).toContain('data-ag-tt-action="open-web"');
-      expect(enPayload?.tooltipHtml).toContain('data-ag-tt-action="open-settings"');
+      expect(enPayload?.tooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-btn-pref');
       expect(enPayload?.tooltipHtml).toContain('Open Session in Web');
       expect(enPayload?.tooltipHtml).not.toContain('ag-ctx-bar');
       expect(enPayload?.tooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
-      // Distinct Context Popover Card
-      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-hero');
-      expect(enPayload?.contextTooltipHtml).toContain('Context Window');
+      // Distinct Compact Context Popover Card (Claude Code Desktop style)
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-head');
+      expect(enPayload?.contextTooltipHtml).toContain('Context window');
+      expect(enPayload?.contextTooltipHtml).toContain('data-ag-tt-action="toggle-overview"');
+      expect(enPayload?.contextTooltipHtml).toMatch(
+        /<button[^>]*data-ag-tt-action="toggle-overview"[^>]*><svg[^>]*class="ag-ctx-expand-ico"/
+      );
       expect(enPayload?.contextTooltipHtml).toContain('128k / 512k');
-      expect(enPayload?.contextTooltipHtml).toContain('Free 384k');
+      expect(enPayload?.contextTooltipHtml).toContain('(25%)');
       expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-bar');
-      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-panel');
-      expect(enPayload?.contextTooltipHtml).toContain('Free space');
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-meta');
+      expect(enPayload?.contextTooltipHtml).toContain('Free 384k');
+      expect(enPayload?.contextTooltipHtml).toContain('+108k');
       expect(enPayload?.contextTooltipHtml).toContain('Cache');
       expect(enPayload?.contextTooltipHtml).toContain('data-ag-tt-action="open-web"');
+      expect(enPayload?.contextTooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
+      expect(enPayload?.contextTooltipHtml).not.toContain('ag-ctx-panel');
       expect(enPayload?.contextTooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
 
-      // Same DB signature, switched to zh-CN: must bypass stale English cache
+      // Same DB signature, switched to zh-CN: inline capsule keeps compact English TTFT/Out while popovers localize
       const zhCfg = normalizeAuraConfig({ language: 'zh-CN' });
       const zhPayload = parseConversationMetrics(cascadeId, tmpDir, zhCfg, { registry });
+      expect(zhPayload?.inlineHtml).toContain('TTFT');
+      expect(zhPayload?.inlineHtml).toContain('Out');
       expect(zhPayload?.tooltipHtml).toContain('实时遥测');
       expect(zhPayload?.tooltipHtml).toContain('Gen #2 · 2 步');
       expect(zhPayload?.tooltipHtml).toContain('1 轮 · 2 调用');
       expect(zhPayload?.tooltipHtml).toContain('前往 Web 端查看会话');
-      expect(zhPayload?.tooltipHtml).toContain('偏好');
+      expect(zhPayload?.tooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
       expect(zhPayload?.contextTooltipHtml).toContain('上下文窗口');
-      expect(zhPayload?.contextTooltipHtml).toContain('剩余可用');
       expect(zhPayload?.contextTooltipHtml).toContain('余 384k');
+      expect(zhPayload?.contextTooltipHtml).toContain('data-ag-tt-action="toggle-overview"');
 
       // Same DB signature, user switches active model in UI (even with trailing New badge): must recalculate percentage and ring class
       const switchedPayload = parseConversationMetrics(cascadeId, tmpDir, enCfg, {
@@ -1029,6 +1049,49 @@ describe('parseConversationMetrics localization & layout', () => {
         clearInterval(agGlobal.__ag_metrics_route_watcher);
         agGlobal.__ag_metrics_route_watcher = null;
       }
+    }
+  });
+
+  test('toggleOverviewPanel clicks toggle-overview-panel without touching sidecar toggle-aux-sidebar', async () => {
+    const { toggleOverviewPanel } = await import('../src/injection/metrics-pill');
+    const globals = globalThis as Record<string, unknown>;
+    const origWindow = globals.window;
+    const origDocument = globals.document;
+    let overviewClicks = 0;
+    let auxClicks = 0;
+
+    const overviewToggleBtn = new MockElement({
+      tagName: 'BUTTON',
+      offsetWidth: 28,
+      offsetHeight: 28,
+      attrs: { 'data-testid': 'toggle-overview-panel', 'aria-label': 'Toggle Overview Panel' }
+    });
+    overviewToggleBtn.onclick = () => {
+      overviewClicks++;
+    };
+    const auxToggleBtn = new MockElement({
+      tagName: 'BUTTON',
+      offsetWidth: 28,
+      offsetHeight: 28,
+      attrs: { 'data-testid': 'toggle-aux-sidebar', 'aria-label': 'Toggle Side Panel' }
+    });
+    auxToggleBtn.onclick = () => {
+      auxClicks++;
+    };
+    globals.window = {
+      getComputedStyle: () => ({ display: 'inline-flex', visibility: 'visible', position: 'relative' })
+    };
+    globals.document = new MockDocument([auxToggleBtn, overviewToggleBtn]);
+
+    try {
+      toggleOverviewPanel();
+      expect(overviewClicks).toBe(1);
+      expect(auxClicks).toBe(0);
+    } finally {
+      if (origWindow === undefined) delete globals.window;
+      else globals.window = origWindow;
+      if (origDocument === undefined) delete globals.document;
+      else globals.document = origDocument;
     }
   });
 
