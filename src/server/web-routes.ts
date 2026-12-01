@@ -542,6 +542,7 @@ export function registerWebAndRequestRoutes(
   );
 
   let ingestEvalTimer: ReturnType<typeof setTimeout> | null = null;
+  let ingestCatchupTimer: ReturnType<typeof setTimeout> | null = null;
 
   app.api(
     '/api/quota/ingest',
@@ -569,10 +570,21 @@ export function registerWebAndRequestRoutes(
         if (ingestEvalTimer) {
           clearTimeout(ingestEvalTimer);
         }
+        const ingestedEmail = result.email;
         ingestEvalTimer = setTimeout(() => {
           ingestEvalTimer = null;
           try {
             analyticsEngine.getGlobalOverview(false);
+            if (quotaTracker.hasPendingDrain(ingestedEmail) && !ingestCatchupTimer) {
+              ingestCatchupTimer = setTimeout(() => {
+                ingestCatchupTimer = null;
+                try {
+                  analyticsEngine.invalidateOverviewCache();
+                  analyticsEngine.getGlobalOverview(false);
+                } catch {}
+              }, 1500);
+              ingestCatchupTimer.unref?.();
+            }
           } catch {}
         }, 120);
         ingestEvalTimer.unref?.();

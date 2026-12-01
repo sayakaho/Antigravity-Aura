@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import {
   extractActiveQuotaFractions,
+  normalizeQuotaModelFamily,
   QuotaTracker,
   type RetrieveUserQuotaSummaryResponse
 } from '../src/server/quota-tracker';
@@ -358,17 +359,17 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     } catch {}
   });
 
-  test('auto-sanitizes runaway calibration values from disk on startup', () => {
+  test('preserves unbounded legitimate high capacities while sanitizing invalid non-positive entries on startup', () => {
     const tmpDir = path.join(os.tmpdir(), `aura-sanitize-test-${Date.now()}`);
     fs.mkdirSync(tmpDir, { recursive: true });
 
-    const corruptedFilePath = path.join(tmpDir, 'quota_calibration.json');
-    const dirtyData = {
-      'corrupted@example.com': {
-        fiveHourTokens: 293773648,
-        sevenDayTokens: 20964452619,
+    const filePath = path.join(tmpDir, 'quota_calibration.json');
+    const diskData = {
+      'high-tier@example.com': {
+        fiveHourTokens: 293_773_648,
+        sevenDayTokens: 20_964_452_619,
         fiveHourCost: 34.14,
-        sevenDayCost: 3748.84, // Runaway value
+        sevenDayCost: 3748.84, // High legitimate capacity must NOT be clamped
         sampleCount5h: 7,
         sampleCountWeekly: 7,
         lastUpdated: Date.now(),
@@ -376,27 +377,45 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
           {
             timestamp: Date.now(),
             dateKey: '2026-11-16',
-            sevenDayCost: 3748.84
+            sevenDayCost: 3748.84,
+            sevenDayTokens: 20_964_452_619
+          },
+          {
+            timestamp: Date.now(),
+            dateKey: '2026-11-17',
+            sevenDayCost: -15 // Invalid negative cost must be stripped
           }
         ]
+      },
+      'corrupted@example.com': {
+        fiveHourTokens: -100,
+        sevenDayTokens: 0,
+        fiveHourCost: -5,
+        sevenDayCost: 120.5,
+        sampleCount5h: 1,
+        sampleCountWeekly: 1,
+        lastUpdated: Date.now()
       }
     };
-    fs.writeFileSync(corruptedFilePath, JSON.stringify(dirtyData, null, 2), 'utf8');
+    fs.writeFileSync(filePath, JSON.stringify(diskData, null, 2), 'utf8');
 
-    // Startup QuotaTracker pointing to dirty storage
     const tracker = new QuotaTracker({ storageDir: tmpDir });
-    const rec = tracker.getCalibrationRecord('corrupted@example.com');
+    const highRec = tracker.getCalibrationRecord('high-tier@example.com');
+    expect(highRec).toBeDefined();
+    expect(highRec?.sevenDayCost).toBe(3748.84);
+    expect(highRec?.sevenDayTokens).toBe(20_964_452_619);
+    expect(highRec?.history?.length).toBe(1);
+    expect(highRec?.history?.[0].dateKey).toBe('2026-11-16');
 
-    expect(rec).toBeDefined();
-    // Seven day cost must have been clamped and sanitized back to reasonable baseline ($100)
-    expect(rec?.sevenDayCost).toBe(100.0);
-    expect(rec?.sevenDayTokens).toBeLessThanOrEqual(5_000_000_000);
-    // History must have been purged of corrupted entry
-    expect(rec?.history?.length).toBe(0);
+    const badRec = tracker.getCalibrationRecord('corrupted@example.com');
+    expect(badRec?.fiveHourTokens).toBeUndefined();
+    expect(badRec?.sevenDayTokens).toBeUndefined();
+    expect(badRec?.fiveHourCost).toBeUndefined();
+    expect(badRec?.sevenDayCost).toBe(120.5);
 
-    // Ensure cleaned file was written back to disk
-    const saved = JSON.parse(fs.readFileSync(corruptedFilePath, 'utf8'));
-    expect(saved['corrupted@example.com'].sevenDayCost).toBe(100.0);
+    const saved = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    expect(saved['high-tier@example.com'].sevenDayCost).toBe(3748.84);
+    expect(saved['corrupted@example.com'].fiveHourTokens).toBeUndefined();
 
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -435,20 +454,41 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     } catch {}
   });
 
-  test('persists baselines across restarts and guards against external quota drain', () => {
+  test('persists baselines across restarts, recovers async DB flush lag within grace window, and guards against external drain after grace expiry', () => {
     const tmpDir = path.join(os.tmpdir(), `aura-baseline-test-${Date.now()}-${Math.random()}`);
     const account = 'persist@example.com';
+    const t0 = 1_796_100_000_000;
 
-    const tracker1 = new QuotaTracker({ storageDir: tmpDir });
-    tracker1.recordObservation(account, 10_000_000, 0.90, 0.95, 20.0);
+    // Part 1: Async DB flush lag within 60s grace window must NOT lose deltaQ
+    const lagTracker = new QuotaTracker({ storageDir: tmpDir, externalDrainGraceMs: 60_000 });
+    const lagAccount = 'lag@example.com';
+    lagTracker.recordObservation(lagAccount, 10_000_000, 0.90, 0.95, 20.0, 'Gemini Models', undefined, { nowMs: t0 });
+    // Quota RPC reports 5% drop before local SQLite step commits (0 local tokens yet)
+    lagTracker.recordObservation(lagAccount, 10_000_000, 0.85, 0.95, 20.0, 'Gemini Models', undefined, { nowMs: t0 + 1000 });
+    expect(lagTracker.hasPendingDrain(lagAccount)).toBe(true);
+    expect(lagTracker.getCalibrationRecord(lagAccount)).toBeUndefined();
+    // 5 seconds later local DB catches up (+500k tokens, +$1.00) -> recovers full 5% drop!
+    lagTracker.recordObservation(lagAccount, 10_500_000, 0.85, 0.95, 21.0, 'Gemini Models', undefined, { nowMs: t0 + 5000 });
+    expect(lagTracker.hasPendingDrain(lagAccount)).toBe(false);
+    expect(lagTracker.getCalibrationRecord(lagAccount)?.fiveHourTokens).toBe(10_000_000);
+    expect(lagTracker.getCalibrationRecord(lagAccount)?.fiveHourCost).toBe(20.0);
 
-    // Simulate external/cross-device drain: quota drops 5% with 0 local token increase
-    tracker1.recordObservation(account, 10_000_000, 0.85, 0.95, 20.0);
+    // Part 2: Genuine external/cross-device drain after grace window expires resets baseline cleanly
+    const tracker1 = new QuotaTracker({ storageDir: tmpDir, externalDrainGraceMs: 60_000 });
+    tracker1.recordObservation(account, 10_000_000, 0.90, 0.95, 20.0, 'Gemini Models', undefined, { nowMs: t0 });
+
+    // First observation of 5% drop with 0 local tokens starts grace timer
+    tracker1.recordObservation(account, 10_000_000, 0.85, 0.95, 20.0, 'Gemini Models', undefined, { nowMs: t0 + 1000 });
     expect(tracker1.getCalibrationRecord(account)).toBeUndefined();
 
+    // After grace window (> 60s) with still 0 local tokens, external drain is confirmed and baseline resets to 0.85
+    tracker1.recordObservation(account, 10_000_000, 0.85, 0.95, 20.0, 'Gemini Models', undefined, { nowMs: t0 + 65_000 });
+    expect(tracker1.getCalibrationRecord(account)).toBeUndefined();
+    expect(tracker1.hasPendingDrain(account)).toBe(false);
+
     // Restart tracker: baseline should restore at frac5h=0.85, tokens=10M, cost=20.0
-    const tracker2 = new QuotaTracker({ storageDir: tmpDir });
-    tracker2.recordObservation(account, 10_200_000, 0.84, 0.95, 20.25);
+    const tracker2 = new QuotaTracker({ storageDir: tmpDir, externalDrainGraceMs: 60_000 });
+    tracker2.recordObservation(account, 10_200_000, 0.84, 0.95, 20.25, 'Gemini Models', undefined, { nowMs: t0 + 70_000 });
 
     const rec = tracker2.getCalibrationRecord(account);
     // 200k / 0.01 = 20M tokens, $0.25 / 0.01 = $25.00 (not polluted by external 5% drain)
@@ -854,5 +894,157 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       } catch {}
     }
+  });
+
+  test('accumulates cycle-integral observations per resetTime and rolls over across cycles', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-cycle-test-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'cycle@example.com';
+    const t0 = 1_796_100_000_000;
+    const resetCycle1 = new Date(t0 + 4 * 3600_000).toISOString();
+    const resetCycle2 = new Date(t0 + 9 * 3600_000).toISOString();
+
+    // Cycle 1 starts at frac=1.0, total=10M, cost=$0
+    tracker.recordObservation(account, 10_000_000, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      resetTime5h: resetCycle1,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0
+    });
+
+    // Turn 1: 4% consumed (above CYCLE_MIN_USED_FRACTION = 0.03), 4M tokens, $0.80
+    tracker.recordObservation(account, 14_000_000, 0.96, 0.99, 0.8, 'Gemini Models', undefined, {
+      resetTime5h: resetCycle1,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 60_000
+    });
+
+    // Turn 2 in same cycle: total 10% consumed (10M tokens, $2.00) -> updates the single cycle entry in-place
+    tracker.recordObservation(account, 20_000_000, 0.90, 0.975, 2.0, 'Gemini Models', undefined, {
+      resetTime5h: resetCycle1,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 120_000
+    });
+
+    let rec = tracker.getCalibrationRecord(account);
+    expect(rec?.recentCycles?.length).toBe(1);
+    expect(rec?.recentCycles?.[0].usedFraction).toBeCloseTo(0.10, 5);
+    expect(rec?.recentCycles?.[0].usedTokens).toBe(10_000_000);
+    expect(rec?.recentCycles?.[0].measuredCapacityTokens).toBe(100_000_000);
+    expect(rec?.fiveHourTokens).toBe(100_000_000);
+    expect(rec?.fiveHourCost).toBe(20.0);
+
+    // Cycle 2 rolls over (resetTime shifts > 30m, frac resets to 1.0)
+    tracker.recordObservation(account, 20_000_000, 1.0, 0.975, 2.0, 'Gemini Models', undefined, {
+      resetTime5h: resetCycle2,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 5 * 3600_000
+    });
+
+    // Burn 10% in cycle 2 with 12M tokens, $2.40 -> telescoping across both cycles: (10M + 12M) / 0.20 = 110M, ($2 + $2.4) / 0.20 = $22
+    tracker.recordObservation(account, 32_000_000, 0.90, 0.95, 4.4, 'Gemini Models', undefined, {
+      resetTime5h: resetCycle2,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 5 * 3600_000 + 60_000
+    });
+
+    rec = tracker.getCalibrationRecord(account);
+    expect(rec?.recentCycles?.length).toBe(2);
+    expect(rec?.fiveHourTokens).toBe(110_000_000);
+    expect(rec?.fiveHourCost).toBe(22.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('rejects extreme outlier samples via weighted median while tracking model-family-specific cost', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-outlier-model-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'outlier@example.com';
+    const t0 = 1_796_100_000_000;
+
+    expect(normalizeQuotaModelFamily('Gemini 4 Hydrogen (High)')).toBe('gemini-4-hydrogen');
+    expect(normalizeQuotaModelFamily('gemini-4-neon-preview')).toBe('gemini-4-neon');
+
+    // Baseline
+    tracker.recordObservation(account, 0, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0
+    });
+
+    // Sample 1 (clean): 1M tokens / 0.01 = 100M, $0.20 / 0.01 = $20
+    tracker.recordObservation(account, 1_000_000, 0.99, 1.0, 0.20, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 10_000
+    });
+    // Sample 2 (clean): 1M tokens / 0.01 = 100M, $0.20 / 0.01 = $20
+    tracker.recordObservation(account, 2_000_000, 0.98, 1.0, 0.40, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 20_000
+    });
+    // Sample 3 (extreme noisy outlier 10x skew): 10M tokens / 0.01 = 1000M, $2.00 / 0.01 = $200
+    tracker.recordObservation(account, 12_000_000, 0.97, 1.0, 2.40, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 30_000
+    });
+
+    // Weighted median of [100M, 100M, 1000M] is 100M; 1000M (> 3 * 100M) is rejected as outlier!
+    let rec = tracker.getCalibrationRecord(account);
+    expect(rec?.fiveHourTokens).toBe(100_000_000);
+    expect(rec?.fiveHourCost).toBe(20.0);
+
+    // Now switch model family to gemini-4-neon (higher cost per quota burn: $0.60 / 0.01 = $60)
+    tracker.recordObservation(account, 13_000_000, 0.96, 1.0, 3.00, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-neon',
+      nowMs: t0 + 40_000
+    });
+
+    rec = tracker.getCalibrationRecord(account);
+    expect(rec?.fiveHourCost).toBe(60.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('readOnlyStorage avoids disk writes and reloads updates persisted by the primary writer', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-readonly-${Date.now()}-${Math.random()}`);
+    const writer = new QuotaTracker({ storageDir: tmpDir, disableLocalLsFetch: true });
+    const reader = new QuotaTracker({ storageDir: tmpDir, disableLocalLsFetch: true, readOnlyStorage: true });
+    const account = 'ro@example.com';
+
+    // Reader must not create calibration or baseline files even when observing active summaries
+    reader.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.80, resetTime: new Date(Date.now() + 3600_000).toISOString() }
+            ]
+          }
+        ]
+      }
+    });
+    const roCapBefore = reader.getAccountQuotaCapacity(account, 1_000_000, 1_000_000, 10_000_000, 5.0, 1.0, 1.0, true, 'gemini-4-hydrogen');
+    expect(roCapBefore.status).toBe('calibrating');
+    expect(fs.existsSync(path.join(tmpDir, 'quota_calibration.json'))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, 'quota_baselines.json'))).toBe(false);
+
+    // Writer calibrates and persists to disk
+    writer.recordObservation(account, 10_000_000, 0.90, 0.95, 10.0, 'Gemini Models');
+    writer.recordObservation(account, 12_000_000, 0.88, 0.95, 11.0, 'Gemini Models');
+    expect(fs.existsSync(path.join(tmpDir, 'quota_calibration.json'))).toBe(true);
+
+    // Reader refreshes from disk when file mtime/state changes
+    const readerFresh = new QuotaTracker({ storageDir: tmpDir, disableLocalLsFetch: true, readOnlyStorage: true });
+    const roCapAfter = readerFresh.getAccountQuotaCapacity(account, 2_000_000, 2_000_000, 12_000_000, 11.0, 1.0, 1.0, true, 'gemini-4-hydrogen');
+    expect(roCapAfter.status).toBe('calibrated');
+    expect(roCapAfter.fiveHourTokens).toBe(100_000_000);
+    expect(roCapAfter.fiveHourCost).toBe(50.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
   });
 });

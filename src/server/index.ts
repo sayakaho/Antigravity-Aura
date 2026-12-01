@@ -775,6 +775,9 @@ async function syncQuotaWithCoreServer(forcePush = false): Promise<void> {
         clearTimeout(timer);
         if (res.ok) {
           lastPushedAppQuotaVersion = currentVer;
+          if (!quotaTracker.isReadOnlyStorage()) {
+            quotaTracker.setReadOnlyStorage(true);
+          }
         }
       } catch {}
     }
@@ -899,6 +902,7 @@ if (isRealSidecarRuntime && !stopped) {
   } catch {}
   void ensureStandaloneWebServerReady().then((readyOrigin) => {
     if (readyOrigin && !stopped) {
+      quotaTracker.setReadOnlyStorage(true);
       void syncQuotaWithCoreServer(true);
     }
   });

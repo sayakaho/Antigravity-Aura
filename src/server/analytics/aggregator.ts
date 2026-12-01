@@ -933,7 +933,7 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             ));
 
       if (shouldCalibrate) {
-        const preferredModelId = latestModelByAccount.get(acc)?.modelId;
+        const preferredModelId = latestModelByAccount.get(acc)?.modelId || liveSource?.modelId;
         const quotaWindows = quotaTracker.getActiveQuotaWindows(
           preferredModelId,
           liveSource ? liveSource.summary : undefined

@@ -354,6 +354,23 @@ export interface QuotaWindowTransition {
   measuredCapacityTokens: number;
   measuredCapacityCost?: number;
   groupName?: string;
+  modelFamily?: string;
+}
+
+export interface QuotaCycleObservation {
+  cycleKey: string;
+  windowType: '5h' | 'weekly';
+  groupName?: string;
+  resetTime: string;
+  timestamp: number;
+  anchorFraction: number;
+  currFraction: number;
+  usedFraction: number;
+  usedTokens: number;
+  usedCost?: number;
+  measuredCapacityTokens: number;
+  measuredCapacityCost?: number;
+  modelFamily?: string;
 }
 
 export interface AccountQuotaCapacity {
@@ -374,6 +391,7 @@ export interface AccountQuotaCapacity {
   planDetails?: AccountPlanDetails;
   history?: CalibrationSnapshot[];
   recentTransitions?: QuotaWindowTransition[];
+  recentCycles?: QuotaCycleObservation[];
 }
 
 export interface AccountTokenStat {
