@@ -10,6 +10,7 @@
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
+[![LINUX DO](https://img.shields.io/badge/community-LINUX_DO-1890ff.svg)](https://linux.do)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 简体中文
@@ -224,5 +225,7 @@ Antigravity-Aura/
 - 暖纸色亮色配色方案与字体混排思路
 - 初版简体中文界面翻译词典
 - 输入框实时指标胶囊构想
+
+欢迎在 [**LINUX DO**](https://linux.do) 社区交流与反馈使用体验。
 
 本项目遵循 [MIT](LICENSE) 协议开源。

@@ -10,6 +10,7 @@
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
+[![LINUX DO](https://img.shields.io/badge/community-LINUX_DO-1890ff.svg)](https://linux.do)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 English | [简体中文](README.zh-CN.md)
@@ -224,5 +225,7 @@ This project draws design foundations from [**Anarcadia/chuanban-antigravity-the
 - Warm-paper light color palette and font stack pairing
 - Initial Simplified Chinese UI localization dictionary
 - Inline composer metrics capsule concept
+
+Community discussion and feedback on [**LINUX DO**](https://linux.do).
 
 Released under the [MIT](LICENSE) license.
