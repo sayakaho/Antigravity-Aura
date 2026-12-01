@@ -17,7 +17,7 @@ import {
 
 export const KEYCHAIN_ACCOUNT_BY_SOURCE: Record<AccountClientSource, string> = {
   app: 'antigravity',
-  cli: 'antigravity-acp'
+  cli: 'antigrav_cli'
 };
 
 export interface SavedAccountProfile {
@@ -116,7 +116,8 @@ export class AccountVault {
     this.runtimeSource = options?.runtimeSource || 'app';
     this.allowCliKeychainRead =
       options?.allowCliKeychainRead ??
-      (Boolean(options?.execKeychainCmd) || process.env.AURA_ENABLE_CLI_KEYCHAIN_READ === '1');
+      (process.env.AURA_DISABLE_CLI_KEYCHAIN_READ !== '1' &&
+        process.env.AURA_ENABLE_CLI_KEYCHAIN_READ !== '0');
 
     this.execKeychain =
       options?.execKeychainCmd ||
@@ -187,12 +188,30 @@ export class AccountVault {
     return { version: 1, accounts: {} };
   }
 
+  private writeFileAtomic(filePath: string, content: string, mode?: number): void {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      fs.writeFileSync(
+        tmpPath,
+        content,
+        mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' }
+      );
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+      throw err;
+    }
+  }
+
   private saveVault(data: AccountVaultData): void {
     try {
-      if (!fs.existsSync(this.storageDir)) {
-        fs.mkdirSync(this.storageDir, { recursive: true });
-      }
-      fs.writeFileSync(this.vaultPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+      this.writeFileAtomic(this.vaultPath, JSON.stringify(data, null, 2), 0o600);
     } catch (err) {
       console.error('[AccountVault] Failed to save accounts_vault.json:', err);
       throw err;
@@ -491,7 +510,7 @@ export class AccountVault {
           const raw = fs.readFileSync(this.appStoragePath, 'utf8');
           const data = JSON.parse(raw);
           data['agy.onboarding.lastLoginUsername'] = email;
-          fs.writeFileSync(this.appStoragePath, JSON.stringify(data, null, 2), 'utf8');
+          this.writeFileAtomic(this.appStoragePath, JSON.stringify(data, null, 2));
         }
       } catch (err) {
         console.warn('[AccountVault] Failed to update app_storage.json (non-fatal):', err);
@@ -520,14 +539,26 @@ export class AccountVault {
       );
     }
 
+    const now = Math.floor(Date.now() / 1000);
     const requestedTargets: AccountClientSource[] =
       target === 'both' ? ['app', 'cli'] : [target];
+
+    // Snapshot any refreshed Keychain payload on the outgoing account before overwriting.
+    for (const src of requestedTargets) {
+      if (src === 'cli' && !this.allowCliKeychainRead) continue;
+      const currentCred = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE[src]);
+      if (currentCred) {
+        this.captureCredentialIntoVault(vault, currentCred, now);
+      }
+    }
+    const targetProfile = (key && vault.accounts[key]) || accountProfile;
+
     const switchedTargets: AccountClientSource[] = [];
     const failedTargets: Array<{ target: AccountClientSource; error: string }> = [];
 
     for (const src of requestedTargets) {
       try {
-        this.switchSingleTarget(src, accountProfile.email, accountProfile.keychainPayload);
+        this.switchSingleTarget(src, targetProfile.email, targetProfile.keychainPayload);
         switchedTargets.push(src);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -543,12 +574,12 @@ export class AccountVault {
       throw new Error(`Failed to switch credentials for "${trimmed}" (${summary})`);
     }
 
-    accountProfile.lastUsedAt = Math.floor(Date.now() / 1000);
+    targetProfile.lastUsedAt = now;
     this.saveVault(vault);
 
     return {
       success: true,
-      email: accountProfile.email,
+      email: targetProfile.email,
       target,
       switchedTargets,
       ...(failedTargets.length > 0 ? { failedTargets } : {})

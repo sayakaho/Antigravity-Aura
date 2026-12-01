@@ -569,12 +569,33 @@ function triggerSwitchAccount(email: string, target?: AccountClientSource | 'bot
   sendAccountAction('switch', target ? { email, target } : email);
 }
 
+const DEFAULT_FOOTER_TIP =
+  'App & CLI accounts are tracked independently; App logins save tokens.';
+
+function setPopoverFooterTip(text: string, isError = false): void {
+  const tipEl = document.getElementById('ag-gaccount-footer-tip');
+  if (!tipEl) return;
+  tipEl.textContent = text;
+  tipEl.style.color = isError ? 'var(--ag-danger, #dc2626)' : '';
+}
+
+function hideSwitchLoadingOverlay(): void {
+  const overlay = document.querySelector('#ag-gaccount-popover .ag-gaccount-loading-overlay') as HTMLElement | null;
+  if (overlay) {
+    overlay.style.display = 'none';
+  }
+}
+
 function openPopover(): void {
   const popover = document.getElementById('ag-gaccount-popover');
   const triggerBtn = document.getElementById('ag-sidebar-account-btn');
   if (!popover || !triggerBtn) return;
 
   isPopoverOpen = true;
+  if (!isSwitching) {
+    hideSwitchLoadingOverlay();
+    setPopoverFooterTip(DEFAULT_FOOTER_TIP, false);
+  }
   triggerBtn.setAttribute('aria-expanded', 'true');
   sendAccountAction('list');
   renderPopoverContent();
@@ -647,7 +668,7 @@ function ensurePopoverDom(): void {
     </div>
 
     <div class="ag-gaccount-footer-tip" id="ag-gaccount-footer-tip">
-      App & CLI accounts are tracked independently; App logins save tokens.
+      ${DEFAULT_FOOTER_TIP}
     </div>
   `;
 
@@ -769,6 +790,18 @@ export function initHostAccountBridge(): void {
     clearTimeout(win.__ag_account_bar_mount_timer);
     win.__ag_account_bar_mount_timer = null;
   }
+
+  win.__ag_account_switch_result = (res: { ok?: boolean; error?: string; reloaded?: boolean }) => {
+    isSwitching = false;
+    if (!res?.ok || !res?.reloaded) {
+      hideSwitchLoadingOverlay();
+    }
+    if (res && res.ok === false) {
+      setPopoverFooterTip(res.error || 'Failed to switch account.', true);
+    } else if (res && res.ok === true && !res.reloaded) {
+      setPopoverFooterTip(DEFAULT_FOOTER_TIP, false);
+    }
+  };
 
   win.__ag_render_accounts = (data: AccountsVaultPayload) => {
     if (data && Array.isArray(data.accounts)) {

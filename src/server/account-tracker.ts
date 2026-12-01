@@ -75,7 +75,7 @@ function extractLastEmailFromCliLogText(text: string): string | null {
 
 /**
  * Extracts the latest authenticated email from agy CLI log without touching
- * Keychain ACL-protected entries (e.g. antigravity-acp).
+ * CLI Keychain entries (e.g. antigrav_cli) unless explicitly enabled.
  * Scans backwards in chunks so long-lived sessions (>256 KB) still retain startup auth.
  */
 export function readAccountFromCliLogFile(logPath: string): string | null {
@@ -279,7 +279,8 @@ export class AccountTracker {
     const timeline = this.timelines[source];
     const prevAccount = this.currentAccounts[source];
     if (
-      prevAccount === trimmed &&
+      prevAccount &&
+      prevAccount.toLowerCase() === trimmed.toLowerCase() &&
       timeline.length > 0 &&
       timeline[timeline.length - 1].end === null
     ) {
@@ -331,7 +332,7 @@ export class AccountTracker {
 
     const last = timeline[timeline.length - 1];
     if (last.end === null) {
-      if (last.account !== account) {
+      if (last.account.toLowerCase() !== account.toLowerCase()) {
         last.end = Math.max(last.start, nowSec);
         timeline.push({
           account,
@@ -440,7 +441,8 @@ export class AccountTracker {
       authoritativeEmail !== undefined
         ? authoritativeEmail?.trim() || null
         : this.resolveDetectedAccount(source);
-    if (!resolved || resolved === this.currentAccounts[source]) {
+    const current = this.currentAccounts[source];
+    if (!resolved || (current && resolved.toLowerCase() === current.toLowerCase())) {
       return false;
     }
     this.recordAccountSwitch(resolved, Math.floor(Date.now() / 1000), source);
@@ -450,7 +452,8 @@ export class AccountTracker {
   public checkStorageChange(source: AccountClientSource = this.defaultSource): void {
     if (source === 'cli') {
       const cliAccount = this.resolveDetectedAccount('cli');
-      if (cliAccount && cliAccount !== this.currentAccounts.cli) {
+      const currentCli = this.currentAccounts.cli;
+      if (cliAccount && (!currentCli || cliAccount.toLowerCase() !== currentCli.toLowerCase())) {
         this.recordAccountSwitch(cliAccount, Math.floor(Date.now() / 1000), 'cli');
       }
       return;
@@ -463,13 +466,15 @@ export class AccountTracker {
         authAccount = this.resolveAuthoritativeAccount('app')?.trim() || null;
       } catch {}
       if (authAccount) {
-        if (authAccount !== this.currentAccounts.app) {
+        const currentApp = this.currentAccounts.app;
+        if (!currentApp || authAccount.toLowerCase() !== currentApp.toLowerCase()) {
           this.recordAccountSwitch(authAccount, Math.floor(Date.now() / 1000), 'app');
         }
         return;
       }
     }
-    if (storageAccount && storageAccount !== this.currentAccounts.app) {
+    const currentApp = this.currentAccounts.app;
+    if (storageAccount && (!currentApp || storageAccount.toLowerCase() !== currentApp.toLowerCase())) {
       this.recordAccountSwitch(storageAccount, Math.floor(Date.now() / 1000), 'app');
     }
   }

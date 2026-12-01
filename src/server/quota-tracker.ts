@@ -338,6 +338,7 @@ export class QuotaTracker {
   private latestUserStatus: GetUserStatusResponse | null = null;
   private lastFetchTime = 0;
   private quotaSummaryVersion = 0;
+  private cacheEpoch = 0;
   private inFlightFetch: Promise<RetrieveUserQuotaSummaryResponse | null> | null = null;
   private inFlightUserStatusFetch: Promise<GetUserStatusResponse | null> | null = null;
 
@@ -372,10 +373,13 @@ export class QuotaTracker {
   }
 
   public resetLiveCache(): void {
+    this.cacheEpoch++;
     this.latestUserStatus = null;
     this.latestQuotaSummary = null;
     this.lastFetchTime = 0;
     this.quotaSummaryVersion = 0;
+    this.inFlightFetch = null;
+    this.inFlightUserStatusFetch = null;
     this.lastObservedSummaryVersionByAccount.clear();
   }
 
@@ -665,17 +669,21 @@ export class QuotaTracker {
     if (this.inFlightUserStatusFetch) {
       return this.inFlightUserStatusFetch;
     }
-    this.inFlightUserStatusFetch = this.performUserStatusFetch()
+    const fetchEpoch = this.cacheEpoch;
+    const promise = this.performUserStatusFetch()
       .then((status) => {
-        if (status) {
+        if (status && fetchEpoch === this.cacheEpoch) {
           this.latestUserStatus = status;
         }
         return this.latestUserStatus;
       })
       .finally(() => {
-        this.inFlightUserStatusFetch = null;
+        if (this.inFlightUserStatusFetch === promise) {
+          this.inFlightUserStatusFetch = null;
+        }
       });
-    return this.inFlightUserStatusFetch;
+    this.inFlightUserStatusFetch = promise;
+    return promise;
   }
 
   private async performUserStatusFetch(): Promise<GetUserStatusResponse | null> {
@@ -714,9 +722,10 @@ export class QuotaTracker {
       return this.inFlightFetch;
     }
 
-    this.inFlightFetch = this.performFetch()
+    const fetchEpoch = this.cacheEpoch;
+    const promise = this.performFetch()
       .then((summary) => {
-        if (summary) {
+        if (summary && fetchEpoch === this.cacheEpoch) {
           this.latestQuotaSummary = summary;
           this.lastFetchTime = Date.now();
           this.quotaSummaryVersion++;
@@ -724,10 +733,13 @@ export class QuotaTracker {
         return this.latestQuotaSummary;
       })
       .finally(() => {
-        this.inFlightFetch = null;
+        if (this.inFlightFetch === promise) {
+          this.inFlightFetch = null;
+        }
       });
+    this.inFlightFetch = promise;
 
-    return this.inFlightFetch;
+    return promise;
   }
 
   private async performFetch(): Promise<RetrieveUserQuotaSummaryResponse | null> {

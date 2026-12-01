@@ -333,4 +333,23 @@ describe('AccountTracker and Temporal Alignment', () => {
     );
     expect(readAccountFromCliLogFile(cliLogPath)).toBe('second@example.com');
   });
+
+  test('reconcileActiveAccount ignores case-only email differences', () => {
+    fs.writeFileSync(
+      fakeAppStoragePath,
+      JSON.stringify({ 'agy.onboarding.lastLoginUsername': 'alice@example.com' })
+    );
+    const tracker = new AccountTracker({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath
+    });
+
+    expect(tracker.reconcileActiveAccount('Alice@Example.com', 'app')).toBe(false);
+    expect(tracker.getTimeline('app').length).toBe(1);
+
+    tracker.recordAccountSwitch('ALICE@example.com', undefined, 'app');
+    expect(tracker.getTimeline('app').length).toBe(1);
+
+    tracker.close();
+  });
 });

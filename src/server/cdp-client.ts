@@ -134,7 +134,10 @@ function fetchTargets(port: number): Promise<CdpTargetDescriptor[]> {
 export interface CdpManagerOptions {
   accountVault?: AccountVault;
   analyticsEngine?: GlobalAnalyticsEngine;
-  onAccountSwitchRequest?: (email: string, target?: AccountSwitchTarget) => Promise<void> | void;
+  onAccountSwitchRequest?: (
+    email: string,
+    target?: AccountSwitchTarget
+  ) => Promise<{ reloaded?: boolean } | void> | { reloaded?: boolean } | void;
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
   onOpenWebConsole?: (opts?: { tab?: string; conversationId?: string }) => Promise<void> | void;
 }
@@ -187,7 +190,7 @@ export class CdpManager {
   private readonly onAccountSwitchRequest?: (
     email: string,
     target?: AccountSwitchTarget
-  ) => Promise<void> | void;
+  ) => Promise<{ reloaded?: boolean } | void> | { reloaded?: boolean } | void;
   private readonly onSessionDbChange?: (cascadeId: string, sig: string) => void;
   private readonly onOpenWebConsole?: (opts?: {
     tab?: string;
@@ -684,22 +687,54 @@ export class CdpManager {
                     actionPayload.target === 'both'
                       ? actionPayload.target
                       : undefined;
+                  const notifySwitchResult = (res: { ok: boolean; error?: string; reloaded?: boolean }) =>
+                    send('Runtime.evaluate', {
+                      expression: `(function(){
+                        if (typeof window.__ag_account_switch_result === 'function') {
+                          window.__ag_account_switch_result(${JSON.stringify(res)});
+                        }
+                      })()`,
+                      returnByValue: true
+                    }).catch(() => {});
+
                   if (this.onAccountSwitchRequest) {
                     void Promise.resolve(
                       this.onAccountSwitchRequest(actionPayload.email, targetScope)
-                    ).catch((switchErr) => {
-                      console.warn('[CdpManager] Failed to handle account switch request:', switchErr);
-                    });
+                    )
+                      .then((res) => {
+                        const reloaded = Boolean(res && typeof res === 'object' && res.reloaded);
+                        if (!reloaded) {
+                          void notifySwitchResult({ ok: true, reloaded: false });
+                        }
+                      })
+                      .catch((switchErr) => {
+                        const errMsg =
+                          switchErr instanceof Error ? switchErr.message : String(switchErr);
+                        console.warn('[CdpManager] Failed to handle account switch request:', switchErr);
+                        void notifySwitchResult({ ok: false, error: errMsg, reloaded: false });
+                      });
                   } else if (this.accountVault) {
-                    this.accountVault.switchAccount(actionPayload.email, targetScope);
-                    setTimeout(async () => {
-                      try {
-                        await restartLanguageServer();
-                        await this.reloadHostWindow();
-                      } catch (switchErr) {
-                        console.warn('[CdpManager] Failed to restart LS or reload host window:', switchErr);
+                    try {
+                      this.accountVault.switchAccount(actionPayload.email, targetScope);
+                      const shouldReload = targetScope !== 'cli';
+                      if (!shouldReload) {
+                        void notifySwitchResult({ ok: true, reloaded: false });
+                      } else {
+                        setTimeout(async () => {
+                          try {
+                            await restartLanguageServer();
+                            await this.reloadHostWindow();
+                          } catch (switchErr) {
+                            console.warn('[CdpManager] Failed to restart LS or reload host window:', switchErr);
+                          }
+                        }, 50);
                       }
-                    }, 50);
+                    } catch (switchErr) {
+                      const errMsg =
+                        switchErr instanceof Error ? switchErr.message : String(switchErr);
+                      console.warn('[CdpManager] Failed to handle fallback account switch:', switchErr);
+                      void notifySwitchResult({ ok: false, error: errMsg, reloaded: false });
+                    }
                   }
                 } else if (actionPayload.action === 'sync_profile' && actionPayload.profile) {
                   if (this.accountVault) {

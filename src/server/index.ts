@@ -131,6 +131,8 @@ const analyticsEngine = new GlobalAnalyticsEngine(
 );
 analyticsEngine.startWatching();
 
+let accountSwitchLock: Promise<unknown> = Promise.resolve();
+
 async function executeAccountSwitch(
   email: string,
   opts?: { target?: AccountSwitchTarget; reloadWindow?: boolean; reloadDelayMs?: number }
@@ -142,49 +144,60 @@ async function executeAccountSwitch(
   failedTargets?: Array<{ target: 'app' | 'cli'; error: string }>;
   reloaded: boolean;
 }> {
-  const target: AccountSwitchTarget = opts?.target || RUNTIME_CLIENT_SOURCE;
-  const result = accountVault.switchAccount(email, target);
-  const nowSec = Math.floor(Date.now() / 1000);
-  for (const src of result.switchedTargets) {
-    accountTracker.recordAccountSwitch(result.email, nowSec, src);
-  }
+  const prevLock = accountSwitchLock;
+  let releaseLock!: () => void;
+  accountSwitchLock = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
 
-  const switchedCurrentHost = result.switchedTargets.includes(RUNTIME_CLIENT_SOURCE);
-  if (switchedCurrentHost) {
-    analyticsEngine.getQuotaTracker().resetLiveCache();
-  }
-  void cdpManager?.syncAccounts();
-
-  const shouldReload = switchedCurrentHost && opts?.reloadWindow !== false;
-  if (shouldReload) {
-    try {
-      await restartLanguageServer();
-    } catch (lsErr) {
-      console.warn('[Sidecar Account] Failed to restart Language Server:', lsErr);
+  await prevLock;
+  try {
+    const target: AccountSwitchTarget = opts?.target || RUNTIME_CLIENT_SOURCE;
+    const result = accountVault.switchAccount(email, target);
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const src of result.switchedTargets) {
+      accountTracker.recordAccountSwitch(result.email, nowSec, src);
     }
-    setTimeout(async () => {
-      try {
-        await cdpManager?.reloadHostWindow();
-      } catch (reloadErr) {
-        console.warn('[Sidecar Account] Failed to trigger host window reload:', reloadErr);
-      }
-      void Promise.allSettled([
-        analyticsEngine.getQuotaTracker().fetchUserStatus(true),
-        analyticsEngine.getQuotaTracker().fetchQuotaSummary(true)
-      ]).then(() => {
-        void cdpManager?.syncAccounts();
-      });
-    }, opts?.reloadDelayMs ?? 300);
-  }
 
-  return { ...result, reloaded: shouldReload };
+    const switchedCurrentHost = result.switchedTargets.includes(RUNTIME_CLIENT_SOURCE);
+    if (switchedCurrentHost) {
+      analyticsEngine.getQuotaTracker().resetLiveCache();
+    }
+    await cdpManager?.syncAccounts();
+
+    const shouldReload = switchedCurrentHost && opts?.reloadWindow !== false;
+    if (shouldReload) {
+      try {
+        await restartLanguageServer();
+      } catch (lsErr) {
+        console.warn('[Sidecar Account] Failed to restart Language Server:', lsErr);
+      }
+      setTimeout(async () => {
+        try {
+          await cdpManager?.reloadHostWindow();
+        } catch (reloadErr) {
+          console.warn('[Sidecar Account] Failed to trigger host window reload:', reloadErr);
+        }
+        void Promise.allSettled([
+          analyticsEngine.getQuotaTracker().fetchUserStatus(true),
+          analyticsEngine.getQuotaTracker().fetchQuotaSummary(true)
+        ]).then(() => {
+          void cdpManager?.syncAccounts();
+        });
+      }, opts?.reloadDelayMs ?? 300);
+    }
+
+    return { ...result, reloaded: shouldReload };
+  } finally {
+    releaseLock();
+  }
 }
 
 cdpManager = new CdpManager({
   accountVault,
   analyticsEngine,
   onAccountSwitchRequest: async (email, target) => {
-    await executeAccountSwitch(email, { target, reloadWindow: true, reloadDelayMs: 50 });
+    return executeAccountSwitch(email, { target, reloadWindow: true, reloadDelayMs: 50 });
   },
   onSessionDbChange: (cascadeId, sig) => {
     analyticsEngine.notifySessionSignature(cascadeId, sig);
@@ -730,7 +743,8 @@ function scheduleNextSync(): void {
     const now = Date.now();
     if (now - lastAccountReconcileMs >= 10_000) {
       lastAccountReconcileMs = now;
-      accountTracker.reconcileActiveAccount();
+      accountTracker.reconcileActiveAccount(undefined, 'app');
+      accountTracker.reconcileActiveAccount(undefined, 'cli');
     }
     const stampSig = getFileMtimeSig(RELOAD_STAMP_FILE);
     if (stampSig !== lastReloadStampSig) {

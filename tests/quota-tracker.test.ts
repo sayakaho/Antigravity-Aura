@@ -798,4 +798,61 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}
   });
+
+  test('resetLiveCache discards stale in-flight UserStatus and QuotaSummary responses', async () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-epoch-${Date.now()}-${Math.random()}`);
+    const origFetch = globalThis.fetch;
+    let resolveStatus!: (res: Response) => void;
+    let resolveQuota!: (res: Response) => void;
+
+    globalThis.fetch = ((url: string) => {
+      if (url.includes('GetUserStatus')) {
+        return new Promise<Response>((resolve) => {
+          resolveStatus = resolve;
+        });
+      }
+      if (url.includes('RetrieveUserQuotaSummary')) {
+        return new Promise<Response>((resolve) => {
+          resolveQuota = resolve;
+        });
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    try {
+      const qt = new QuotaTracker({ storageDir: tmpDir, fetchTimeoutMs: 5000 });
+      const statusPromise = qt.fetchUserStatus(true);
+      const quotaPromise = qt.fetchQuotaSummary(true);
+
+      // Account switch resets cache before pre-switch RPCs resolve
+      qt.resetLiveCache();
+
+      resolveStatus(
+        new Response(JSON.stringify({ userStatus: { email: 'stale-old@example.com' } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+      );
+      resolveQuota(
+        new Response(
+          JSON.stringify({
+            response: {
+              groups: [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'b1', displayName: '5h', window: '5h', remainingFraction: 0.25, resetTime: new Date().toISOString() }] }]
+            }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+
+      await Promise.all([statusPromise, quotaPromise]);
+      expect(qt.getLatestUserStatus()).toBeNull();
+      expect(qt.getLatestQuotaSummary()).toBeNull();
+      expect(qt.getQuotaSummaryVersion()).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  });
 });

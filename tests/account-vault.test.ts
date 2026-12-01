@@ -216,7 +216,7 @@ describe('AccountVault Unit Tests', () => {
         const aIdx = args.indexOf('-a');
         const wIdx = args.indexOf('-w');
         const acct = args[aIdx + 1];
-        if (acct === 'antigravity-acp') {
+        if (acct === 'antigrav_cli') {
           throw new Error('Keychain ACL denied');
         }
         const key = `${args[sIdx + 1]}:${acct}`;
@@ -262,6 +262,107 @@ describe('AccountVault Unit Tests', () => {
 
     // Read-only CLI account cannot be switched to App
     expect(() => vault.switchAccount('cli-only@example.com', 'app')).toThrow();
+  });
+
+  test('switchAccount with target="cli" writes to gemini:antigrav_cli without touching app or acp slots', () => {
+    const payloadApp =
+      'go-keyring-base64:' +
+      Buffer.from(JSON.stringify({ id_token_email: 'app@example.com', token: 'tok_app' })).toString('base64');
+    const payloadCli =
+      'go-keyring-base64:' +
+      Buffer.from(JSON.stringify({ id_token_email: 'cli@example.com', token: 'tok_cli' })).toString('base64');
+
+    const fakeKeychainStorage: Record<string, string> = {
+      'gemini:antigravity': payloadApp,
+      'gemini:antigrav_cli': payloadCli,
+      'gemini:antigravity-acp': 'acp_untouched'
+    };
+
+    const mockExec = (args: string[]) => {
+      if (args[0] === 'find-generic-password') {
+        const key = `${args[2]}:${args[4]}`;
+        const val = fakeKeychainStorage[key];
+        if (!val) throw new Error('Not found');
+        return val;
+      }
+      if (args[0] === 'add-generic-password') {
+        const sIdx = args.indexOf('-s');
+        const aIdx = args.indexOf('-a');
+        const wIdx = args.indexOf('-w');
+        fakeKeychainStorage[`${args[sIdx + 1]}:${args[aIdx + 1]}`] = args[wIdx + 1];
+        return '';
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    };
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      allowCliKeychainRead: true,
+      execKeychainCmd: mockExec
+    });
+
+    const listed = vault.listAccounts();
+    expect(listed.appCurrentEmail).toBe('app@example.com');
+    expect(listed.cliCurrentEmail).toBe('cli@example.com');
+
+    const res = vault.switchAccount('app@example.com', 'cli');
+    expect(res.success).toBe(true);
+    expect(res.switchedTargets).toEqual(['cli']);
+    expect(fakeKeychainStorage['gemini:antigrav_cli']).toBe(payloadApp);
+    expect(fakeKeychainStorage['gemini:antigravity']).toBe(payloadApp);
+    expect(fakeKeychainStorage['gemini:antigravity-acp']).toBe('acp_untouched');
+  });
+
+  test('switchAccount snapshots refreshed outgoing Keychain payload before overwriting', () => {
+    const makePayload = (email: string, tok: string) =>
+      'go-keyring-base64:' +
+      Buffer.from(JSON.stringify({ id_token_email: email, token: tok })).toString('base64');
+
+    const payloadAOld = makePayload('a@example.com', 'tok_a_old');
+    const payloadARefreshed = makePayload('a@example.com', 'tok_a_refreshed');
+    const payloadB = makePayload('b@example.com', 'tok_b');
+
+    const fakeKeychainStorage: Record<string, string> = {
+      'gemini:antigravity': payloadAOld
+    };
+
+    const mockExec = (args: string[]) => {
+      if (args[0] === 'find-generic-password') {
+        const key = `${args[2]}:${args[4]}`;
+        const val = fakeKeychainStorage[key];
+        if (!val) throw new Error('Not found');
+        return val;
+      }
+      if (args[0] === 'add-generic-password') {
+        const sIdx = args.indexOf('-s');
+        const aIdx = args.indexOf('-a');
+        const wIdx = args.indexOf('-w');
+        fakeKeychainStorage[`${args[sIdx + 1]}:${args[aIdx + 1]}`] = args[wIdx + 1];
+        return '';
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    };
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      execKeychainCmd: mockExec
+    });
+
+    vault.saveCurrentAccount();
+    fakeKeychainStorage['gemini:antigravity'] = payloadB;
+    vault.saveCurrentAccount();
+    vault.switchAccount('a@example.com', 'app');
+
+    // Simulate background LS token refresh on A while active, then switch directly to B
+    fakeKeychainStorage['gemini:antigravity'] = payloadARefreshed;
+    vault.switchAccount('b@example.com', 'app');
+    expect(fakeKeychainStorage['gemini:antigravity']).toBe(payloadB);
+
+    // Switching back to A should restore the refreshed payload, not the stale one
+    vault.switchAccount('a@example.com', 'app');
+    expect(fakeKeychainStorage['gemini:antigravity']).toBe(payloadARefreshed);
   });
 
   test('listAccounts orders App first, CLI second, and remaining accounts by savedAt ascending', () => {
