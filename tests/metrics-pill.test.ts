@@ -1121,4 +1121,263 @@ describe('parseConversationMetrics localization & layout', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('refreshes context window immediately after /compact (step_type = 23) before next gen_metadata', async () => {
+    const { normalizeAuraConfig } = await import('../src/shared/config-schema');
+    const { ModelPricingRegistry } = await import('../src/shared/pricing');
+    const { parseConversationMetrics } = await import('../src/server/metrics-capsule');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-compact-test-'));
+    const cascadeId = '44444444-4444-4444-4444-444444444444';
+    const dbPath = path.join(tmpDir, `${cascadeId}.db`);
+
+    const buildGenWithBreakdown = (opts: {
+      stepIdx: number;
+      inTok: number;
+      cacheRead: number;
+      outTok: number;
+      sysTok: number;
+      chatTok: number;
+      ctxLimit: number;
+    }): Buffer => {
+      const usage = Buffer.concat([
+        encodeFieldVarint(2, opts.inTok),
+        encodeFieldVarint(3, opts.outTok),
+        encodeFieldVarint(5, opts.cacheRead)
+      ]);
+      const catSys = Buffer.concat([
+        encodeFieldBytes(1, 'System Prompt'),
+        encodeFieldVarint(2, 1),
+        encodeFieldVarint(4, opts.sysTok)
+      ]);
+      const catChat = Buffer.concat([
+        encodeFieldBytes(1, 'Chat Messages'),
+        encodeFieldVarint(2, 7),
+        encodeFieldVarint(4, opts.chatTok)
+      ]);
+      const breakdown = Buffer.concat([
+        encodeFieldBytes(1, catSys),
+        encodeFieldBytes(1, catChat)
+      ]);
+      const budget = Buffer.concat([
+        encodeFieldVarint(1, opts.sysTok + opts.chatTok),
+        encodeFieldBytes(3, breakdown),
+        encodeFieldVarint(4, opts.ctxLimit)
+      ]);
+      const envelope = encodeFieldBytes(10, budget);
+      const chat = Buffer.concat([
+        encodeFieldBytes(4, usage),
+        encodeFieldBytes(9, envelope),
+        encodeFieldBytes(11, encodeFieldVarint(1, 1)),
+        encodeFieldBytes(12, encodeFieldVarint(1, 2)),
+        encodeFieldBytes(19, 'gemini-4-hydrogen'),
+        encodeFieldBytes(21, 'Gemini 4 Hydrogen (High)')
+      ]);
+      return Buffer.concat([encodeFieldBytes(1, chat), encodeFieldBytes(2, encodeVarint(opts.stepIdx))]);
+    };
+
+    try {
+      const registry = new ModelPricingRegistry(tmpDir, { skipBackgroundFetch: true });
+      const cfg = normalizeAuraConfig({ language: 'default' });
+      const db = new DatabaseSync(dbPath);
+      db.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `);
+      db.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?)').run(0, 14);
+      db.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?)').run(1, 15);
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        0,
+        buildGenWithBreakdown({
+          stepIdx: 1,
+          inTok: 4000,
+          cacheRead: 496000,
+          outTok: 1200,
+          sysTok: 35000,
+          chatTok: 465000,
+          ctxLimit: 512000
+        })
+      );
+      db.close();
+
+      const beforeCompact = parseConversationMetrics(cascadeId, tmpDir, cfg, { registry });
+      expect(beforeCompact?.hasData).toBe(true);
+      expect(beforeCompact?.ctxTok).toBe(500000);
+      expect(beforeCompact?.ctxPct).toBe(98);
+      expect(beforeCompact?.contextInlineHtml).toContain('98%');
+
+      // User runs /compact: step_type 14 (/compact) + step_type 23 (compaction checkpoint), no new gen_metadata yet
+      const compactMeta = encodeFieldBytes(9, encodeFieldVarint(3, 4200));
+      const compactF30 = Buffer.concat([
+        encodeFieldBytes(5, '<summary>Compacted context</summary>'),
+        encodeFieldBytes(30, 'Recent user message retained')
+      ]);
+      const compactPayload = Buffer.concat([
+        encodeFieldVarint(1, 23),
+        encodeFieldBytes(30, compactF30)
+      ]);
+      const db2 = new DatabaseSync(dbPath);
+      db2.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?)').run(2, 14);
+      db2.prepare('INSERT INTO steps (idx, step_type, metadata, step_payload) VALUES (?, ?, ?, ?)').run(
+        3,
+        23,
+        compactMeta,
+        compactPayload
+      );
+      db2.close();
+      // Ensure mtime changes on fast filesystems
+      const bump = new Date(Date.now() + 2000);
+      fs.utimesSync(dbPath, bump, bump);
+
+      const afterCompact = parseConversationMetrics(cascadeId, tmpDir, cfg, { registry });
+      expect(afterCompact?.hasData).toBe(true);
+      expect(afterCompact?.ctxTok).toBeLessThan(50000);
+      expect(afterCompact?.ctxPct).toBeLessThan(15);
+      expect(afterCompact?.contextInlineHtml).not.toContain('98%');
+      expect(afterCompact?.contextTooltipHtml).toContain('is-down');
+      expect(afterCompact?.contextBreakdown?.usedTokens).toBe(afterCompact?.ctxTok);
+
+      // Subsequent turn arrives with real gen_metadata after compaction step (idx 4 > 3)
+      const db3 = new DatabaseSync(dbPath);
+      db3.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?)').run(4, 15);
+      db3.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        1,
+        buildGenWithBreakdown({
+          stepIdx: 4,
+          inTok: 31000,
+          cacheRead: 0,
+          outTok: 500,
+          sysTok: 35000,
+          chatTok: 5000,
+          ctxLimit: 512000
+        })
+      );
+      db3.close();
+      const bump2 = new Date(Date.now() + 4000);
+      fs.utimesSync(dbPath, bump2, bump2);
+
+      const nextTurn = parseConversationMetrics(cascadeId, tmpDir, cfg, { registry });
+      expect(nextTurn?.ctxTok).toBe(31000);
+      expect(nextTurn?.ctxPct).toBe(6);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test('renders pending placeholder immediately for active conversation before first gen_metadata and transitions smoothly', async () => {
+    const { normalizeAuraConfig } = await import('../src/shared/config-schema');
+    const { initMetricsCapsule } = await import('../src/injection/metrics-pill');
+    const { agGlobal } = await import('../src/injection/types');
+
+    const globals = globalThis as Record<string, unknown>;
+    const origWindow = globals.window;
+    const origDocument = globals.document;
+    const origHistory = globals.history;
+    const HTMLElementOrig = globals.HTMLElement;
+    const origLastMetrics = agGlobal.__ag_last_metrics;
+    const origHookInstalled = agGlobal.__ag_history_hook_installed;
+    agGlobal.__ag_history_hook_installed = false;
+    globals.history = { pushState: () => {}, replaceState: () => {} };
+
+    const metricsTrigger = new MockElement({
+      id: 'ag-live-metrics-pill',
+      offsetWidth: 84,
+      offsetHeight: 24
+    });
+    metricsTrigger.appendChild(new MockElement({ id: 'ag-live-metrics-text' }));
+
+    const contextTrigger = new MockElement({
+      id: 'ag-live-context-pill',
+      offsetWidth: 44,
+      offsetHeight: 24
+    });
+    contextTrigger.appendChild(new MockElement({ id: 'ag-live-context-text' }));
+
+    const row = new MockElement({
+      tagName: 'DIV',
+      attrs: {
+        'data-testid': 'conversation-row-sidebar',
+        'data-selected': 'true',
+        'data-cascade-id': '55555555-5555-5555-5555-555555555555'
+      }
+    });
+    const doc = new MockDocument([row, metricsTrigger, contextTrigger]);
+    const inputBox = new MockElement({ id: 'antigravity.agentSidePanelInputBox' });
+    const footerRow = new MockElement({
+      tagName: 'DIV',
+      classes: ['flex', 'w-full', 'items-center', 'justify-between']
+    });
+    const leftGroup = new MockElement({ tagName: 'DIV' });
+    const sendBtn = new MockElement({ attrs: { 'data-testid': 'send-button' } });
+    footerRow.appendChild(leftGroup);
+    footerRow.appendChild(sendBtn);
+    inputBox.appendChild(footerRow);
+    (inputBox as unknown as { querySelectorAll: (s: string) => MockElement[] }).querySelectorAll = (sel: string) =>
+      sel.includes('justify-between') ? [footerRow] : [];
+    footerRow.querySelector = (sel: string) => (sel.includes('send-button') ? sendBtn : null);
+    doc.elements.push(inputBox);
+
+    globals.HTMLElement = MockElement;
+    globals.document = doc;
+    globals.window = {
+      innerWidth: 600,
+      innerHeight: 600,
+      location: {
+        href: 'https://127.0.0.1:54417/c/55555555-5555-5555-5555-555555555555',
+        pathname: '/c/55555555-5555-5555-5555-555555555555',
+        search: '',
+        hash: ''
+      },
+      addEventListener: () => {},
+      getComputedStyle: () => ({ display: 'inline-flex', visibility: 'visible', position: 'relative' })
+    };
+
+    try {
+      initMetricsCapsule(true, normalizeAuraConfig({}).selectors, 'default');
+      // Immediately visible in pending state without waiting for first gen_metadata
+      expect(metricsTrigger.style.display).toBe('inline-flex');
+      expect(metricsTrigger.getAttribute('data-ag-state')).toBe('pending');
+      expect(contextTrigger.style.display).toBe('inline-flex');
+      expect(contextTrigger.getAttribute('data-ag-state')).toBe('pending');
+
+      // Clicking pending trigger must not pop up an empty tooltip
+      metricsTrigger.click();
+      const tt = doc.getElementById('ag-live-metrics-tooltip');
+      expect(tt?.hasAttribute('data-visible')).toBe(false);
+
+      // Once live data arrives, smoothly transitions to ready
+      agGlobal.__ag_render_metrics?.({
+        cascadeId: '55555555-5555-5555-5555-555555555555',
+        hasData: true,
+        inlineHtml: '<span>95 t/s</span>',
+        tooltipHtml: '<div>READY</div>',
+        contextInlineHtml: '<span>12%</span>',
+        contextTooltipHtml: '<div>CTX</div>'
+      });
+      expect(metricsTrigger.getAttribute('data-ag-state')).toBe('ready');
+      expect(contextTrigger.getAttribute('data-ag-state')).toBe('ready');
+
+      // Leaving conversation hides pills cleanly
+      row.setAttribute('data-selected', 'false');
+      (globals.window as { location: { pathname: string } }).location.pathname = '/';
+      agGlobal.__ag_check_route_fn?.();
+      expect(metricsTrigger.style.display).toBe('none');
+      expect(contextTrigger.style.display).toBe('none');
+    } finally {
+      agGlobal.__ag_last_metrics = origLastMetrics;
+      agGlobal.__ag_history_hook_installed = origHookInstalled;
+      if (HTMLElementOrig === undefined) delete globals.HTMLElement;
+      else globals.HTMLElement = HTMLElementOrig;
+      if (origHistory === undefined) delete globals.history;
+      else globals.history = origHistory;
+      if (origWindow === undefined) delete globals.window;
+      else globals.window = origWindow;
+      if (origDocument === undefined) delete globals.document;
+      else globals.document = origDocument;
+      if (agGlobal.__ag_metrics_route_watcher) {
+        clearInterval(agGlobal.__ag_metrics_route_watcher);
+        agGlobal.__ag_metrics_route_watcher = null;
+      }
+    }
+  });
 });

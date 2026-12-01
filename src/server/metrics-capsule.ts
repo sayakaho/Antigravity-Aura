@@ -11,6 +11,7 @@ import { computeStepCostUsd, ModelPricingRegistry } from '../shared/pricing';
 import { computeStepTps } from '../shared/tps';
 import type { AuraConfig, ContextBreakdownData, LiveMetricsPayload } from '../types';
 import {
+  extractCompactionStepTokens,
   extractContextBreakdown,
   extractGenMetadataStep,
   getDbSignature,
@@ -422,6 +423,77 @@ function resolveDynamicContextLimit(
   return FALLBACK_CONTEXT_LIMIT_TOKENS;
 }
 
+function buildPostCompactionContext(opts: {
+  lastCtx: number;
+  contextLimitTokens: number;
+  rawContextBreakdown?: ContextBreakdownData;
+  compactionMetadata?: Buffer | Uint8Array;
+  compactionPayload?: Buffer | Uint8Array;
+}): {
+  ctxTok: number;
+  ctxPct: number;
+  ctxDelta: number;
+  contextBreakdown?: ContextBreakdownData;
+} {
+  const { lastCtx, contextLimitTokens, rawContextBreakdown, compactionMetadata, compactionPayload } = opts;
+  const { compactedChatTokens } = extractCompactionStepTokens(compactionMetadata, compactionPayload);
+
+  if (!rawContextBreakdown) {
+    const ctxTok = compactedChatTokens > 0 ? Math.min(lastCtx, compactedChatTokens) : 0;
+    const ctxPct = contextLimitTokens > 0 ? Math.round((ctxTok / contextLimitTokens) * 100) : 0;
+    return {
+      ctxTok,
+      ctxPct,
+      ctxDelta: ctxTok - lastCtx
+    };
+  }
+
+  const fixedCats = rawContextBreakdown.categories.filter((c) => c.key !== 'chat_messages');
+  const prevChatCat = rawContextBreakdown.categories.find((c) => c.key === 'chat_messages');
+  const fixedSum = fixedCats.reduce((sum, c) => sum + c.tokens, 0);
+  const scale =
+    rawContextBreakdown.usedTokens > 0
+      ? Math.min(1.05, Math.max(0.65, lastCtx / rawContextBreakdown.usedTokens))
+      : 1;
+  const ctxTok = Math.min(
+    lastCtx,
+    Math.max(compactedChatTokens, Math.round(fixedSum * scale + compactedChatTokens))
+  );
+  const ctxPct = contextLimitTokens > 0 ? Math.round((ctxTok / contextLimitTokens) * 100) : 0;
+
+  const updatedCats = [...fixedCats];
+  if (compactedChatTokens > 0) {
+    updatedCats.push({
+      id: prevChatCat?.id ?? 7,
+      key: 'chat_messages',
+      label: prevChatCat?.label || 'Chat Messages',
+      tokens: compactedChatTokens,
+      pct: 0,
+      items: []
+    });
+  }
+  for (const cat of updatedCats) {
+    cat.pct = contextLimitTokens > 0 ? Math.round((cat.tokens / contextLimitTokens) * 1000) / 10 : 0;
+  }
+
+  const nextBreakdown = applyLiveContextTotals(
+    {
+      ...rawContextBreakdown,
+      limitTokens: contextLimitTokens,
+      categories: updatedCats
+    },
+    ctxTok,
+    ctxPct
+  );
+
+  return {
+    ctxTok,
+    ctxPct,
+    ctxDelta: ctxTok - lastCtx,
+    contextBreakdown: nextBreakdown
+  };
+}
+
 export function parseConversationMetrics(
   cascadeId: string,
   conversationsDir: string,
@@ -543,6 +615,37 @@ export function parseConversationMetrics(
       .get(lastUserStepIdx);
     const rawTurnSteps = Number(turnStat?.cnt ?? 0);
 
+    let latestCompaction: {
+      idx: number;
+      metadata?: Buffer | Uint8Array;
+      step_payload?: Buffer | Uint8Array;
+    } | null = null;
+    try {
+      const row = db
+        .prepare(
+          'SELECT idx, metadata, step_payload FROM steps WHERE step_type = 23 ORDER BY idx DESC LIMIT 1'
+        )
+        .get() as
+        | { idx?: number; metadata?: Buffer | Uint8Array; step_payload?: Buffer | Uint8Array }
+        | undefined;
+      if (row && typeof row.idx === 'number') {
+        latestCompaction = {
+          idx: row.idx,
+          metadata: row.metadata,
+          step_payload: row.step_payload
+        };
+      }
+    } catch {
+      try {
+        const row = db
+          .prepare('SELECT idx FROM steps WHERE step_type = 23 ORDER BY idx DESC LIMIT 1')
+          .get() as { idx?: number } | undefined;
+        if (row && typeof row.idx === 'number') {
+          latestCompaction = { idx: row.idx };
+        }
+      } catch {}
+    }
+
     let totalIn = 0;
     let totalCache = 0;
     let totalOut = 0;
@@ -601,13 +704,44 @@ export function parseConversationMetrics(
       last.rawModelId,
       last.ctxLimit
     );
-    const ctxPct = Math.round((last.ctx / contextLimitTokens) * 100);
+    const ctxPctRaw = Math.round((last.ctx / contextLimitTokens) * 100);
     const rawContextBreakdown = latestRowData
       ? (extractContextBreakdown(latestRowData, contextLimitTokens) ?? undefined)
       : undefined;
-    const contextBreakdown = rawContextBreakdown
-      ? applyLiveContextTotals(rawContextBreakdown, last.ctx, ctxPct)
-      : undefined;
+
+    let isPostCompaction = false;
+    if (latestCompaction) {
+      if (last.stepIdx !== null) {
+        isPostCompaction = latestCompaction.idx > last.stepIdx;
+      } else {
+        try {
+          const maxStep15 = db
+            .prepare('SELECT COALESCE(MAX(idx), -1) AS maxIdx FROM steps WHERE step_type = 15')
+            .get() as { maxIdx?: number } | undefined;
+          isPostCompaction = latestCompaction.idx > Number(maxStep15?.maxIdx ?? -1);
+        } catch {
+          isPostCompaction = true;
+        }
+      }
+    }
+
+    const postCompaction = isPostCompaction && latestCompaction
+      ? buildPostCompactionContext({
+          lastCtx: last.ctx,
+          contextLimitTokens,
+          rawContextBreakdown,
+          compactionMetadata: latestCompaction.metadata,
+          compactionPayload: latestCompaction.step_payload
+        })
+      : null;
+
+    const effectiveCtxTok = postCompaction ? postCompaction.ctxTok : last.ctx;
+    const ctxPct = postCompaction ? postCompaction.ctxPct : ctxPctRaw;
+    const contextBreakdown = postCompaction
+      ? postCompaction.contextBreakdown
+      : rawContextBreakdown
+        ? applyLiveContextTotals(rawContextBreakdown, last.ctx, ctxPctRaw)
+        : undefined;
     const tps = computeStepTps(last.outTok, last.ttftSec, last.streamSec, last.totDur);
     const clampedCtxPct = Math.min(100, Math.max(0, ctxPct));
     const ctxClass = ctxPct >= 90 ? 'ag-ctx-crit' : ctxPct >= 75 ? 'ag-ctx-warn' : 'ag-ctx-ok';
@@ -659,7 +793,11 @@ export function parseConversationMetrics(
     const speedSub = tps.usedStream ? t.speedSubStream(tps.e2eTps.toFixed(1)) : t.speedSubE2e;
     const icoArrow = renderMicroIcon('arrowUpRight', { className: 'ag-pop-btn-ico', size: 12 });
     const icoChevronRight = renderMicroIcon('chevronRight', { className: 'ag-ctx-expand-ico', size: 13 });
-    const ctxDelta = validSteps.length >= 2 ? last.ctx - validSteps[validSteps.length - 2].ctx : null;
+    const ctxDelta = postCompaction
+      ? postCompaction.ctxDelta
+      : validSteps.length >= 2
+        ? last.ctx - validSteps[validSteps.length - 2].ctx
+        : null;
 
     const footerHtml = renderCardFooterHtml(t, icoArrow);
 
@@ -691,7 +829,7 @@ export function parseConversationMetrics(
     const contextTooltipHtml = buildContextCardHtml({
       t,
       language,
-      ctxTok: last.ctx,
+      ctxTok: effectiveCtxTok,
       ctxDelta,
       contextLimitTokens,
       limitKStr,
@@ -711,7 +849,7 @@ export function parseConversationMetrics(
       sig,
       displayTps: Math.round(tps.displayTps),
       ttft: last.ttftSec,
-      ctxTok: last.ctx,
+      ctxTok: effectiveCtxTok,
       ctxPct,
       outTok: last.outTok,
       inlineHtml,

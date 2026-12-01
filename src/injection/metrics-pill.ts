@@ -33,12 +33,32 @@ type TooltipTriggerKind = 'metrics' | 'context';
 const METRICS_PILL_ID = 'ag-live-metrics-pill';
 const CONTEXT_PILL_ID = 'ag-live-context-pill';
 const TOOLTIP_ID = 'ag-live-metrics-tooltip';
+const MAX_SESSION_CACHE_SIZE = 20;
+
+const PENDING_ACTIVITY_SVG =
+  '<svg class="ag-pill-ico ag-pill-ico-main" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
+const PENDING_METRICS_HTML = `${PENDING_ACTIVITY_SVG}<span class="ag-pill-seg ag-pill-seg-speed"><span class="ag-pill-val">--</span><span class="ag-pill-unit">t/s</span></span>`;
+const PENDING_CONTEXT_HTML =
+  '<span class="ag-ctx-pill-inner ag-ctx-ok"><svg class="ag-pill-ring ag-ctx-ok" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ring-track" cx="8" cy="8" r="5.5" fill="none" stroke-width="2.2"/><circle class="ag-ring-fill" cx="8" cy="8" r="5.5" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="0.00 34.56" transform="rotate(-90 8 8)"/></svg><span class="ag-pill-val">0%</span></span>';
 
 let activeTooltipKind: TooltipTriggerKind = 'metrics';
 const cachedTooltipHtml: Record<TooltipTriggerKind, string> = {
   metrics: '',
   context: ''
 };
+const sessionMetricsCache = new Map<string, LiveMetricsPayload>();
+
+function cacheSessionMetrics(payload: LiveMetricsPayload): void {
+  if (!payload.hasData || !payload.cascadeId) return;
+  if (sessionMetricsCache.has(payload.cascadeId)) {
+    sessionMetricsCache.delete(payload.cascadeId);
+  }
+  sessionMetricsCache.set(payload.cascadeId, payload);
+  if (sessionMetricsCache.size > MAX_SESSION_CACHE_SIZE) {
+    const oldest = sessionMetricsCache.keys().next().value;
+    if (oldest) sessionMetricsCache.delete(oldest);
+  }
+}
 
 export function openWebSessionFromCapsule(explicitCid?: string): void {
   const conversationId =
@@ -577,6 +597,7 @@ export function initMetricsCapsule(
   language: AuraConfig['language'] = 'default'
 ): (forceLayout?: boolean) => HTMLElement | null {
   const pkg = getLocalePackage(language);
+  sessionMetricsCache.clear();
   agGlobal.__ag_metrics_config = { enabled, selectors, language };
   agGlobal.__ag_hide_metrics_tooltip_fn = hideMetricsTooltipNow;
 
@@ -608,6 +629,12 @@ export function initMetricsCapsule(
       agGlobal.__ag_metrics_ro.disconnect();
     } catch {}
     agGlobal.__ag_metrics_ro = null;
+  }
+  if (agGlobal.__ag_metrics_dom_observer) {
+    try {
+      agGlobal.__ag_metrics_dom_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_metrics_dom_observer = null;
   }
 
   const ensureFooterTrigger = (
@@ -682,6 +709,9 @@ export function initMetricsCapsule(
       const cfg = agGlobal.__ag_metrics_config;
       if (!cfg?.enabled) return;
       agGlobal.__ag_last_metrics = payload;
+      if (payload?.hasData) {
+        cacheSessionMetrics(payload);
+      }
       renderOverviewContextSection(payload);
       const currentId = extractCascadeId();
       const pill = ensureMetricsPill(false);
@@ -689,13 +719,51 @@ export function initMetricsCapsule(
       const ttEl = ensureMetricsTooltip();
       if (!pill) return;
 
-      if (!currentId || !payload || !payload.hasData || payload.cascadeId !== currentId) {
+      if (!currentId) {
         setPillsDisplay('none');
+        pill.removeAttribute('data-ag-state');
+        ctxPill?.removeAttribute('data-ag-state');
         cachedTooltipHtml.metrics = '';
         cachedTooltipHtml.context = '';
         hideMetricsTooltipNow();
         return;
       }
+
+      if (!payload || !payload.hasData || payload.cascadeId !== currentId) {
+        let changedPending = false;
+        const textEl = pill.querySelector('#ag-live-metrics-text');
+        if (textEl && textEl.innerHTML !== PENDING_METRICS_HTML) {
+          textEl.innerHTML = PENDING_METRICS_HTML;
+          changedPending = true;
+        }
+        const ctxTextEl = ctxPill?.querySelector('#ag-live-context-text');
+        if (ctxTextEl && ctxTextEl.innerHTML !== PENDING_CONTEXT_HTML) {
+          ctxTextEl.innerHTML = PENDING_CONTEXT_HTML;
+          changedPending = true;
+        }
+        pill.setAttribute('data-ag-state', 'pending');
+        if (pill.style.display !== 'inline-flex') {
+          pill.style.display = 'inline-flex';
+          changedPending = true;
+        }
+        if (ctxPill) {
+          ctxPill.setAttribute('data-ag-state', 'pending');
+          if (ctxPill.style.display !== 'inline-flex') {
+            ctxPill.style.display = 'inline-flex';
+            changedPending = true;
+          }
+        }
+        cachedTooltipHtml.metrics = '';
+        cachedTooltipHtml.context = '';
+        hideMetricsTooltipNow();
+        if (changedPending) {
+          ensureMetricsPill(true);
+        }
+        return;
+      }
+
+      pill.setAttribute('data-ag-state', 'ready');
+      ctxPill?.setAttribute('data-ag-state', 'ready');
 
       const textEl = pill.querySelector('#ag-live-metrics-text');
       let changed = false;
@@ -786,12 +854,18 @@ export function initMetricsCapsule(
         return;
       }
 
+      const cachedForCid =
+        sessionMetricsCache.get(cid) ??
+        (agGlobal.__ag_last_metrics &&
+        agGlobal.__ag_last_metrics.cascadeId === cid &&
+        agGlobal.__ag_last_metrics.hasData
+          ? agGlobal.__ag_last_metrics
+          : null);
+
       if (cid !== agGlobal.__ag_watched_cascade_id) {
         agGlobal.__ag_watched_cascade_id = cid;
         agGlobal.__ag_watched_model_label = modelLabel;
-        if (!agGlobal.__ag_last_metrics || agGlobal.__ag_last_metrics.cascadeId !== cid) {
-          setPillsDisplay('none');
-        }
+        agGlobal.__ag_render_metrics?.(cachedForCid ?? { cascadeId: cid, hasData: false });
         try {
           agGlobal.__agRequestMetrics?.(cid);
         } catch {}
@@ -805,11 +879,9 @@ export function initMetricsCapsule(
             agGlobal.__agRequestMetrics?.(cid);
           } catch {}
         }
-        if (agGlobal.__ag_last_metrics && agGlobal.__ag_last_metrics.cascadeId === cid) {
-          const pill = ensureMetricsPill(false);
-          if (pill && agGlobal.__ag_last_metrics.hasData && pill.style.display === 'none') {
-            agGlobal.__ag_render_metrics?.(agGlobal.__ag_last_metrics);
-          }
+        const pill = ensureMetricsPill(false);
+        if (pill && pill.style.display !== 'inline-flex') {
+          agGlobal.__ag_render_metrics?.(cachedForCid ?? { cascadeId: cid, hasData: false });
         }
       }
     } catch {
@@ -942,6 +1014,51 @@ export function initMetricsCapsule(
   }
 
   agGlobal.__ag_check_route_fn = checkRouteAndMountMetrics;
+
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    try {
+      let mountRafPending = false;
+      const scheduleImmediateMountCheck = () => {
+        if (mountRafPending) return;
+        mountRafPending = true;
+        scheduleNextFrame(() => {
+          mountRafPending = false;
+          agGlobal.__ag_check_route_fn?.();
+        });
+      };
+      const isOwnNode = (node: Node): boolean => {
+        const id = (node as Element | null)?.id;
+        return (
+          id === METRICS_PILL_ID ||
+          id === CONTEXT_PILL_ID ||
+          id === TOOLTIP_ID ||
+          id === 'ag-overview-context-section'
+        );
+      };
+      const domObserver = new MutationObserver((mutations) => {
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
+          const target = m.target as Element | null;
+          if (
+            target?.closest?.(
+              `#${METRICS_PILL_ID}, #${CONTEXT_PILL_ID}, #${TOOLTIP_ID}, #ag-overview-context-section, .prose, .markdown, [contenteditable="true"]`
+            )
+          ) {
+            continue;
+          }
+          const onlyOwnChanges =
+            Array.from(m.addedNodes).every(isOwnNode) &&
+            Array.from(m.removedNodes).every(isOwnNode);
+          if (onlyOwnChanges) continue;
+          scheduleImmediateMountCheck();
+          return;
+        }
+      });
+      domObserver.observe(document.body, { childList: true, subtree: true });
+      agGlobal.__ag_metrics_dom_observer = domObserver;
+    } catch {}
+  }
 
   if (agGlobal.__ag_metrics_route_watcher) {
     clearInterval(agGlobal.__ag_metrics_route_watcher);

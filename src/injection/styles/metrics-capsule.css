@@ -47,7 +47,35 @@
   transition:
     background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
     color 150ms ease,
+    opacity 180ms ease,
     transform 120ms ease;
+}
+
+#ag-live-metrics-pill[data-ag-state="pending"],
+#ag-live-context-pill[data-ag-state="pending"] {
+  opacity: 0.56 !important;
+  cursor: default;
+}
+
+@keyframes ag-pill-pulse {
+  0%, 100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.88;
+  }
+}
+
+#ag-live-metrics-pill[data-ag-state="pending"] .ag-pill-ico-main,
+#ag-live-context-pill[data-ag-state="pending"] .ag-pill-ring {
+  animation: ag-pill-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ag-live-metrics-pill[data-ag-state="pending"] .ag-pill-ico-main,
+  #ag-live-context-pill[data-ag-state="pending"] .ag-pill-ring {
+    animation: none;
+  }
 }
 
 #ag-live-metrics-pill {

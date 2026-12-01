@@ -69,6 +69,7 @@ export interface AuraGlobals {
   __ag_metrics_ro?: ResizeObserver | null;
   __ag_pill_resize_observer?: ResizeObserver | null;
   __ag_sidebar_selection_observer?: MutationObserver | null;
+  __ag_metrics_dom_observer?: MutationObserver | null;
   __ag_activity_summary_observer?: MutationObserver | null;
   __ag_overview_context_observer?: MutationObserver | null;
   __ag_overview_context_cleanup?: (() => void) | null;

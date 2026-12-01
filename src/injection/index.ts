@@ -60,6 +60,12 @@ function uninstallRuntime(patchVersion: string): void {
     } catch {}
     agGlobal.__ag_sidebar_selection_observer = null;
   }
+  if (agGlobal.__ag_metrics_dom_observer) {
+    try {
+      agGlobal.__ag_metrics_dom_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_metrics_dom_observer = null;
+  }
   if (agGlobal.__ag_metrics_route_watcher) {
     clearInterval(agGlobal.__ag_metrics_route_watcher);
     agGlobal.__ag_metrics_route_watcher = null;

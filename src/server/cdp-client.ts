@@ -61,6 +61,7 @@ interface AttachedTargetEntry {
   url: string;
   ws: WebSocket;
   lastInjectCheckMs: number;
+  getActiveCascadeId: () => string;
   send: (method: string, params?: Record<string, unknown>) => Promise<any>;
   inject: () => Promise<boolean>;
   checkAndInject: () => Promise<void>;
@@ -200,6 +201,8 @@ export class CdpManager {
   private lastGlobalActiveCascadeId = '';
   private latestMetrics: LiveMetricsPayload | null = null;
   private isSyncing = false;
+  private conversationsWatcher: fs.FSWatcher | null = null;
+  private readonly realtimeSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options?: CdpManagerOptions) {
     this.accountVault = options?.accountVault;
@@ -443,6 +446,7 @@ export class CdpManager {
   }
 
   public closeAll(): void {
+    this.stopConversationWatcher();
     for (const [, entry] of this.attachedTargets.entries()) {
       try {
         entry.ws.close();
@@ -450,6 +454,61 @@ export class CdpManager {
     }
     this.attachedTargets.clear();
     this.autoReloadedTargets.clear();
+  }
+
+  private ensureConversationWatcher(): void {
+    if (this.conversationsWatcher || this.attachedTargets.size === 0) return;
+    try {
+      if (!fs.existsSync(CONVERSATIONS_DIR)) return;
+      const SESSION_FILE_RE = /^([0-9a-f-]{36})\.db(?:-wal)?$/i;
+      this.conversationsWatcher = fs.watch(CONVERSATIONS_DIR, (_eventType, filename) => {
+        if (!filename || this.attachedTargets.size === 0) return;
+        const m = SESSION_FILE_RE.exec(String(filename));
+        if (!m) return;
+        this.scheduleRealtimeMetricsSync(m[1]);
+      });
+      this.conversationsWatcher.on('error', () => {
+        this.stopConversationWatcher();
+      });
+    } catch {
+      this.conversationsWatcher = null;
+    }
+  }
+
+  private stopConversationWatcher(): void {
+    if (this.conversationsWatcher) {
+      try {
+        this.conversationsWatcher.close();
+      } catch {}
+      this.conversationsWatcher = null;
+    }
+    for (const timer of this.realtimeSyncTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.realtimeSyncTimers.clear();
+  }
+
+  private scheduleRealtimeMetricsSync(cascadeId: string): void {
+    const matchingEntries = Array.from(this.attachedTargets.values()).filter((entry) => {
+      const current = entry.getActiveCascadeId();
+      return !current || current === cascadeId;
+    });
+    if (matchingEntries.length === 0) return;
+
+    const existingTimer = this.realtimeSyncTimers.get(cascadeId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const timer = setTimeout(() => {
+      this.realtimeSyncTimers.delete(cascadeId);
+      for (const entry of this.attachedTargets.values()) {
+        const current = entry.getActiveCascadeId();
+        if (!current || current === cascadeId) {
+          void entry.syncMetricsForSession(false).catch(() => {});
+        }
+      }
+    }, 80);
+    this.realtimeSyncTimers.set(cascadeId, timer);
   }
 
   private attachTarget(target: CdpTargetDescriptor): Promise<boolean> {
@@ -543,9 +602,25 @@ export class CdpManager {
             const val = evalRes?.result?.result?.value ?? evalRes?.result?.value;
             if (val && typeof val === 'object') {
               const cid = String((val as any).cid || '').trim();
-              if ((!activeCascadeId || force) && /^[0-9a-f-]{36}$/i.test(cid)) {
-                activeCascadeId = cid;
-                this.lastGlobalActiveCascadeId = cid;
+              if (/^[0-9a-f-]{36}$/i.test(cid)) {
+                if (cid !== activeCascadeId) {
+                  activeCascadeId = cid;
+                  this.lastGlobalActiveCascadeId = cid;
+                  lastPushedHash = '';
+                }
+              } else if (cid === '' && activeCascadeId) {
+                activeCascadeId = '';
+                lastPushedHash = '';
+                this.latestMetrics = null;
+                await send('Runtime.evaluate', {
+                  expression: `(function(){
+                    if (typeof window.__ag_render_metrics === 'function') {
+                      window.__ag_render_metrics(null);
+                    }
+                  })()`,
+                  returnByValue: true
+                });
+                return;
               }
               activeModelLabel = String((val as any).modelLabel || '').trim();
             }
@@ -634,11 +709,13 @@ export class CdpManager {
             url: target.url || '',
             ws,
             lastInjectCheckMs: Date.now(),
+            getActiveCascadeId: () => activeCascadeId,
             send,
             inject,
             checkAndInject,
             syncMetricsForSession
           });
+          this.ensureConversationWatcher();
           clearTimeout(attachTimeout);
           finishAttach(ok);
         });
@@ -792,6 +869,9 @@ export class CdpManager {
           pendingCallbacks.clear();
           this.attachedTargets.delete(target.id);
           this.autoReloadedTargets.delete(target.id);
+          if (this.attachedTargets.size === 0) {
+            this.stopConversationWatcher();
+          }
           finishAttach(false);
         };
         ws.addEventListener('close', closeHandler);

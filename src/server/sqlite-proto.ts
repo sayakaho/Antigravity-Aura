@@ -709,3 +709,53 @@ export function extractContextBreakdown(
     ...inventory
   };
 }
+
+export interface CompactionStepTokens {
+  summaryTokens: number;
+  retainedMessageTokens: number;
+  compactedChatTokens: number;
+}
+
+/**
+ * 从 step_type = 23（Checkpoint / Compaction）记录中提取压缩后的摘要与保留消息 token 估算。
+ * 优先使用生成摘要时的实际输出 token（metadata.f9.f3），缺失时按 UTF-8 字节估算。
+ */
+export function extractCompactionStepTokens(
+  metadata: Buffer | Uint8Array | null | undefined,
+  stepPayload: Buffer | Uint8Array | null | undefined
+): CompactionStepTokens {
+  let summaryTokens = 0;
+  if (metadata && metadata.length > 0) {
+    const metaTop = parseProto(metadata);
+    const f9 = getProtoBytes(metaTop, 9);
+    if (f9) {
+      const f9Map = parseProto(f9);
+      const outTok = getProtoNum(f9Map, 3, 0);
+      if (outTok > 0) {
+        summaryTokens = outTok;
+      }
+    }
+  }
+
+  let retainedMessageTokens = 0;
+  if (stepPayload && stepPayload.length > 0) {
+    const payloadTop = parseProto(stepPayload);
+    const f30Buf = getProtoBytes(payloadTop, 30);
+    if (f30Buf) {
+      const f30Entries = parseProtoEntries(f30Buf);
+      for (const entry of f30Entries) {
+        if (entry.fieldNum === 5 && Buffer.isBuffer(entry.value) && summaryTokens <= 0) {
+          summaryTokens = Math.max(1, Math.ceil(entry.value.length / 3.6));
+        } else if (entry.fieldNum === 30 && Buffer.isBuffer(entry.value)) {
+          retainedMessageTokens += Math.max(1, Math.ceil(entry.value.length / 3.6));
+        }
+      }
+    }
+  }
+
+  return {
+    summaryTokens,
+    retainedMessageTokens,
+    compactedChatTokens: summaryTokens + retainedMessageTokens
+  };
+}
