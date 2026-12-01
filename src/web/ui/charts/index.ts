@@ -1,15 +1,19 @@
+import { AuraAccountDonutCardElement } from './account-donut-card';
 import { AuraDonutChartElement } from './donut-chart';
 import { AuraLatencyScatterChartElement } from './latency-scatter-chart';
 import { AuraMixEcosystemCardElement } from './mix-ecosystem-card';
 import { AuraModelDonutCardElement } from './model-donut-card';
+import { AuraProjectDonutCardElement } from './project-donut-card';
 import { AuraRequestTrendChartElement } from './request-trend-chart';
 import { AuraSpeedTrendChartElement } from './speed-trend-chart';
 import { AuraTimelineChartElement } from './timeline-chart';
 
+export { AuraAccountDonutCardElement } from './account-donut-card';
 export { AuraDonutChartElement } from './donut-chart';
 export { AuraLatencyScatterChartElement } from './latency-scatter-chart';
 export { AuraMixEcosystemCardElement } from './mix-ecosystem-card';
 export { AuraModelDonutCardElement } from './model-donut-card';
+export { AuraProjectDonutCardElement } from './project-donut-card';
 export { AuraRequestTrendChartElement } from './request-trend-chart';
 export { AuraSpeedTrendChartElement } from './speed-trend-chart';
 export { AuraTimelineChartElement } from './timeline-chart';
@@ -41,4 +45,10 @@ if (!customElements.get('aura-model-donut-card')) {
 }
 if (!customElements.get('aura-mix-ecosystem-card')) {
   customElements.define('aura-mix-ecosystem-card', AuraMixEcosystemCardElement);
+}
+if (!customElements.get('aura-account-donut-card')) {
+  customElements.define('aura-account-donut-card', AuraAccountDonutCardElement);
+}
+if (!customElements.get('aura-project-donut-card')) {
+  customElements.define('aura-project-donut-card', AuraProjectDonutCardElement);
 }

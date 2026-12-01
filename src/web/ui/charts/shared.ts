@@ -440,7 +440,8 @@ export const SHARED_DONUT_CARD_STYLES = css`
   }
   .seg-item:hover,
   .seg-item.active,
-  .seg-item:focus-visible {
+  .seg-item:focus-visible,
+  .seg-item:focus-within {
     background: var(--md-sys-color-surface-container-high);
     border-radius: 16px;
   }
@@ -451,6 +452,36 @@ export const SHARED_DONUT_CARD_STYLES = css`
     outline: 2px solid var(--md-sys-color-primary, #9b4528);
     outline-offset: 2px;
   }
+  .seg-item.has-aside {
+    flex-direction: row;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+  .seg-row-btn {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    border-radius: 10px;
+  }
+  .seg-row-btn:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary, #9b4528);
+    outline-offset: 2px;
+  }
+  .seg-aside {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
   @media (prefers-reduced-motion: no-preference) {
     .seg-item {
       transition: background 140ms ease, border-radius 180ms var(--aura-spring, ease);
@@ -459,6 +490,12 @@ export const SHARED_DONUT_CARD_STYLES = css`
       transition: background 140ms ease, border-radius 180ms var(--aura-spring, ease), scale 120ms ease-out;
     }
     .seg-item.clickable:active {
+      scale: 0.99;
+    }
+    .seg-row-btn {
+      transition: scale 120ms ease-out;
+    }
+    .seg-row-btn:active {
       scale: 0.99;
     }
   }

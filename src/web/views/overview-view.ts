@@ -15,8 +15,6 @@ import '@m3e/web/segmented-button';
 import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
 import { M3eSnackbar } from '@m3e/web/snackbar';
 import '../ui/tooltip';
-import '../ui/chart-tooltip';
-import type { AuraChartTooltipElement } from '../ui/chart-tooltip';
 import { computeChartTooltipAnchorPosition } from '../ui/chart-tooltip';
 import '../components/quota-heatmap';
 import {
@@ -28,13 +26,11 @@ import {
   type OverviewViewModel,
   type TimeRangeOption
 } from '../../shared/analytics';
-import { ACCOUNT_PALETTE, getModelColor } from '../../shared/catalog';
+import { getModelColor } from '../../shared/catalog';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import { formatHarnessLabel } from '../../shared/harness';
 import { getModelPricingRates, ModelPricingRegistry } from '../../shared/pricing';
 import type {
-  AccountQuotaCapacity,
-  AccountTokenStat,
   GlobalAnalyticsOverview,
   HarnessId,
   SessionAnalyticsData
@@ -93,12 +89,13 @@ export class AuraOverviewViewElement extends LitElement {
     projectScope: { type: String },
     accountScope: { type: String },
     sourceFilter: { type: String },
+    pinnedSessionId: { type: String },
+    pinnedSessionTitle: { type: String },
     timelineMetric: { type: String, state: true },
     timelineStack: { type: String, state: true },
     accountViewMode: { type: String, state: true },
     showAllTools: { type: Boolean, state: true },
     showAllProjects: { type: Boolean, state: true },
-    richTip: { type: Object, state: true },
     pricingTipExpanded: { type: Boolean, state: true }
   };
 
@@ -415,8 +412,7 @@ export class AuraOverviewViewElement extends LitElement {
     .legend-row:focus-visible {
       background: var(--md-sys-color-surface-container-high);
     }
-    .legend-row:focus-visible,
-    .rank-row:focus-visible {
+    .legend-row:focus-visible {
       outline: 2px solid var(--md-sys-color-primary, #9b4528);
       outline-offset: 2px;
     }
@@ -428,12 +424,6 @@ export class AuraOverviewViewElement extends LitElement {
         transform: translateX(2px);
       }
       .legend-row.clickable:active {
-        scale: 0.99;
-      }
-      .rank-row {
-        transition: background 140ms ease, scale 120ms ease-out;
-      }
-      .rank-row:active {
         scale: 0.99;
       }
     }
@@ -486,62 +476,6 @@ export class AuraOverviewViewElement extends LitElement {
       font-size: 0.6875rem;
       line-height: 1.3;
       color: var(--md-sys-color-on-surface-variant);
-    }
-    .rank-list {
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
-    }
-    .rank-row {
-      display: flex;
-      flex-direction: column;
-      gap: 0.3125rem;
-      width: 100%;
-      border: none;
-      padding: 0.625rem 0.875rem;
-      border-radius: 14px;
-      background: var(--md-sys-color-surface-container);
-      color: inherit;
-      font: inherit;
-      text-align: start;
-      cursor: pointer;
-      min-width: 0;
-      transition: background 140ms ease;
-    }
-    .rank-row:hover,
-    .rank-row:focus-visible {
-      background: var(--md-sys-color-surface-container-high);
-    }
-    .rank-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
-      gap: 0.625rem;
-      width: 100%;
-      font-size: 0.8125rem;
-      font-weight: 600;
-      line-height: 1.35;
-      min-width: 0;
-    }
-    .rank-name {
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-    .rank-meta {
-      flex-shrink: 0;
-      white-space: nowrap;
-    }
-    .rank-track {
-      width: 100%;
-      height: 3px;
-      border-radius: 9999px;
-      background: var(--md-sys-color-surface-container-highest);
-      overflow: hidden;
-    }
-    .rank-fill {
-      height: 100%;
-      border-radius: 9999px;
-      background: var(--md-sys-color-primary);
     }
     .subagent-grid {
       display: grid;
@@ -666,166 +600,6 @@ export class AuraOverviewViewElement extends LitElement {
       justify-content: space-between;
       gap: 0.5rem;
     }
-    .mono-badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.0625rem 0.375rem;
-      border-radius: 6px;
-      font-family: var(--aura-mono);
-      font-size: 0.65625rem;
-      font-weight: 500;
-      color: var(--md-sys-color-on-surface-variant);
-      background: var(--md-sys-color-surface-container-highest);
-      max-width: 100%;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .show-more-row {
-      display: flex;
-      justify-content: flex-end;
-      margin-top: 0.375rem;
-    }
-    .account-card {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-      padding: 0.5rem 0.625rem;
-      border-radius: 14px;
-      background: var(--md-sys-color-surface-container);
-      transition: background 140ms ease;
-    }
-    .account-card:hover {
-      background: var(--md-sys-color-surface-container-high);
-    }
-    .account-card .legend-row {
-      background: transparent;
-      padding: 0.125rem 0.25rem;
-      min-block-size: 0;
-    }
-    .account-card .legend-row:hover,
-    .account-card .legend-row.active {
-      background: transparent;
-      transform: none;
-    }
-    .account-bar-track {
-      width: 100%;
-      height: 6px;
-      border-radius: 9999px;
-      background: var(--md-sys-color-surface-container-highest);
-      overflow: hidden;
-    }
-    .account-bar-fill {
-      height: 100%;
-      border-radius: 9999px;
-      transition: width 220ms var(--aura-ease-emph, ease);
-    }
-    .card-controls {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-    }
-    .account-heatmap-chips {
-      display: flex;
-      flex-direction: column;
-      gap: 0.375rem;
-      margin-top: 0.75rem;
-    }
-    .account-heatmap-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      padding: 0.4375rem 0.625rem;
-      border-radius: 12px;
-      background: var(--md-sys-color-surface-container);
-      font-size: 0.75rem;
-    }
-    .account-badges-inline {
-      display: inline-flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.3125rem;
-    }
-    .status-badge {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.0625rem 0.4375rem;
-      border-radius: 9999px;
-      font-size: 0.625rem;
-      font-weight: 700;
-      background: color-mix(in oklab, var(--aura-tier-healthy) 16%, transparent);
-      color: light-dark(#047857, #34d399);
-    }
-    .status-badge.muted {
-      background: var(--md-sys-color-surface-container-highest);
-      color: var(--md-sys-color-on-surface-variant);
-    }
-    .account-meta-bar {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.375rem;
-      padding: 0.125rem 0.25rem 0.0625rem 0.25rem;
-    }
-    .info-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 42%, transparent);
-      background: var(--md-sys-color-surface-container-low);
-      color: var(--md-sys-color-on-surface-variant);
-      border-radius: 9999px;
-      padding: 0.125rem 0.5rem;
-      font: inherit;
-      font-size: 0.6875rem;
-      font-weight: 600;
-      cursor: default;
-    }
-    .info-pill strong {
-      color: var(--md-sys-color-on-surface);
-      font-weight: 700;
-    }
-    .info-pill.plan {
-      background: color-mix(in srgb, var(--md-sys-color-secondary-container) 75%, transparent);
-      color: var(--md-sys-color-on-secondary-container);
-      border-color: transparent;
-    }
-    .info-pill.calibrating {
-      opacity: 0.78;
-      font-style: italic;
-    }
-    .info-pill:focus-visible {
-      outline: 2px solid var(--md-sys-color-primary);
-      outline-offset: 1px;
-    }
-    .proj-card {
-      display: flex;
-      align-items: stretch;
-      gap: 0.375rem;
-      width: 100%;
-      border-radius: 14px;
-      background: var(--md-sys-color-surface-container);
-      transition: background 140ms ease;
-    }
-    .proj-card:hover {
-      background: var(--md-sys-color-surface-container-high);
-    }
-    .proj-card .rank-row {
-      flex: 1 1 auto;
-      background: transparent;
-    }
-    .proj-card .rank-row:hover {
-      background: transparent;
-    }
-    .proj-open-wrap {
-      display: flex;
-      align-items: center;
-      padding-right: 0.5rem;
-      flex-shrink: 0;
-    }
     .subagent-summary-bar {
       display: flex;
       align-items: center;
@@ -876,15 +650,13 @@ export class AuraOverviewViewElement extends LitElement {
   declare projectScope: OverviewScopeMode;
   declare accountScope: OverviewScopeMode;
   declare sourceFilter: HarnessId;
+  declare pinnedSessionId: string;
+  declare pinnedSessionTitle: string;
   declare timelineMetric: TimelineMetricMode;
   declare timelineStack: TimelineStackMode;
-  declare accountViewMode: 'bar' | 'heatmap';
+  declare accountViewMode: 'donut' | 'heatmap';
   declare showAllTools: boolean;
   declare showAllProjects: boolean;
-  declare richTip:
-    | { kind: 'plan'; account: AccountTokenStat }
-    | { kind: 'quota-5h' | 'quota-7d'; account: AccountTokenStat; cap: AccountQuotaCapacity }
-    | null;
   declare pricingTipExpanded: boolean;
 
   private cachedVm: OverviewViewModel | null = null;
@@ -903,12 +675,13 @@ export class AuraOverviewViewElement extends LitElement {
     this.projectScope = 'follow';
     this.accountScope = 'follow';
     this.sourceFilter = '';
+    this.pinnedSessionId = '';
+    this.pinnedSessionTitle = '';
     this.timelineMetric = 'tokens';
     this.timelineStack = 'mix';
-    this.accountViewMode = 'bar';
+    this.accountViewMode = 'donut';
     this.showAllTools = false;
     this.showAllProjects = false;
-    this.richTip = null;
     this.pricingTipExpanded = false;
   }
 
@@ -1130,10 +903,39 @@ export class AuraOverviewViewElement extends LitElement {
     );
   }
 
+  public openSessionOverview(): void {
+    this.range = 'session';
+    void this.updateComplete.then(() => {
+      const segBtn = this.renderRoot.querySelector(
+        'm3e-button-segment[value="session"]'
+      ) as HTMLElement | null;
+      segBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    });
+  }
+
   private switchTab(tab: 'requests' | 'sessions') {
     this.dispatchEvent(
       new CustomEvent('switch-tab', {
         detail: tab,
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
+  private inspectPinnedSession(conversationId: string) {
+    this.dispatchEvent(
+      new CustomEvent('inspect-session', {
+        detail: conversationId,
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
+  private clearPinnedSession() {
+    this.dispatchEvent(
+      new CustomEvent('clear-pinned-session', {
         bubbles: true,
         composed: true
       })
@@ -1150,165 +952,12 @@ export class AuraOverviewViewElement extends LitElement {
     });
   }
 
-  private cachedSlicesVmRef: OverviewViewModel | null = null;
-  private cachedSlicesMemo: {
-    totalAccTok: number;
-    totalAccCost: number;
-    hasAccCost: boolean;
-    maxAccMetric: number;
-    maxProjTok: number;
-  } | null = null;
-
-  private getChartSlices(vm: OverviewViewModel) {
-    if (this.cachedSlicesVmRef === vm && this.cachedSlicesMemo) {
-      return this.cachedSlicesMemo;
-    }
-    const totalAccTok = Math.max(1, vm.accounts.reduce((s, a) => s + a.totalTokens, 0));
-    const totalAccCost = vm.accounts.reduce((s, a) => s + (a.cost || 0), 0);
-    const hasAccCost = totalAccCost > 0 || vm.accounts.some((a) => (a.cost || 0) > 0);
-    const maxAccMetric = Math.max(
-      1e-6,
-      ...vm.accounts.map((a) => (hasAccCost ? a.cost || 0 : a.totalTokens))
-    );
-
-    const maxProjTok = Math.max(1, ...vm.projects.map((p) => p.totalTokens));
-    this.cachedSlicesVmRef = vm;
-    this.cachedSlicesMemo = {
-      totalAccTok,
-      totalAccCost,
-      hasAccCost,
-      maxAccMetric,
-      maxProjTok
-    };
-    return this.cachedSlicesMemo;
-  }
-
-  private get richTooltipEl(): AuraChartTooltipElement | null {
-    return this.renderRoot.querySelector('#ov-rich-tooltip') as AuraChartTooltipElement | null;
-  }
-
-  private showAccountRichTip(
-    tip:
-      | { kind: 'plan'; account: AccountTokenStat }
-      | { kind: 'quota-5h' | 'quota-7d'; account: AccountTokenStat; cap: AccountQuotaCapacity },
-    ev: Event
-  ) {
-    const el = ev.currentTarget as HTMLElement | null;
-    if (!el) return;
-    this.richTip = tip;
-    const rect = el.getBoundingClientRect();
-    this.richTooltipEl?.showNearAnchor({
-      left: rect.left,
-      right: rect.right,
-      top: rect.top,
-      bottom: rect.bottom
-    });
-  }
-
-  private hideRichTip() {
-    this.richTip = null;
-    void this.richTooltipEl?.hide();
-  }
-
   private async openProjectDir(fullPath: string) {
     if (!fullPath || !this.client) return;
     const res = await this.client.openDirectory(fullPath);
     if (!res.ok) {
       M3eSnackbar.open(res.error || 'Failed to open directory');
     }
-  }
-
-  private estimateQuotaBucketCost(cost?: number, tokens?: number): number | undefined {
-    if (typeof cost === 'number') return cost;
-    if (typeof tokens === 'number' && tokens > 0) {
-      return Math.round(((tokens * 0.35) / 1_000_000) * 100) / 100;
-    }
-    return undefined;
-  }
-
-  private renderRichTooltipContent() {
-    const t = this.richTip;
-    if (!t) return null;
-
-    if (t.kind === 'plan') {
-      const p = t.account.planDetails || t.account.quotaCapacity?.planDetails;
-      if (!p?.planName) return null;
-      return html`
-        <div class="tip-head">
-          <span>Account Subscription</span>
-          <span>${p.planName}</span>
-        </div>
-        <div class="tip-row">
-          <span>Teams Tier</span>
-          <strong>${p.teamsTier || 'TEAMS_TIER_PRO'}</strong>
-        </div>
-        <div class="tip-row">
-          <span>Monthly Prompt Credits</span>
-          <strong>${typeof p.monthlyPromptCredits === 'number' ? formatFullNumber(p.monthlyPromptCredits) : '50,000'}</strong>
-        </div>
-        <div class="tip-row">
-          <span>Monthly Flow Credits</span>
-          <strong>${typeof p.monthlyFlowCredits === 'number' ? formatFullNumber(p.monthlyFlowCredits) : '150,000'}</strong>
-        </div>
-        <div class="tip-foot">Tier ID: ${p.userTierId || 'g1-pro-tier'}</div>
-      `;
-    }
-
-    const is5h = t.kind === 'quota-5h';
-    const cap = t.cap;
-    const bucketCost = is5h
-      ? this.estimateQuotaBucketCost(cap.fiveHourCost, cap.fiveHourTokens)
-      : this.estimateQuotaBucketCost(cap.sevenDayCost, cap.sevenDayTokens);
-    const frac = is5h ? cap.fiveHourFraction : cap.weeklyFraction;
-    const usedTok = is5h ? cap.fiveHourUsed : cap.sevenDayUsed;
-    const usedCost = is5h ? cap.fiveHourUsedCost : cap.sevenDayUsedCost;
-    const capTok = is5h ? cap.fiveHourTokens : cap.sevenDayTokens;
-
-    return html`
-      <div class="tip-head">
-        <span>${is5h ? '5-Hour Rolling Budget' : '7-Day Rolling Budget'}</span>
-        <span>${bucketCost !== undefined ? `~$${bucketCost.toFixed(2)}` : 'Calibrated'}</span>
-      </div>
-      ${typeof frac === 'number'
-        ? html`
-            <div class="tip-row">
-              <span>Remaining Quota</span>
-              <strong>${(frac * 100).toFixed(1)}%</strong>
-            </div>
-          `
-        : null}
-      ${typeof usedTok === 'number' || typeof usedCost === 'number'
-        ? html`
-            <div class="tip-row">
-              <span>Window Usage</span>
-              <strong>
-                ${[
-                  typeof usedCost === 'number' ? `$${usedCost.toFixed(2)}` : '',
-                  typeof usedTok === 'number' ? `${formatCompactNumber(usedTok)} tok` : ''
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </strong>
-            </div>
-          `
-        : null}
-      ${typeof capTok === 'number' && capTok > 0
-        ? html`
-            <div class="tip-row">
-              <span>Est. Token Capacity</span>
-              <strong>~${formatCompactNumber(capTok)} tok</strong>
-            </div>
-          `
-        : null}
-      ${cap.activeGroupId
-        ? html`
-            <div class="tip-row">
-              <span>Quota Group</span>
-              <strong>${cap.activeGroupId}</strong>
-            </div>
-          `
-        : null}
-    `;
   }
 
   private renderPricingPopover(vm: OverviewViewModel) {
@@ -1364,78 +1013,6 @@ export class AuraOverviewViewElement extends LitElement {
     `;
   }
 
-  private renderAccountMetaPills(a: AccountTokenStat) {
-    const plan = a.planDetails || a.quotaCapacity?.planDetails;
-    const cap = a.quotaCapacity;
-    if (!plan?.planName && !cap) return null;
-
-    const cost5h = cap ? this.estimateQuotaBucketCost(cap.fiveHourCost, cap.fiveHourTokens) : undefined;
-    const cost7d = cap ? this.estimateQuotaBucketCost(cap.sevenDayCost, cap.sevenDayTokens) : undefined;
-
-    return html`
-      ${plan?.planName
-        ? html`
-            <button
-              type="button"
-              class="info-pill plan"
-              @mouseenter=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
-              @mouseleave=${() => this.hideRichTip()}
-              @focus=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
-              @blur=${() => this.hideRichTip()}
-            >
-              ${plan.planName}
-            </button>
-          `
-        : null}
-      ${cap
-        ? cap.status === 'calibrated'
-          ? html`
-              ${cost5h !== undefined
-                ? html`
-                    <button
-                      type="button"
-                      class="info-pill"
-                      @mouseenter=${(e: Event) =>
-                        this.showAccountRichTip({ kind: 'quota-5h', account: a, cap }, e)}
-                      @mouseleave=${() => this.hideRichTip()}
-                      @focus=${(e: Event) =>
-                        this.showAccountRichTip({ kind: 'quota-5h', account: a, cap }, e)}
-                      @blur=${() => this.hideRichTip()}
-                    >
-                      <span>5h</span>
-                      <strong>~$${cost5h.toFixed(2)}</strong>
-                      ${typeof cap.fiveHourFraction === 'number'
-                        ? html`<span>· ${Math.round(cap.fiveHourFraction * 100)}%</span>`
-                        : null}
-                    </button>
-                  `
-                : html`<span class="info-pill calibrating">5h: Calibrating...</span>`}
-              ${cost7d !== undefined
-                ? html`
-                    <button
-                      type="button"
-                      class="info-pill"
-                      @mouseenter=${(e: Event) =>
-                        this.showAccountRichTip({ kind: 'quota-7d', account: a, cap }, e)}
-                      @mouseleave=${() => this.hideRichTip()}
-                      @focus=${(e: Event) =>
-                        this.showAccountRichTip({ kind: 'quota-7d', account: a, cap }, e)}
-                      @blur=${() => this.hideRichTip()}
-                    >
-                      <span>7d</span>
-                      <strong>~$${cost7d.toFixed(2)}</strong>
-                      ${typeof cap.weeklyFraction === 'number'
-                        ? html`<span>· ${Math.round(cap.weeklyFraction * 100)}%</span>`
-                        : null}
-                    </button>
-                  `
-                : html`<span class="info-pill calibrating">7d: Calibrating...</span>`}
-            `
-          : html`<span class="info-pill calibrating">Calibrating Quota Capacity...</span>`
-        : null}
-    `;
-  }
-
   render() {
     if (this.loading && !this.overview) {
       return html`
@@ -1451,13 +1028,6 @@ export class AuraOverviewViewElement extends LitElement {
       return html`<div class="loading-box">No analytics data found yet.</div>`;
     }
 
-    const {
-      totalAccTok,
-      totalAccCost,
-      hasAccCost,
-      maxAccMetric,
-      maxProjTok
-    } = this.getChartSlices(vm);
     const hasGlobalHistory = (this.overview?.totalRequests || 0) > 0;
     const isEmptyWindow = vm.requests === 0 && hasGlobalHistory;
     const isEmptySession = this.range === 'session' && !(this.sessionData?.steps?.length);
@@ -1624,6 +1194,39 @@ export class AuraOverviewViewElement extends LitElement {
             `
           : null}
 
+        ${this.range === 'session' && this.pinnedSessionId && !isEmptySession
+          ? html`
+              <m3e-callout variant="secondary" class="empty-callout" role="status">
+                <aura-icon slot="icon" name="dashboard" size="20" aria-hidden="true"></aura-icon>
+                <div class="empty-banner">
+                  <div class="empty-banner-copy">
+                    <strong>Session Overview:</strong>
+                    ${this.pinnedSessionTitle || this.sessionData?.cascadeId || this.pinnedSessionId}
+                    ${this.sessionData?.project?.name
+                      ? html` · <span>${this.sessionData.project.name}</span>`
+                      : null}
+                  </div>
+                  <div class="empty-banner-actions">
+                    <m3e-button
+                      variant="tonal"
+                      size="small"
+                      @click=${() => this.inspectPinnedSession(this.pinnedSessionId)}
+                    >
+                      View Waterfall
+                    </m3e-button>
+                    <m3e-button
+                      variant="outlined"
+                      size="small"
+                      @click=${() => this.clearPinnedSession()}
+                    >
+                      Use Active Session
+                    </m3e-button>
+                  </div>
+                </div>
+              </m3e-callout>
+            `
+          : null}
+
         <!-- KPI Bento Grid -->
         <section aria-labelledby="ov-kpi-heading">
           <h2 id="ov-kpi-heading" class="visually-hidden">
@@ -1742,268 +1345,39 @@ export class AuraOverviewViewElement extends LitElement {
             ></aura-mix-ecosystem-card>
           </div>
 
+          <!-- Account Consumption & Workspace / Project Distribution Rings -->
           <div class="two-col deferred-section">
-            <!-- Accounts Bar Chart & All-Time Capacity Heatmap Switch -->
-            <section class="card-panel tabular-nums" aria-labelledby="ov-accounts-heading">
-              <div class="card-head">
-                <div>
-                  <h2 id="ov-accounts-heading" class="card-title">Account Consumption</h2>
-                  <div class="card-desc">
-                    ${vm.accounts.length} ${vm.accounts.length === 1 ? 'account' : 'accounts'} ·
-                    ${hasAccCost
-                      ? `$${totalAccCost.toFixed(2)} (${formatCompactNumber(totalAccTok)} tok)`
-                      : `${formatCompactNumber(totalAccTok)} tokens`}
-                  </div>
-                </div>
-                <div class="card-controls">
-                  ${this.accountScope === 'all-time'
-                    ? html`
-                        <m3e-segmented-button hide-selection-indicator aria-label="Account chart mode">
-                          <m3e-button-segment
-                            value="bar"
-                            .checked=${live(this.accountViewMode === 'bar')}
-                            @change=${(e: Event) => {
-                              if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                                this.accountViewMode = 'bar';
-                              }
-                            }}
-                          >
-                            Bar
-                          </m3e-button-segment>
-                          <m3e-button-segment
-                            value="heatmap"
-                            .checked=${live(this.accountViewMode === 'heatmap')}
-                            @change=${(e: Event) => {
-                              if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                                this.accountViewMode = 'heatmap';
-                              }
-                            }}
-                          >
-                            Heatmap
-                          </m3e-button-segment>
-                        </m3e-segmented-button>
-                      `
-                    : null}
-                  <m3e-segmented-button hide-selection-indicator aria-label="Account time scope">
-                    <m3e-button-segment
-                      value="follow"
-                      .checked=${live(this.accountScope === 'follow')}
-                      @change=${(e: Event) => {
-                        if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                          this.accountScope = 'follow';
-                        }
-                      }}
-                    >
-                      Range
-                    </m3e-button-segment>
-                    <m3e-button-segment
-                      value="all-time"
-                      .checked=${live(this.accountScope === 'all-time')}
-                      @change=${(e: Event) => {
-                        if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                          this.accountScope = 'all-time';
-                        }
-                      }}
-                    >
-                      All Time
-                    </m3e-button-segment>
-                  </m3e-segmented-button>
-                </div>
-              </div>
-
+            <aura-account-donut-card
+              .accounts=${vm.accounts}
+              .accountScope=${this.accountScope}
+              .viewMode=${this.accountViewMode}
+              heading="Account Consumption"
+              @account-select=${(e: CustomEvent<{ account: string }>) =>
+                this.filterRequests({ account: e.detail.account })}
+              @account-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) =>
+                (this.accountScope = e.detail.scope)}
+              @account-view-change=${(e: CustomEvent<{ viewMode: 'donut' | 'heatmap' }>) =>
+                (this.accountViewMode = e.detail.viewMode)}
+            >
               ${this.accountScope === 'all-time' && this.accountViewMode === 'heatmap'
-                ? html`
-                    <aura-quota-heatmap .overview=${this.overview}></aura-quota-heatmap>
-                    ${vm.accounts.length > 0
-                      ? html`
-                          <div class="account-heatmap-chips">
-                            ${vm.accounts.map((a, idx) => {
-                              const color = ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length];
-                              const isUntracked = Boolean(a.isUntracked) || a.account.startsWith('Untracked');
-                              const activeSuffix =
-                                a.activeClients && a.activeClients.length > 0
-                                  ? ` · ${a.activeClients.map((c) => (c === 'cli' ? 'CLI' : 'App')).join(' + ')}`
-                                  : '';
-                              const pills = this.renderAccountMetaPills(a);
-                              return html`
-                                <div class="account-heatmap-row">
-                                  <span class="account-badges-inline">
-                                    <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
-                                    <strong>${a.account}</strong>
-                                    ${isUntracked
-                                      ? html`<span class="status-badge muted">Pre-tracking</span>`
-                                      : a.isCurrent
-                                        ? html`<span class="status-badge">Active${activeSuffix}</span>`
-                                        : null}
-                                  </span>
-                                  ${pills ? html`<div class="account-badges-inline">${pills}</div>` : null}
-                                </div>
-                              `;
-                            })}
-                          </div>
-                        `
-                      : null}
-                  `
-                : html`
-                    <div class="rank-list">
-                      ${vm.accounts.map((a, idx) => {
-                        const metricVal = hasAccCost ? a.cost || 0 : a.totalTokens;
-                        const sharePct = hasAccCost
-                          ? totalAccCost > 0
-                            ? ((a.cost || 0) / totalAccCost) * 100
-                            : 0
-                          : totalAccTok > 0
-                            ? (a.totalTokens / totalAccTok) * 100
-                            : 0;
-                        const barPct = metricVal > 0 ? Math.max(1.5, (metricVal / maxAccMetric) * 100) : 0;
-                        const color = ACCOUNT_PALETTE[idx % ACCOUNT_PALETTE.length];
-                        const isUntracked = Boolean(a.isUntracked) || a.account.startsWith('Untracked');
-                        const activeSuffix =
-                          a.activeClients && a.activeClients.length > 0
-                            ? ` · ${a.activeClients.map((c) => (c === 'cli' ? 'CLI' : 'App')).join(' + ')}`
-                            : '';
-                        const pills = this.renderAccountMetaPills(a);
-                        return html`
-                          <div class="account-card">
-                            <button
-                              type="button"
-                              class="legend-row clickable"
-                              @click=${() => this.filterRequests({ account: a.account })}
-                            >
-                              <div class="legend-left">
-                                <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
-                                <div class="legend-main">
-                                  <div class="legend-title account-badges-inline">
-                                    <span>${a.account}</span>
-                                    ${isUntracked
-                                      ? html`<span class="status-badge muted">Pre-tracking</span>`
-                                      : a.isCurrent
-                                        ? html`<span class="status-badge">Active${activeSuffix}</span>`
-                                        : null}
-                                  </div>
-                                  <div class="legend-sub">
-                                    <span>${a.requests} reqs</span>
-                                    <span>${a.conversationCount} sessions</span>
-                                    <span>${formatCompactNumber(a.totalTokens)} tok</span>
-                                  </div>
-                                </div>
-                              </div>
-                              <div class="legend-right">
-                                <div class="legend-val">
-                                  ${hasAccCost ? `$${(a.cost || 0).toFixed(2)}` : formatCompactNumber(a.totalTokens)}
-                                </div>
-                                <div class="legend-pct">${sharePct.toFixed(1)}%</div>
-                              </div>
-                            </button>
-                            <div class="account-bar-track" aria-hidden="true">
-                              <div
-                                class="account-bar-fill"
-                                style="width:${barPct.toFixed(1)}%;background:${isUntracked ? 'var(--aura-tier-neutral)' : color}"
-                              ></div>
-                            </div>
-                            ${pills ? html`<div class="account-meta-bar">${pills}</div>` : null}
-                          </div>
-                        `;
-                      })}
-                    </div>
-                  `}
-            </section>
-
-            <!-- Projects Leaderboard -->
-            <section class="card-panel tabular-nums" aria-labelledby="ov-projects-heading">
-              <div class="card-head">
-                <div>
-                  <h2 id="ov-projects-heading" class="card-title">Workspace & Project Distribution</h2>
-                  <div class="card-desc">Select a project to inspect its requests</div>
-                </div>
-                <m3e-segmented-button hide-selection-indicator>
-                  <m3e-button-segment
-                    value="follow"
-                    .checked=${live(this.projectScope === 'follow')}
-                    @change=${(e: Event) => {
-                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                        this.projectScope = 'follow';
-                      }
-                    }}
-                  >
-                    Range
-                  </m3e-button-segment>
-                  <m3e-button-segment
-                    value="all-time"
-                    .checked=${live(this.projectScope === 'all-time')}
-                    @change=${(e: Event) => {
-                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                        this.projectScope = 'all-time';
-                      }
-                    }}
-                  >
-                    All Time
-                  </m3e-button-segment>
-                </m3e-segmented-button>
-              </div>
-              <div class="rank-list">
-                ${(this.showAllProjects ? vm.projects : vm.projects.slice(0, 8)).map((p, idx) => {
-                  const pct = (p.totalTokens / maxProjTok) * 100;
-                  const canOpenDir =
-                    Boolean(p.isWorkspace && p.fullPath) &&
-                    this.client?.getRuntimeInfo().mode === 'live';
-                  const openBtnId = `proj-open-btn-${idx}`;
-                  return html`
-                    <div class="proj-card">
-                      <button
-                        type="button"
-                        class="rank-row"
-                        @click=${() => this.filterRequests({ projectKey: p.projectKey })}
-                      >
-                        <div class="rank-top">
-                          <span class="rank-name">${p.name}</span>
-                          <span class="rank-meta">${formatCompactNumber(p.totalTokens)} · ${p.requests} reqs</span>
-                        </div>
-                        <div class="rank-track" aria-hidden="true">
-                          <div class="rank-fill" style="width:${pct.toFixed(1)}%"></div>
-                        </div>
-                        <div class="legend-sub" style="margin-top:0">
-                          <span>${p.conversations} ${p.conversations === 1 ? 'session' : 'sessions'}</span>
-                          <span>${p.displayPath || p.badgeText || 'outside-of-project'}</span>
-                        </div>
-                      </button>
-                      ${canOpenDir
-                        ? html`
-                            <div class="proj-open-wrap">
-                              <m3e-icon-button
-                                id=${openBtnId}
-                                aria-label="Open ${p.name} in file manager"
-                                @click=${() => void this.openProjectDir(p.fullPath)}
-                              >
-                                <aura-icon name="open_in_new" size="16"></aura-icon>
-                              </m3e-icon-button>
-                              <aura-tooltip for=${openBtnId} position="above">
-                                Open ${p.fullPath}
-                              </aura-tooltip>
-                            </div>
-                          `
-                        : null}
-                    </div>
-                  `;
-                })}
-              </div>
-              ${vm.projects.length > 8
-                ? html`
-                    <div class="show-more-row">
-                      <m3e-button
-                        variant="text"
-                        size="small"
-                        aria-expanded=${this.showAllProjects ? 'true' : 'false'}
-                        @click=${() => (this.showAllProjects = !this.showAllProjects)}
-                      >
-                        ${this.showAllProjects
-                          ? 'Show top 8'
-                          : `Show all ${vm.projects.length} workspaces`}
-                      </m3e-button>
-                    </div>
-                  `
+                ? html`<aura-quota-heatmap slot="heatmap" .overview=${this.overview}></aura-quota-heatmap>`
                 : null}
-            </section>
+            </aura-account-donut-card>
+
+            <aura-project-donut-card
+              .projects=${vm.projects}
+              .projectScope=${this.projectScope}
+              .showAllProjects=${this.showAllProjects}
+              .canOpenDirectory=${this.client?.getRuntimeInfo().mode === 'live'}
+              heading="Workspace & Project Distribution"
+              @project-select=${(e: CustomEvent<{ projectKey: string }>) =>
+                this.filterRequests({ projectKey: e.detail.projectKey })}
+              @project-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) =>
+                (this.projectScope = e.detail.scope)}
+              @open-project-dir=${(e: CustomEvent<{ fullPath: string }>) =>
+                void this.openProjectDir(e.detail.fullPath)}
+              @toggle-show-all=${() => (this.showAllProjects = !this.showAllProjects)}
+            ></aura-project-donut-card>
           </div>
 
           ${vm.subagents.length > 0
@@ -2079,7 +1453,6 @@ export class AuraOverviewViewElement extends LitElement {
               })()
             : null}
         </div>
-        <aura-chart-tooltip id="ov-rich-tooltip">${this.renderRichTooltipContent()}</aura-chart-tooltip>
       </div>
     `;
   }

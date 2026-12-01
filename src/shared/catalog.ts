@@ -114,7 +114,7 @@ const MODEL_PALETTE = [
   '#A855F7'
 ];
 
-function hashModelKey(input: string): number {
+function hashPaletteKey(input: string): number {
   let hash = 2166136261;
   for (let i = 0; i < input.length; i++) {
     hash ^= input.charCodeAt(i);
@@ -123,21 +123,34 @@ function hashModelKey(input: string): number {
   return hash >>> 0;
 }
 
-export function getModelColor(modelKey: string, index = 0, usedColors?: Set<string>): string {
-  const trimmed = (modelKey || '').trim();
-  const start = (trimmed ? hashModelKey(trimmed) : Math.max(0, index)) % MODEL_PALETTE.length;
+function pickPaletteColor(
+  key: string,
+  index: number,
+  palette: readonly string[],
+  usedColors?: Set<string>
+): string {
+  const trimmed = (key || '').trim();
+  const start = (trimmed ? hashPaletteKey(trimmed) : Math.max(0, index)) % palette.length;
   if (usedColors) {
-    for (let i = 0; i < MODEL_PALETTE.length; i++) {
-      const candidate = MODEL_PALETTE[(start + i) % MODEL_PALETTE.length];
+    for (let i = 0; i < palette.length; i++) {
+      const candidate = palette[(start + i) % palette.length];
       if (!usedColors.has(candidate)) {
         usedColors.add(candidate);
         return candidate;
       }
     }
   }
-  const color = MODEL_PALETTE[start];
+  const color = palette[start];
   usedColors?.add(color);
   return color;
+}
+
+export function getModelColor(modelKey: string, index = 0, usedColors?: Set<string>): string {
+  return pickPaletteColor(modelKey, index, MODEL_PALETTE, usedColors);
+}
+
+export function getProjectColor(projectKey: string, index = 0, usedColors?: Set<string>): string {
+  return pickPaletteColor(projectKey, index, MODEL_PALETTE, usedColors);
 }
 
 export {

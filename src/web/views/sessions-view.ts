@@ -264,6 +264,12 @@ export class AuraSessionsViewElement extends LitElement {
       font-size: 18px;
       line-height: 1.3;
     }
+    .wf-card-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
     .wf-summary-line {
       font-size: 12px;
       color: var(--md-sys-color-on-surface-variant);
@@ -1034,20 +1040,40 @@ export class AuraSessionsViewElement extends LitElement {
                                 Avg TTFT ${this.sessionDetail.avgTtft}s
                               </div>
                             </div>
-                            <m3e-button
-                              variant="tonal"
-                              size="small"
-                              @click=${() =>
-                                this.dispatchEvent(
-                                  new CustomEvent('filter-requests', {
-                                    detail: { conversationId: this.sessionDetail!.cascadeId },
-                                    bubbles: true,
-                                    composed: true
-                                  })
-                                )}
-                            >
-                              Open in Requests Table
-                            </m3e-button>
+                            <div class="wf-card-actions">
+                              <m3e-button
+                                variant="outlined"
+                                size="small"
+                                @click=${() =>
+                                  this.dispatchEvent(
+                                    new CustomEvent('open-session-overview', {
+                                      detail: {
+                                        conversationId: this.sessionDetail!.cascadeId,
+                                        title: selectedMeta?.title || '',
+                                        sessionData: this.sessionDetail!
+                                      },
+                                      bubbles: true,
+                                      composed: true
+                                    })
+                                  )}
+                              >
+                                Open in Session Overview
+                              </m3e-button>
+                              <m3e-button
+                                variant="tonal"
+                                size="small"
+                                @click=${() =>
+                                  this.dispatchEvent(
+                                    new CustomEvent('filter-requests', {
+                                      detail: { conversationId: this.sessionDetail!.cascadeId },
+                                      bubbles: true,
+                                      composed: true
+                                    })
+                                  )}
+                              >
+                                Open in Requests Table
+                              </m3e-button>
+                            </div>
                           </div>
 
                           <div class="wf-chart-slot">

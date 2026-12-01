@@ -418,7 +418,9 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
 
   test('web app defaults to overview tab and caches overview view model', () => {
     const webIndex = fs.readFileSync(path.join(SRC_ROOT, 'web', 'index.ts'), 'utf8');
-    expect(webIndex).toContain("this.activeTab = 'overview';");
+    expect(webIndex).toContain(
+      "this.activeTab = this.webPrefs.defaultTab !== 'last' ? this.webPrefs.defaultTab : 'overview';"
+    );
     expect(webIndex).toContain('visitedTabs.has(\'overview\')');
 
     const overviewView = fs.readFileSync(path.join(SRC_ROOT, 'web', 'views', 'overview-view.ts'), 'utf8');
@@ -511,6 +513,17 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     expect(projectDonutCard).toContain('project-scope-change');
     expect(projectDonutCard).toContain('open-project-dir');
     expect(projectDonutCard).toContain("value: 'conversations'");
+
+    const sessionsView = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'views', 'sessions-view.ts'),
+      'utf8'
+    );
+    expect(sessionsView).toContain('open-session-overview');
+    expect(sessionsView).toContain('Open in Session Overview');
+    expect(webIndex).toContain('handleOpenSessionOverview');
+    expect(webIndex).toContain('pinnedSessionId');
+    expect(overviewView).toContain('openSessionOverview');
+    expect(overviewView).toContain('clear-pinned-session');
   });
 
   test('buildOverviewViewModel preserves quota/plan metadata and buildQuotaHeatmapData builds 364-day grid', () => {

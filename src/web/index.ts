@@ -53,7 +53,9 @@ export class AuraWebAppElement extends LitElement {
     webPrefs: { type: Object, state: true },
     overview: { type: Object, state: true },
     overviewSource: { type: String, state: true },
-    sessionData: { type: Object, state: true }
+    sessionData: { type: Object, state: true },
+    pinnedSessionId: { type: String, state: true },
+    pinnedSessionTitle: { type: String, state: true }
   };
 
   static styles = css`
@@ -576,6 +578,8 @@ export class AuraWebAppElement extends LitElement {
   declare overview: GlobalAnalyticsOverview | null;
   declare overviewSource: HarnessId;
   declare sessionData: SessionAnalyticsData | null;
+  declare pinnedSessionId: string;
+  declare pinnedSessionTitle: string;
 
   constructor() {
     super();
@@ -590,6 +594,8 @@ export class AuraWebAppElement extends LitElement {
     this.overview = null;
     this.overviewSource = '';
     this.sessionData = null;
+    this.pinnedSessionId = '';
+    this.pinnedSessionTitle = '';
     try {
       if (this.webPrefs.defaultTab === 'last') {
         const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
@@ -766,7 +772,11 @@ export class AuraWebAppElement extends LitElement {
       this.autoRefresh?.onStatusSnapshot({
         analyticsRevision:
           typeof status.analyticsRevision === 'number' ? status.analyticsRevision : undefined,
-        activeCascadeId: typeof status.activeCascadeId === 'string' ? status.activeCascadeId : '',
+        activeCascadeId: this.pinnedSessionId
+          ? this.pinnedSessionId
+          : typeof status.activeCascadeId === 'string'
+            ? status.activeCascadeId
+            : '',
         renderedSessionId: this.sessionData?.cascadeId ?? null
       });
     } finally {
@@ -778,9 +788,10 @@ export class AuraWebAppElement extends LitElement {
     if (this.mode !== 'live' || this.autoRefreshInFlight) return;
     this.autoRefreshInFlight = true;
     try {
+      const targetSessionId = this.pinnedSessionId || undefined;
       const [overview, sessionData] = await Promise.all([
         this.client.getOverview(false, this.overviewSource || undefined),
-        this.client.getSessionDetails(undefined, false)
+        this.client.getSessionDetails(targetSessionId, false)
       ]);
       if (overview) this.overview = overview;
       if (sessionData) this.sessionData = sessionData;
@@ -856,9 +867,10 @@ export class AuraWebAppElement extends LitElement {
     this.loading = true;
     try {
       this.mode = await this.client.detectMode();
+      const targetSessionId = this.pinnedSessionId || undefined;
       const [overview, sessionData] = await Promise.all([
         this.client.getOverview(force, this.overviewSource || undefined),
-        this.client.getSessionDetails(undefined, force),
+        this.client.getSessionDetails(targetSessionId, force),
         this.client.getPricing(force)
       ]);
       this.overview = overview;
@@ -907,6 +919,30 @@ export class AuraWebAppElement extends LitElement {
     });
   }
 
+  private handleOpenSessionOverview(detail: {
+    conversationId: string;
+    title?: string;
+    sessionData: SessionAnalyticsData;
+  }) {
+    this.pinnedSessionId = detail.conversationId;
+    this.pinnedSessionTitle = detail.title || '';
+    this.sessionData = detail.sessionData;
+    this.switchTab('overview');
+    void this.updateComplete.then(() => {
+      const ovView = this.renderRoot.querySelector('aura-overview-view') as {
+        openSessionOverview?: () => void;
+      } | null;
+      ovView?.openSessionOverview?.();
+    });
+  }
+
+  private async handleClearPinnedSession() {
+    this.pinnedSessionId = '';
+    this.pinnedSessionTitle = '';
+    const latest = await this.client.getSessionDetails(undefined, false);
+    this.sessionData = latest;
+  }
+
   private handleThemeChange(detail: { seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }) {
     if (detail.seedColor) {
       this.seedColor = detail.seedColor;
@@ -940,6 +976,8 @@ export class AuraWebAppElement extends LitElement {
   private async handleResetWebState(detail: { scope: 'views' | 'all' }) {
     const removed = clearAuraWebStorage(detail.scope);
     this.overviewSource = '';
+    this.pinnedSessionId = '';
+    this.pinnedSessionTitle = '';
 
     if (detail.scope === 'all') {
       this.webPrefs = { ...DEFAULT_WEB_PREFERENCES };
@@ -1282,6 +1320,14 @@ export class AuraWebAppElement extends LitElement {
                 this.handleFilterRequests(e.detail)}
               @inspect-session=${(e: CustomEvent<string>) =>
                 this.handleInspectSession(e.detail)}
+              @open-session-overview=${(
+                e: CustomEvent<{
+                  conversationId: string;
+                  title?: string;
+                  sessionData: SessionAnalyticsData;
+                }>
+              ) => this.handleOpenSessionOverview(e.detail)}
+              @clear-pinned-session=${() => void this.handleClearPinnedSession()}
               @theme-change=${(e: CustomEvent<{ seedColor?: string; scheme?: 'auto' | 'light' | 'dark' }>) =>
                 this.handleThemeChange(e.detail)}
               @web-prefs-change=${(e: CustomEvent<Partial<WebPreferences>>) =>
@@ -1301,6 +1347,8 @@ export class AuraWebAppElement extends LitElement {
                         .overview=${this.overview}
                         .sessionData=${this.sessionData}
                         .sourceFilter=${this.overviewSource}
+                        .pinnedSessionId=${this.pinnedSessionId}
+                        .pinnedSessionTitle=${this.pinnedSessionTitle}
                         .loading=${this.loading}
                         @pointerover=${(e: Event) => this.handleOverviewPointerActivity(e)}
                         @pointerleave=${(e: Event) => this.handleOverviewPointerActivity(e)}
