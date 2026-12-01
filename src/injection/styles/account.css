@@ -214,82 +214,7 @@
   margin: 4px 12px 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 3px; /* 每一项之间微距露出底层背景色 */
-}
-
-/* Current Active Card (Top Segment of the unified group) */
-.ag-gaccount-active-card {
-  margin: 0;
-  padding: 13px 15px;
-  background: var(--card, var(--sidebar-secondary, #262523));
-  border-radius: 20px; /* 仅自身时为标准大圆角 */
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  box-shadow: inset 0 0 0 1px var(--card-border, rgba(255, 255, 255, 0.05));
-  transition: background 0.15s ease, border-radius 0.15s ease;
-}
-
-/* 当下方有其他账号时，活动账号作为顶部 Segment：上大圆角 (20px)，下小圆角 (4px) */
-.ag-gaccount-group.has-other-accounts .ag-gaccount-active-card {
-  border-top-left-radius: 20px;
-  border-top-right-radius: 20px;
-  border-bottom-left-radius: 4px;
-  border-bottom-right-radius: 4px;
-}
-
-.ag-gaccount-active-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ag-gaccount-active-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.ag-gaccount-active-name {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--foreground, #f1f3f4);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.3;
-}
-
-.ag-gaccount-active-email {
-  font-size: 12.5px;
-  color: var(--muted-foreground, var(--secondary-foreground, #9aa0a6));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-top: 1px;
-}
-
-.ag-gaccount-active-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 5px;
-}
-
-.ag-gaccount-plan-badge {
-  margin-top: 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: #60a5fa;
-  background: rgba(59, 130, 246, 0.14);
-  border: 1px solid rgba(96, 165, 250, 0.3);
-  padding: 1px 8px;
-  border-radius: 12px;
-  width: fit-content;
-  letter-spacing: 0.2px;
+  gap: 3px;
 }
 
 .ag-gaccount-client-tags {
@@ -297,11 +222,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  margin-top: 3px;
-}
-
-.ag-gaccount-active-badges .ag-gaccount-client-tags {
-  margin-top: 0;
+  margin-top: 4px;
 }
 
 .ag-gaccount-client-tag {
@@ -313,6 +234,12 @@
   border-radius: 999px;
   letter-spacing: 0.2px;
   line-height: 1.4;
+}
+
+.ag-client-plan {
+  color: #60a5fa;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(96, 165, 250, 0.3);
 }
 
 .ag-client-app {
@@ -333,53 +260,9 @@
   border: 1px solid rgba(148, 163, 184, 0.24);
 }
 
-.ag-gaccount-cli-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 12px;
-  background: var(--card, var(--sidebar-secondary, #262523));
-  box-shadow: inset 0 0 0 1px var(--card-border, rgba(255, 255, 255, 0.05));
-  border-radius: 6px;
-}
-
-.ag-gaccount-cli-banner-info {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-  flex: 1;
-}
-
-.ag-gaccount-cli-banner-email {
-  font-size: 11.5px;
-  color: var(--muted-foreground, #9aa0a6);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ag-gaccount-cli-sync-btn {
-  background: rgba(59, 130, 246, 0.14);
-  color: #60a5fa;
-  border: 1px solid rgba(96, 165, 250, 0.3);
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 8px;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background 0.15s ease;
-}
-
-.ag-gaccount-cli-sync-btn:hover {
-  background: rgba(59, 130, 246, 0.24);
-}
-
 .ag-gaccount-item-readonly {
   cursor: default;
-  opacity: 0.78;
+  opacity: 0.82;
 }
 
 .ag-gaccount-item-readonly:hover {
@@ -387,13 +270,13 @@
   background: var(--card, var(--sidebar-secondary, #262523));
 }
 
-/* Segmented List: Connected Container Morphing (MD3 Segmented Pattern) */
+/* Segmented Equal List: Connected Container Morphing (MD3 Segmented Pattern) */
 .ag-gaccount-list {
   display: flex;
   flex-direction: column;
-  gap: 3px; /* 每一项之间微距露出底层背景色 */
+  gap: 3px;
   margin: 0;
-  max-height: 250px;
+  max-height: min(380px, 60vh);
   overflow-y: auto;
   padding: 0;
 }
@@ -407,46 +290,148 @@
   border-radius: 3px;
 }
 
-/* 每一个 Segment 项：独立卡片背景 */
+/* Equal Account Item Card */
 .ag-gaccount-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
   padding: 10px 14px;
   background: var(--card, var(--sidebar-secondary, #262523));
   box-shadow: inset 0 0 0 1px var(--card-border, rgba(255, 255, 255, 0.05));
   cursor: pointer;
   transition: background 0.15s ease, filter 0.15s ease;
   user-select: none;
-  /* 默认四角小圆角 (4px) */
   border-radius: 4px;
 }
 
-/* 顶部第一项：上小圆角 (4px) 紧贴上方的活动账号小圆角 */
 .ag-gaccount-item:first-child {
-  border-top-left-radius: 4px;
-  border-top-right-radius: 4px;
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
   border-bottom-left-radius: 4px;
   border-bottom-right-radius: 4px;
 }
 
-/* 中间项：四角皆为小圆角 (4px) */
-.ag-gaccount-item:not(:first-child):not(:last-child) {
-  border-radius: 4px;
-}
-
-/* 底部最后一项或仅有一项时：上小圆角 (4px)，下大圆角 (20px) 优雅封底 */
-.ag-gaccount-item:last-child,
-.ag-gaccount-item:only-child {
+.ag-gaccount-item:last-child {
   border-top-left-radius: 4px;
   border-top-right-radius: 4px;
   border-bottom-left-radius: 20px;
   border-bottom-right-radius: 20px;
 }
 
+.ag-gaccount-item:only-child {
+  border-radius: 20px;
+}
+
 .ag-gaccount-item:hover {
   background: var(--sidebar-muted, rgba(255, 255, 255, 0.09));
   filter: brightness(1.05);
+}
+
+.ag-gaccount-item-current {
+  cursor: default;
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.28);
+}
+
+.ag-gaccount-item-current:hover {
+  background: var(--card, var(--sidebar-secondary, #262523));
+  filter: none;
+}
+
+.ag-gaccount-item-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+/* Quota Meters inside Account Item */
+.ag-gaccount-quota-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.ag-gaccount-quota-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--sidebar-muted, rgba(255, 255, 255, 0.04));
+  box-shadow: inset 0 0 0 1px var(--card-border, rgba(255, 255, 255, 0.06));
+  min-width: 0;
+}
+
+.ag-gaccount-quota-chip.ag-gaccount-quota-calibrating {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  opacity: 0.72;
+}
+
+.ag-gaccount-quota-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  line-height: 1.2;
+}
+
+.ag-gaccount-quota-win {
+  font-weight: 600;
+  color: var(--muted-foreground, #9aa0a6);
+  flex-shrink: 0;
+}
+
+.ag-gaccount-quota-val {
+  font-weight: 600;
+  color: var(--foreground, #e2e8f0);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-gaccount-quota-val.ag-quota-healthy {
+  color: #34d399;
+}
+
+.ag-gaccount-quota-val.ag-quota-warn {
+  color: #fbbf24;
+}
+
+.ag-gaccount-quota-val.ag-quota-low {
+  color: #f87171;
+}
+
+.ag-gaccount-quota-bar {
+  width: 100%;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.ag-gaccount-quota-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.ag-gaccount-quota-fill.ag-quota-healthy {
+  background: #34d399;
+}
+
+.ag-gaccount-quota-fill.ag-quota-warn {
+  background: #fbbf24;
+}
+
+.ag-gaccount-quota-fill.ag-quota-low {
+  background: #f87171;
 }
 
 .ag-gaccount-item-left {

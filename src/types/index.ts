@@ -169,6 +169,44 @@ export interface ToolStatItem {
 
 export type AccountClientSource = 'app' | 'cli';
 export type AccountSwitchTarget = AccountClientSource | 'both';
+
+export interface AccountQuotaDTO {
+  fiveHourTokens?: number;
+  sevenDayTokens?: number;
+  fiveHourCost?: number;
+  sevenDayCost?: number;
+  fiveHourUsed?: number;
+  sevenDayUsed?: number;
+  fiveHourUsedCost?: number;
+  sevenDayUsedCost?: number;
+  fiveHourFraction?: number;
+  weeklyFraction?: number;
+  activeGroupId?: string;
+  status: 'calibrated' | 'calibrating';
+  planName?: string;
+}
+
+export interface AccountItemDTO {
+  email: string;
+  displayName?: string;
+  avatarUrl?: string;
+  isPro?: boolean;
+  planName?: string;
+  savedAt: number;
+  lastUsedAt: number;
+  isCurrent: boolean;
+  activeClients?: AccountClientSource[];
+  hasCredential?: boolean;
+  quota?: AccountQuotaDTO;
+}
+
+export interface AccountsVaultPayload {
+  currentEmail: string | null;
+  appCurrentEmail?: string | null;
+  cliCurrentEmail?: string | null;
+  runtimeSource?: AccountClientSource;
+  accounts: AccountItemDTO[];
+}
 export type HarnessId = string;
 
 export interface HarnessDescriptor {

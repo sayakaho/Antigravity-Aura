@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { enrichAccountsWithQuota } from '../src/server/account-quota';
 import {
   AccountVault,
   parseKeychainPayload
 } from '../src/server/account-vault';
+import { QuotaTracker } from '../src/server/quota-tracker';
 
 describe('AccountVault Unit Tests', () => {
   let tempDir: string;
@@ -260,5 +262,169 @@ describe('AccountVault Unit Tests', () => {
 
     // Read-only CLI account cannot be switched to App
     expect(() => vault.switchAccount('cli-only@example.com', 'app')).toThrow();
+  });
+
+  test('listAccounts orders App first, CLI second, and remaining accounts by savedAt ascending', () => {
+    const makePayload = (email: string) =>
+      'go-keyring-base64:' + Buffer.from(JSON.stringify({ id_token_email: email, token: `tok_${email}` })).toString('base64');
+
+    const fakeKeychainStorage: Record<string, string> = {};
+    const fakeCliLogPath = path.join(tempDir, 'cli.log');
+
+    const mockExec = (args: string[]) => {
+      if (args[0] === 'find-generic-password') {
+        const key = `${args[2]}:${args[4]}`;
+        const val = fakeKeychainStorage[key];
+        if (!val) throw new Error('Not found');
+        return val;
+      }
+      if (args[0] === 'add-generic-password') {
+        const sIdx = args.indexOf('-s');
+        const aIdx = args.indexOf('-a');
+        const wIdx = args.indexOf('-w');
+        fakeKeychainStorage[`${args[sIdx + 1]}:${args[aIdx + 1]}`] = args[wIdx + 1];
+        return '';
+      }
+      throw new Error(`Unexpected command: ${args.join(' ')}`);
+    };
+
+    fs.writeFileSync(
+      fakeCliLogPath,
+      'I1126 13:12:02.098428 268 server_oauth.go:226] OAuth: authenticated successfully as cli@example.com\n'
+    );
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      cliLogPath: fakeCliLogPath,
+      allowCliKeychainRead: false,
+      execKeychainCmd: mockExec
+    });
+
+    // Seed vault with explicit savedAt/lastUsedAt timestamps
+    fs.writeFileSync(
+      vault.getVaultPath(),
+      JSON.stringify({
+        version: 1,
+        accounts: {
+          'older@example.com': {
+            email: 'older@example.com',
+            savedAt: 100,
+            lastUsedAt: 150,
+            keychainPayload: makePayload('older@example.com')
+          },
+          'newer@example.com': {
+            email: 'newer@example.com',
+            savedAt: 200,
+            lastUsedAt: 999,
+            keychainPayload: makePayload('newer@example.com')
+          },
+          'app@example.com': {
+            email: 'app@example.com',
+            savedAt: 300,
+            lastUsedAt: 300,
+            keychainPayload: makePayload('app@example.com')
+          },
+          'cli@example.com': {
+            email: 'cli@example.com',
+            savedAt: 400,
+            lastUsedAt: 400,
+            keychainPayload: makePayload('cli@example.com')
+          }
+        }
+      })
+    );
+    fakeKeychainStorage['gemini:antigravity'] = makePayload('app@example.com');
+
+    const listed = vault.listAccounts();
+    expect(listed.accounts.map((a) => a.email)).toEqual([
+      'app@example.com',
+      'cli@example.com',
+      'older@example.com',
+      'newer@example.com'
+    ]);
+  });
+
+  test('enrichAccountsWithQuota attaches live and calibrated quota without history bloat', () => {
+    const qt = new QuotaTracker({ storageDir: tempDir });
+    qt.setLatestUserStatusForTesting({
+      userStatus: {
+        email: 'app@example.com',
+        planStatus: { planInfo: { planName: 'Pro' } }
+      }
+    });
+    qt.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Claude',
+            buckets: [
+              { bucketId: '5h', displayName: '5h', window: '5h', remainingFraction: 0.72, resetTime: new Date(Date.now() + 3600_000).toISOString() },
+              { bucketId: '7d', displayName: '7d', window: 'weekly', remainingFraction: 0.91, resetTime: new Date(Date.now() + 86400_000).toISOString() }
+            ]
+          }
+        ]
+      }
+    });
+    qt.setCalibrationForTesting('app@example.com', {
+      fiveHourCost: 35,
+      sevenDayCost: 100,
+      sampleCount5h: 2,
+      sampleCountWeekly: 2,
+      lastUpdated: Date.now()
+    });
+    qt.setCalibrationForTesting('inactive@example.com', {
+      fiveHourCost: 20,
+      sevenDayCost: 60,
+      sampleCount5h: 1,
+      sampleCountWeekly: 1,
+      lastUpdated: Date.now(),
+      history: [{ timestamp: Date.now(), dateKey: '2026-12-01', deltaCost: 1, deltaTokens: 100 }]
+    });
+
+    const mockEngine = {
+      getGlobalOverview: () => ({
+        accountDistribution: [
+          {
+            account: 'app@example.com',
+            totalTokens: 1000,
+            inputTok: 500,
+            outTok: 500,
+            cacheRead: 0,
+            thinkTok: 0,
+            requests: 1,
+            conversationCount: 1,
+            quotaCapacity: qt.getAccountQuotaCapacity('app@example.com', 1000, 1000, 1000, 1.5, 1.5, 1.5, true)
+          }
+        ]
+      }),
+      getQuotaTracker: () => qt
+    } as any;
+
+    const enriched = enrichAccountsWithQuota(
+      {
+        currentEmail: 'app@example.com',
+        appCurrentEmail: 'app@example.com',
+        cliCurrentEmail: null,
+        runtimeSource: 'app',
+        accounts: [
+          { email: 'app@example.com', savedAt: 1, lastUsedAt: 2, isCurrent: true },
+          { email: 'inactive@example.com', savedAt: 2, lastUsedAt: 1, isCurrent: false }
+        ]
+      },
+      mockEngine
+    );
+
+    const appItem = enriched.accounts[0];
+    expect(appItem.quota?.fiveHourFraction).toBe(0.72);
+    expect(appItem.quota?.weeklyFraction).toBe(0.91);
+    expect(appItem.quota?.fiveHourCost).toBe(35);
+    expect((appItem.quota as any).history).toBeUndefined();
+
+    const inactiveItem = enriched.accounts[1];
+    expect(inactiveItem.quota?.fiveHourCost).toBe(20);
+    expect(inactiveItem.quota?.sevenDayCost).toBe(60);
+    expect(inactiveItem.quota?.fiveHourFraction).toBeUndefined();
+    expect((inactiveItem.quota as any).history).toBeUndefined();
   });
 });

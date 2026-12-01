@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { probeAndSyncProfile, resolveActiveDisplayAccount } from '../src/injection/account-bar';
+import {
+  probeAndSyncProfile,
+  renderAccountQuotaHtml,
+  resolveActiveDisplayAccount
+} from '../src/injection/account-bar';
+import { sortAccountsForDisplay } from '../src/shared/account-display';
 
 const originalWindow = (globalThis as any).window;
 const originalDocument = (globalThis as any).document;
@@ -134,5 +139,78 @@ describe('AccountBar SSOT Display Resolution', () => {
     const active = resolveActiveDisplayAccount();
     expect(active.email).toBe('floricidiva@gmail.com');
     expect(active.displayName).toBe('安養寺ひめ');
+  });
+
+  test('sortAccountsForDisplay places App first, CLI second, and others by savedAt', () => {
+    const accounts = [
+      { email: 'third@example.com', savedAt: 300, activeClients: [] as Array<'app' | 'cli'> },
+      { email: 'cli@example.com', savedAt: 400, activeClients: ['cli' as const] },
+      { email: 'first@example.com', savedAt: 100, activeClients: [] as Array<'app' | 'cli'> },
+      { email: 'app@example.com', savedAt: 500, activeClients: ['app' as const] },
+      { email: 'second@example.com', savedAt: 200, activeClients: [] as Array<'app' | 'cli'> }
+    ];
+
+    const sorted = sortAccountsForDisplay(accounts, 'app@example.com', 'cli@example.com');
+    expect(sorted.map((a) => a.email)).toEqual([
+      'app@example.com',
+      'cli@example.com',
+      'first@example.com',
+      'second@example.com',
+      'third@example.com'
+    ]);
+
+    // When App and CLI share the same account, it stays #1 and others start at #2
+    const sharedSorted = sortAccountsForDisplay(
+      [
+        { email: 'b@example.com', savedAt: 200 },
+        { email: 'shared@example.com', savedAt: 500 },
+        { email: 'a@example.com', savedAt: 100 }
+      ],
+      'shared@example.com',
+      'shared@example.com'
+    );
+    expect(sharedSorted.map((a) => a.email)).toEqual([
+      'shared@example.com',
+      'a@example.com',
+      'b@example.com'
+    ]);
+  });
+
+  test('renderAccountQuotaHtml renders live progress bars for active account and capacity pills for inactive accounts', () => {
+    const liveHtml = renderAccountQuotaHtml(
+      {
+        fiveHourCost: 35,
+        sevenDayCost: 100,
+        fiveHourTokens: 250_000_000,
+        sevenDayTokens: 850_000_000,
+        fiveHourUsedCost: 5.25,
+        fiveHourUsed: 15_000_000,
+        fiveHourFraction: 0.85,
+        weeklyFraction: 0.15,
+        activeGroupId: 'Claude',
+        status: 'calibrated'
+      },
+      true
+    );
+    expect(liveHtml).toContain('~$35.00 · 85%');
+    expect(liveHtml).toContain('~$100.00 · 15%');
+    expect(liveHtml).toContain('ag-quota-healthy');
+    expect(liveHtml).toContain('ag-quota-low');
+    expect(liveHtml).toContain('width:85%');
+    expect(liveHtml).toContain('width:15%');
+
+    const inactiveCalibratedHtml = renderAccountQuotaHtml(
+      {
+        fiveHourCost: 35,
+        sevenDayCost: 100,
+        status: 'calibrated'
+      },
+      false
+    );
+    expect(inactiveCalibratedHtml).toContain('~$35.00');
+    expect(inactiveCalibratedHtml).toContain('~$100.00');
+    expect(inactiveCalibratedHtml).not.toContain('ag-gaccount-quota-bar');
+
+    expect(renderAccountQuotaHtml(undefined, false)).toBe('');
   });
 });

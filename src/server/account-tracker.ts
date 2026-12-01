@@ -55,42 +55,65 @@ export function readAccountFromStorageFile(storagePath: string): string | null {
   }
 }
 
-function readTailUtf8(filePath: string, maxBytes = 256 * 1024): string {
-  const st = fs.statSync(filePath);
-  if (st.size <= maxBytes) {
-    return fs.readFileSync(filePath, 'utf8');
+const CLI_LOG_CHUNK_BYTES = 256 * 1024;
+const CLI_LOG_OVERLAP_BYTES = 512;
+const CLI_LOG_MAX_SCAN_BYTES = 16 * 1024 * 1024;
+
+function extractLastEmailFromCliLogText(text: string): string | null {
+  const authRegex =
+    /(?:applyAuthResult:\s*email=|OAuth:\s*authenticated successfully as\s+)([^\s,;]+)/g;
+  let lastEmail: string | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = authRegex.exec(text)) !== null) {
+    const candidate = match[1]?.trim();
+    if (candidate && candidate.includes('@')) {
+      lastEmail = candidate;
+    }
   }
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    const start = Math.max(0, st.size - maxBytes);
-    const len = st.size - start;
-    const buf = Buffer.alloc(len);
-    fs.readSync(fd, buf, 0, len, start);
-    return buf.toString('utf8');
-  } finally {
-    fs.closeSync(fd);
-  }
+  return lastEmail;
 }
 
 /**
  * Extracts the latest authenticated email from agy CLI log without touching
  * Keychain ACL-protected entries (e.g. antigravity-acp).
+ * Scans backwards in chunks so long-lived sessions (>256 KB) still retain startup auth.
  */
 export function readAccountFromCliLogFile(logPath: string): string | null {
   try {
     if (!logPath || !fs.existsSync(logPath)) return null;
-    const text = readTailUtf8(logPath);
-    const authRegex =
-      /(?:applyAuthResult:\s*email=|OAuth:\s*authenticated successfully as\s+)([^\s,;]+)/g;
-    let lastEmail: string | null = null;
-    let match: RegExpExecArray | null;
-    while ((match = authRegex.exec(text)) !== null) {
-      const candidate = match[1]?.trim();
-      if (candidate && candidate.includes('@')) {
-        lastEmail = candidate;
-      }
+    const st = fs.statSync(logPath);
+    if (st.size <= CLI_LOG_CHUNK_BYTES) {
+      return extractLastEmailFromCliLogText(fs.readFileSync(logPath, 'utf8'));
     }
-    return lastEmail;
+
+    const fd = fs.openSync(logPath, 'r');
+    try {
+      const minStart = Math.max(0, st.size - CLI_LOG_MAX_SCAN_BYTES);
+      let end = st.size;
+      while (end > minStart) {
+        const start = Math.max(minStart, end - CLI_LOG_CHUNK_BYTES);
+        const readLen = end - start;
+        const buf = Buffer.alloc(readLen);
+        fs.readSync(fd, buf, 0, readLen, start);
+        const found = extractLastEmailFromCliLogText(buf.toString('utf8'));
+        if (found) {
+          return found;
+        }
+        if (start <= minStart) break;
+        // Overlap preserves auth lines that straddle a chunk boundary.
+        end = Math.min(end - 1, start + CLI_LOG_OVERLAP_BYTES);
+      }
+
+      if (minStart > 0) {
+        const headLen = Math.min(64 * 1024, st.size);
+        const headBuf = Buffer.alloc(headLen);
+        fs.readSync(fd, headBuf, 0, headLen, 0);
+        return extractLastEmailFromCliLogText(headBuf.toString('utf8'));
+      }
+      return null;
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return null;
   }

@@ -5,28 +5,21 @@
  * paired with a Material Design 3 Google One style account switching popover.
  */
 
-export type AccountClientSource = 'app' | 'cli';
+import { estimateQuotaBucketCost, sortAccountsForDisplay } from '../shared/account-display';
+import { formatCompactNumber } from '../shared/format';
+import type {
+  AccountClientSource,
+  AccountItemDTO,
+  AccountQuotaDTO,
+  AccountsVaultPayload
+} from '../types';
 
-export interface AccountItemDTO {
-  email: string;
-  displayName?: string;
-  avatarUrl?: string;
-  isPro?: boolean;
-  planName?: string;
-  savedAt: number;
-  lastUsedAt: number;
-  isCurrent: boolean;
-  activeClients?: AccountClientSource[];
-  hasCredential?: boolean;
-}
-
-export interface AccountsVaultPayload {
-  currentEmail: string | null;
-  appCurrentEmail?: string | null;
-  cliCurrentEmail?: string | null;
-  runtimeSource?: AccountClientSource;
-  accounts: AccountItemDTO[];
-}
+export type {
+  AccountClientSource,
+  AccountItemDTO,
+  AccountQuotaDTO,
+  AccountsVaultPayload
+};
 
 export interface ExtractedUserProfile {
   name: string;
@@ -295,152 +288,234 @@ function renderSidebarAccountBar(): void {
   }
 }
 
-function renderClientTagsHtml(clients?: AccountClientSource[], hasCredential = true): string {
+function renderItemTagsHtml(opts: {
+  planLabel?: string;
+  clients?: AccountClientSource[];
+  hasCredential?: boolean;
+}): string {
   const tags: string[] = [];
-  if (clients && clients.length > 0) {
-    for (const c of clients) {
+  if (opts.planLabel) {
+    tags.push(`<span class="ag-gaccount-client-tag ag-client-plan">${escapeHtml(opts.planLabel)}</span>`);
+  }
+  if (opts.clients && opts.clients.length > 0) {
+    for (const c of opts.clients) {
       tags.push(`<span class="ag-gaccount-client-tag ag-client-${c}">${c === 'cli' ? 'CLI' : 'App'}</span>`);
     }
   }
-  if (!hasCredential) {
+  if (opts.hasCredential === false) {
     tags.push('<span class="ag-gaccount-client-tag ag-client-readonly">Read-only</span>');
   }
   return tags.length > 0 ? `<div class="ag-gaccount-client-tags">${tags.join('')}</div>` : '';
+}
+
+function getQuotaToneClass(pct: number): string {
+  if (pct >= 50) return 'ag-quota-healthy';
+  if (pct >= 20) return 'ag-quota-warn';
+  return 'ag-quota-low';
+}
+
+function renderQuotaWindowChip(opts: {
+  label: string;
+  budget?: number;
+  fraction?: number;
+  usedCost?: number;
+  usedTokens?: number;
+  capTokens?: number;
+  activeGroupId?: string;
+  isLiveAccount: boolean;
+}): string {
+  const hasFrac = typeof opts.fraction === 'number' && Number.isFinite(opts.fraction);
+  const clampedFrac = hasFrac ? Math.max(0, Math.min(1, opts.fraction!)) : undefined;
+  const pct = clampedFrac !== undefined ? Math.round(clampedFrac * 100) : undefined;
+  const hasBudget = typeof opts.budget === 'number' && Number.isFinite(opts.budget);
+
+  if (!hasFrac && !hasBudget) {
+    if (!opts.isLiveAccount) return '';
+    return `
+      <div class="ag-gaccount-quota-chip ag-gaccount-quota-calibrating">
+        <div class="ag-gaccount-quota-top">
+          <span class="ag-gaccount-quota-win">${escapeHtml(opts.label)}</span>
+          <span class="ag-gaccount-quota-val">Calibrating...</span>
+        </div>
+      </div>
+    `;
+  }
+
+  let valText = '';
+  if (hasBudget && pct !== undefined) {
+    valText = `~$${opts.budget!.toFixed(2)} · ${pct}%`;
+  } else if (hasBudget) {
+    valText = `~$${opts.budget!.toFixed(2)}`;
+  } else if (pct !== undefined) {
+    valText = `${pct}%`;
+  }
+
+  const toneClass = pct !== undefined ? getQuotaToneClass(pct) : '';
+  const tooltipParts: string[] = [
+    `${opts.label === '5h' ? '5-Hour' : '7-Day'} Rolling Budget${hasBudget ? `: ~$${opts.budget!.toFixed(2)}` : ''}`
+  ];
+  if (clampedFrac !== undefined) {
+    tooltipParts.push(`Remaining: ${(clampedFrac * 100).toFixed(1)}%`);
+  }
+  if (typeof opts.usedCost === 'number' || typeof opts.usedTokens === 'number') {
+    const usageStr = [
+      typeof opts.usedCost === 'number' ? `$${opts.usedCost.toFixed(2)}` : '',
+      typeof opts.usedTokens === 'number' ? `${formatCompactNumber(opts.usedTokens)} tok` : ''
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    if (usageStr) tooltipParts.push(`Used: ${usageStr}`);
+  }
+  if (typeof opts.capTokens === 'number' && opts.capTokens > 0) {
+    tooltipParts.push(`Est. Cap: ~${formatCompactNumber(opts.capTokens)} tok`);
+  }
+  if (opts.activeGroupId) {
+    tooltipParts.push(`Group: ${opts.activeGroupId}`);
+  }
+
+  return `
+    <div class="ag-gaccount-quota-chip ${pct !== undefined ? 'has-bar' : ''}" title="${escapeHtml(tooltipParts.join(' | '))}">
+      <div class="ag-gaccount-quota-top">
+        <span class="ag-gaccount-quota-win">${escapeHtml(opts.label)}</span>
+        <span class="ag-gaccount-quota-val ${toneClass}">${escapeHtml(valText)}</span>
+      </div>
+      ${
+        pct !== undefined
+          ? `<div class="ag-gaccount-quota-bar"><div class="ag-gaccount-quota-fill ${toneClass}" style="width:${pct}%"></div></div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+export function renderAccountQuotaHtml(quota?: AccountQuotaDTO, isLiveAccount = false): string {
+  if (!quota) {
+    return isLiveAccount
+      ? '<div class="ag-gaccount-quota-row"><div class="ag-gaccount-quota-chip ag-gaccount-quota-calibrating"><span class="ag-gaccount-quota-win">Quota</span><span class="ag-gaccount-quota-val">Calibrating...</span></div></div>'
+      : '';
+  }
+
+  const cost5h = estimateQuotaBucketCost(quota.fiveHourCost, quota.fiveHourTokens);
+  const cost7d = estimateQuotaBucketCost(quota.sevenDayCost, quota.sevenDayTokens);
+
+  const chip5h = renderQuotaWindowChip({
+    label: '5h',
+    budget: cost5h,
+    fraction: quota.fiveHourFraction,
+    usedCost: quota.fiveHourUsedCost,
+    usedTokens: quota.fiveHourUsed,
+    capTokens: quota.fiveHourTokens,
+    activeGroupId: quota.activeGroupId,
+    isLiveAccount
+  });
+
+  const chip7d = renderQuotaWindowChip({
+    label: '7d',
+    budget: cost7d,
+    fraction: quota.weeklyFraction,
+    usedCost: quota.sevenDayUsedCost,
+    usedTokens: quota.sevenDayUsed,
+    capTokens: quota.sevenDayTokens,
+    activeGroupId: quota.activeGroupId,
+    isLiveAccount
+  });
+
+  if (!chip5h && !chip7d) return '';
+  return `<div class="ag-gaccount-quota-row">${chip5h}${chip7d}</div>`;
 }
 
 function renderPopoverContent(): void {
   const popover = document.getElementById('ag-gaccount-popover');
   if (!popover) return;
 
-  const active = resolveActiveDisplayAccount();
-  const vault = getLatestVault();
-  const activeEntry = vault.accounts.find(
-    (a) => active.email && a.email.toLowerCase() === active.email.toLowerCase()
-  );
-
-  // 1. Render active account card
-  const activeAvatarSlot = document.getElementById('ag-gaccount-active-avatar-slot');
-  const activeNameEl = document.getElementById('ag-gaccount-active-name');
-  const activeEmailEl = document.getElementById('ag-gaccount-active-email');
-  const activeBadgeEl = document.getElementById('ag-gaccount-active-plan-badge');
-  const activeClientsEl = document.getElementById('ag-gaccount-active-clients');
-
-  if (activeAvatarSlot) {
-    activeAvatarSlot.innerHTML = renderAvatarHtml(active.avatarUrl, active.email, active.isPro, 'active');
-  }
-  if (activeNameEl) activeNameEl.textContent = active.displayName;
-  if (activeEmailEl) activeEmailEl.textContent = active.email || 'No active account detected';
-  if (activeBadgeEl) {
-    if (active.isPro) {
-      activeBadgeEl.textContent = active.planName;
-      activeBadgeEl.style.display = 'inline-block';
-    } else {
-      activeBadgeEl.style.display = 'none';
-    }
-  }
-  if (activeClientsEl) {
-    const activeClients = activeEntry?.activeClients;
-    activeClientsEl.innerHTML = activeClients && activeClients.length > 0
-      ? renderClientTagsHtml(activeClients, true)
-      : '';
-  }
-
-  // Show CLI status strip if CLI is currently logged into a different account than App
-  const cliBannerEl = document.getElementById('ag-gaccount-cli-banner');
-  if (cliBannerEl) {
-    const cliEmail = vault.cliCurrentEmail?.trim() || '';
-    const appEmail = (vault.appCurrentEmail || active.email || '').trim();
-    if (cliEmail && appEmail && cliEmail.toLowerCase() !== appEmail.toLowerCase()) {
-      const cliEntry = vault.accounts.find((a) => a.email.toLowerCase() === cliEmail.toLowerCase());
-      const canSyncToApp = cliEntry ? cliEntry.hasCredential !== false : false;
-      cliBannerEl.style.display = 'flex';
-      cliBannerEl.innerHTML = `
-        <div class="ag-gaccount-cli-banner-info">
-          <span class="ag-gaccount-client-tag ag-client-cli">CLI</span>
-          <span class="ag-gaccount-cli-banner-email" title="${escapeHtml(cliEmail)}">${escapeHtml(cliEmail)}</span>
-        </div>
-        ${
-          canSyncToApp
-            ? `<button class="ag-gaccount-cli-sync-btn" data-sync-app-email="${escapeHtml(cliEmail)}" title="Switch App to match CLI account">Sync → App</button>`
-            : '<span class="ag-gaccount-client-tag ag-client-readonly">CLI session</span>'
-        }
-      `;
-      const syncBtn = cliBannerEl.querySelector('.ag-gaccount-cli-sync-btn');
-      syncBtn?.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const email = syncBtn.getAttribute('data-sync-app-email');
-        if (email && !isSwitching) {
-          triggerSwitchAccount(email, 'app');
-        }
-      });
-    } else {
-      cliBannerEl.style.display = 'none';
-      cliBannerEl.innerHTML = '';
-    }
-  }
-
-  // 2. Render other saved accounts list
   const listEl = document.getElementById('ag-gaccount-list');
-  const groupEl = document.getElementById('ag-gaccount-group');
   if (!listEl) return;
 
-  const otherAccounts = vault.accounts.filter(
-    (a) => !active.email || a.email.toLowerCase() !== active.email.toLowerCase()
+  const active = resolveActiveDisplayAccount();
+  const vault = getLatestVault();
+  const appEmail = (vault.appCurrentEmail || active.email || '').trim().toLowerCase();
+  const cliEmail = (vault.cliCurrentEmail || '').trim().toLowerCase();
+
+  const sortedAccounts = sortAccountsForDisplay(
+    vault.accounts,
+    vault.appCurrentEmail || active.email,
+    vault.cliCurrentEmail
   );
 
-  if (groupEl) {
-    if (otherAccounts.length > 0) {
-      groupEl.classList.add('has-other-accounts');
-    } else {
-      groupEl.classList.remove('has-other-accounts');
-    }
-  }
-
-  if (otherAccounts.length === 0) {
-    if (vault.accounts.length === 0) {
-      listEl.innerHTML = `
-        <div class="ag-gaccount-empty">
-          <span>Loading accounts...</span><br/>
-          <span class="ag-gaccount-empty-sub">Connecting to local credential vault...</span>
-        </div>
-      `;
-    } else {
-      listEl.innerHTML = `
-        <div class="ag-gaccount-empty">
-          <span>No other accounts saved.</span><br/>
-          <span class="ag-gaccount-empty-sub">App & CLI sessions are tracked independently; App logins are saved for quick switching.</span>
-        </div>
-      `;
-    }
+  if (sortedAccounts.length === 0) {
+    listEl.innerHTML = `
+      <div class="ag-gaccount-empty">
+        <span>Loading accounts...</span><br/>
+        <span class="ag-gaccount-empty-sub">Connecting to local credential vault...</span>
+      </div>
+    `;
     return;
   }
 
-  listEl.innerHTML = otherAccounts
+  listEl.innerHTML = sortedAccounts
     .map((acc) => {
-      const name = acc.displayName || deriveDisplayName(acc.email);
+      const lower = acc.email.toLowerCase();
+      const isAppActive = Boolean(
+        acc.activeClients?.includes('app') || (appEmail && lower === appEmail)
+      );
+      const isCliActive = Boolean(
+        acc.activeClients?.includes('cli') || (cliEmail && lower === cliEmail)
+      );
+      const effectiveClients: AccountClientSource[] = [];
+      if (isAppActive) effectiveClients.push('app');
+      if (isCliActive) effectiveClients.push('cli');
+
+      const useLiveOverride = Boolean(
+        active.email && lower === active.email.toLowerCase()
+      );
+      const name = (useLiveOverride ? active.displayName : '') || acc.displayName || deriveDisplayName(acc.email);
+      const avatarUrl = (useLiveOverride ? active.avatarUrl : '') || acc.avatarUrl;
+      const isAccountPro = useLiveOverride ? Boolean(active.isPro || acc.isPro) : Boolean(acc.isPro);
+      const planLabel = isAccountPro
+        ? (useLiveOverride ? active.planName : '') || acc.planName || acc.quota?.planName || 'Pro'
+        : '';
+
       const safeEmail = escapeHtml(acc.email);
       const safeName = escapeHtml(name);
-      const isAccountPro = Boolean(acc.isPro);
       const hasCredential = acc.hasCredential !== false;
-      const avatarHtml = renderAvatarHtml(acc.avatarUrl, acc.email, isAccountPro, 'item');
-      const tagsHtml = renderClientTagsHtml(acc.activeClients, hasCredential);
-      const itemTitle = hasCredential
-        ? `Switch to ${safeEmail}`
-        : `${safeEmail} (CLI session only — log in via App once to save switchable token)`;
+      const avatarHtml = renderAvatarHtml(avatarUrl, acc.email, isAccountPro, 'item');
+      const tagsHtml = renderItemTagsHtml({
+        planLabel,
+        clients: effectiveClients,
+        hasCredential
+      });
+      const quotaHtml = renderAccountQuotaHtml(acc.quota, isAppActive);
+
+      const itemTitle = isAppActive
+        ? `${safeEmail} (Active in App)`
+        : hasCredential
+          ? `Switch App to ${safeEmail}`
+          : `${safeEmail} (CLI session only — log in via App once to save switchable token)`;
+
+      const classes = [
+        'ag-gaccount-item',
+        isAppActive ? 'ag-gaccount-item-current' : '',
+        hasCredential ? '' : 'ag-gaccount-item-readonly'
+      ]
+        .filter(Boolean)
+        .join(' ');
 
       return `
-        <div class="ag-gaccount-item ${hasCredential ? '' : 'ag-gaccount-item-readonly'}" data-email="${safeEmail}" data-has-cred="${hasCredential ? '1' : '0'}" title="${itemTitle}">
-          <div class="ag-gaccount-item-left">
-            ${avatarHtml}
-            <div class="ag-gaccount-item-info">
-              <div class="ag-gaccount-item-name" title="${safeName}">${safeName}</div>
-              <div class="ag-gaccount-item-email" title="${safeEmail}">${safeEmail}</div>
-              ${tagsHtml}
+        <div class="${classes}" data-email="${safeEmail}" data-has-cred="${hasCredential ? '1' : '0'}" data-is-app-active="${isAppActive ? '1' : '0'}" title="${itemTitle}">
+          <div class="ag-gaccount-item-main">
+            <div class="ag-gaccount-item-left">
+              ${avatarHtml}
+              <div class="ag-gaccount-item-info">
+                <div class="ag-gaccount-item-name" title="${safeName}">${safeName}</div>
+                <div class="ag-gaccount-item-email" title="${safeEmail}">${safeEmail}</div>
+                ${tagsHtml}
+              </div>
+            </div>
+            <div class="ag-gaccount-item-right">
+              ${!isAppActive && hasCredential ? `<button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>` : ''}
             </div>
           </div>
-          <div class="ag-gaccount-item-right">
-            ${hasCredential ? `<button class="ag-gaccount-item-del-btn" data-del-email="${safeEmail}" title="Remove account">×</button>` : ''}
-          </div>
+          ${quotaHtml}
         </div>
       `;
     })
@@ -451,6 +526,7 @@ function renderPopoverContent(): void {
     item.addEventListener('click', (e) => {
       const target = e.target as HTMLElement | null;
       if (target?.closest('.ag-gaccount-item-del-btn')) return;
+      if (item.getAttribute('data-is-app-active') === '1') return;
       if (item.getAttribute('data-has-cred') !== '1') return;
       const email = item.getAttribute('data-email');
       if (email && !isSwitching) {
@@ -525,8 +601,18 @@ function togglePopover(): void {
 
 function ensurePopoverDom(): void {
   const existing = document.getElementById('ag-gaccount-popover');
-  // Re-create if outdated DOM structure (e.g. still has old separate cards or missing group)
-  if (existing && (!existing.querySelector('#ag-gaccount-group') || !existing.querySelector('#ag-gaccount-cli-banner') || existing.querySelector('#ag-gaccount-add-btn') || existing.querySelector('.ag-gaccount-active-right'))) {
+  // Re-create if outdated DOM structure (e.g. still has fixed active card or sync banner)
+  if (
+    existing &&
+    (
+      !existing.querySelector('#ag-gaccount-group') ||
+      !existing.querySelector('#ag-gaccount-list') ||
+      existing.querySelector('#ag-gaccount-active-card') ||
+      existing.querySelector('#ag-gaccount-cli-banner') ||
+      existing.querySelector('#ag-gaccount-add-btn') ||
+      existing.querySelector('.ag-gaccount-active-right')
+    )
+  ) {
     existing.remove();
   } else if (existing) {
     return;
@@ -557,22 +643,6 @@ function ensurePopoverDom(): void {
     </div>
 
     <div class="ag-gaccount-group" id="ag-gaccount-group">
-      <div class="ag-gaccount-active-card" id="ag-gaccount-active-card">
-        <div class="ag-gaccount-active-left">
-          <div id="ag-gaccount-active-avatar-slot"></div>
-          <div class="ag-gaccount-active-meta">
-            <div class="ag-gaccount-active-name" id="ag-gaccount-active-name">Google Account</div>
-            <div class="ag-gaccount-active-email" id="ag-gaccount-active-email">Detecting account...</div>
-            <div class="ag-gaccount-active-badges">
-              <div class="ag-gaccount-plan-badge" id="ag-gaccount-active-plan-badge" style="display:none;">Pro</div>
-              <div id="ag-gaccount-active-clients"></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="ag-gaccount-cli-banner" id="ag-gaccount-cli-banner" style="display:none;"></div>
-
       <div class="ag-gaccount-list" id="ag-gaccount-list"></div>
     </div>
 

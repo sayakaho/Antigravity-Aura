@@ -309,4 +309,28 @@ describe('AccountTracker and Temporal Alignment', () => {
     engine.dispose();
     tracker.close();
   });
+
+  test('readAccountFromCliLogFile detects startup auth even when cli.log exceeds 256KB', () => {
+    const cliLogPath = path.join(tempDir, 'cli.log');
+    const fillerLine = 'I1201 12:00:00.000000 100 runner.go:1] noisy heartbeat log line padding\n';
+    const filler = fillerLine.repeat(5000); // > 320 KB
+
+    fs.writeFileSync(
+      cliLogPath,
+      'I1201 02:33:14.935382 302 server_oauth.go:221] applyAuthResult: email=sayakkaho@gmail.com, authMethod=consumer\n' +
+        filler
+    );
+    expect(fs.statSync(cliLogPath).size).toBeGreaterThan(256 * 1024);
+    expect(readAccountFromCliLogFile(cliLogPath)).toBe('sayakkaho@gmail.com');
+
+    // A later re-auth in the middle overrides startup email
+    fs.writeFileSync(
+      cliLogPath,
+      'I1201 02:33:14.935382 302 server_oauth.go:221] applyAuthResult: email=first@example.com, authMethod=consumer\n' +
+        filler +
+        'I1201 13:00:00.000000 302 server_oauth.go:226] OAuth: authenticated successfully as second@example.com\n' +
+        filler
+    );
+    expect(readAccountFromCliLogFile(cliLogPath)).toBe('second@example.com');
+  });
 });

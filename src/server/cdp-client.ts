@@ -6,7 +6,9 @@ import { pathToFileURL } from 'node:url';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type { AuraConfig, LiveMetricsPayload } from '../types';
 import type { AccountSwitchTarget } from '../types';
+import { syncAccountsWithFreshQuota } from './account-quota';
 import type { AccountVault } from './account-vault';
+import type { GlobalAnalyticsEngine } from './analytics-engine';
 import { restartLanguageServer } from './language-server';
 import {
   getBundleSnapshot,
@@ -131,6 +133,7 @@ function fetchTargets(port: number): Promise<CdpTargetDescriptor[]> {
 
 export interface CdpManagerOptions {
   accountVault?: AccountVault;
+  analyticsEngine?: GlobalAnalyticsEngine;
   onAccountSwitchRequest?: (email: string, target?: AccountSwitchTarget) => Promise<void> | void;
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
   onOpenWebConsole?: (opts?: { tab?: string; conversationId?: string }) => Promise<void> | void;
@@ -180,6 +183,7 @@ export class CdpManager {
   private readonly attachedTargets = new Map<string, AttachedTargetEntry>();
   private readonly autoReloadedTargets = new Set<string>();
   private readonly accountVault?: AccountVault;
+  private readonly analyticsEngine?: GlobalAnalyticsEngine;
   private readonly onAccountSwitchRequest?: (
     email: string,
     target?: AccountSwitchTarget
@@ -196,6 +200,7 @@ export class CdpManager {
 
   constructor(options?: CdpManagerOptions) {
     this.accountVault = options?.accountVault;
+    this.analyticsEngine = options?.analyticsEngine;
     this.onAccountSwitchRequest = options?.onAccountSwitchRequest;
     this.onSessionDbChange = options?.onSessionDbChange;
     this.onOpenWebConsole = options?.onOpenWebConsole;
@@ -407,10 +412,17 @@ export class CdpManager {
     return reloadedAny;
   }
 
-  public async syncAccounts(targetId?: string): Promise<void> {
+  public async syncAccounts(
+    targetId?: string,
+    opts?: { refreshQuota?: boolean }
+  ): Promise<void> {
     if (!this.accountVault) return;
     try {
-      const data = this.accountVault.listAccounts();
+      const data = this.analyticsEngine
+        ? await syncAccountsWithFreshQuota(this.accountVault, this.analyticsEngine, {
+            refreshQuota: opts?.refreshQuota
+          })
+        : this.accountVault.listAccounts();
       const code = `(function(){
         if (typeof window.__ag_render_accounts === 'function') {
           window.__ag_render_accounts(${JSON.stringify(data)});
@@ -702,7 +714,7 @@ export class CdpManager {
                     await this.syncAccounts();
                   }
                 } else if (actionPayload.action === 'list') {
-                  await this.syncAccounts(target.id);
+                  await this.syncAccounts(target.id, { refreshQuota: true });
                 }
               } catch (actErr) {
                 console.warn('[CdpManager] Failed to handle __ag_account_action:', actErr);

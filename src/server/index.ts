@@ -10,6 +10,7 @@ import type { AccountSwitchTarget, SidecarStatusResponse } from '../types';
 import { GlobalAnalyticsEngine } from './analytics-engine';
 import { ClaudeCodeHarnessAdapter } from '../harness/adapters/claude-code';
 import { AccountTracker } from './account-tracker';
+import { enrichAccountsWithQuota } from './account-quota';
 import { AccountVault } from './account-vault';
 import { restartLanguageServer } from './language-server';
 import { CdpManager } from './cdp-client';
@@ -167,8 +168,12 @@ async function executeAccountSwitch(
       } catch (reloadErr) {
         console.warn('[Sidecar Account] Failed to trigger host window reload:', reloadErr);
       }
-      void analyticsEngine.getQuotaTracker().fetchUserStatus(true);
-      void analyticsEngine.getQuotaTracker().fetchQuotaSummary(true);
+      void Promise.allSettled([
+        analyticsEngine.getQuotaTracker().fetchUserStatus(true),
+        analyticsEngine.getQuotaTracker().fetchQuotaSummary(true)
+      ]).then(() => {
+        void cdpManager?.syncAccounts();
+      });
     }, opts?.reloadDelayMs ?? 300);
   }
 
@@ -177,6 +182,7 @@ async function executeAccountSwitch(
 
 cdpManager = new CdpManager({
   accountVault,
+  analyticsEngine,
   onAccountSwitchRequest: async (email, target) => {
     await executeAccountSwitch(email, { target, reloadWindow: true, reloadDelayMs: 50 });
   },
@@ -425,7 +431,7 @@ app.api(
   '/api/accounts/vault',
   () => {
     try {
-      const result = accountVault.listAccounts();
+      const result = enrichAccountsWithQuota(accountVault.listAccounts(), analyticsEngine);
       return { ok: true, data: result };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };

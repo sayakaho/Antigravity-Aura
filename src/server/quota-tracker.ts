@@ -424,8 +424,22 @@ export class QuotaTracker {
     this.dirtyAccounts.add(account);
   }
 
+  public getQuotaSummaryVersion(): number {
+    return this.quotaSummaryVersion;
+  }
+
+  private findCalibrationRecord(account: string): PersistedCalibrationRecord | undefined {
+    const exact = this.calibrations.get(account);
+    if (exact) return exact;
+    const lower = account.trim().toLowerCase();
+    for (const [key, rec] of this.calibrations.entries()) {
+      if (key.toLowerCase() === lower) return rec;
+    }
+    return undefined;
+  }
+
   public getCalibrationRecord(account: string): PersistedCalibrationRecord | undefined {
-    return this.calibrations.get(account);
+    return this.findCalibrationRecord(account);
   }
 
   private sanitizeCalibrationRecord(
@@ -1306,7 +1320,7 @@ export class QuotaTracker {
     // READ-ONLY SHORT-CIRCUIT FOR INACTIVE ACCOUNTS:
     // Do NOT calculate, do NOT update, do NOT touch RPCs or write calibrations for accounts that are not currently active.
     if (!isCurrentAccount) {
-      const record = this.calibrations.get(account);
+      const record = this.findCalibrationRecord(account);
       const planDetails = record?.planDetails;
       const isCalibrated = !!(
         record?.fiveHourTokens ||

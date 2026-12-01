@@ -2,7 +2,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AccountClientSource, AccountSwitchTarget } from '../types';
+import { sortAccountsForDisplay } from '../shared/account-display';
+import type {
+  AccountClientSource,
+  AccountItemDTO,
+  AccountSwitchTarget
+} from '../types';
 import {
   readAccountFromCliLogFile,
   readAccountFromStorageFile,
@@ -31,18 +36,7 @@ export interface AccountVaultData {
   accounts: Record<string, SavedAccountProfile>;
 }
 
-export interface AccountSummaryDTO {
-  email: string;
-  displayName?: string;
-  avatarUrl?: string;
-  isPro?: boolean;
-  planName?: string;
-  savedAt: number;
-  lastUsedAt: number;
-  isCurrent: boolean;
-  activeClients?: AccountClientSource[];
-  hasCredential?: boolean;
-}
+export type AccountSummaryDTO = AccountItemDTO;
 
 export interface AccountVaultListResult {
   currentEmail: string | null;
@@ -422,14 +416,14 @@ export class AccountVault {
       });
     }
 
-    accounts.sort((a, b) => b.lastUsedAt - a.lastUsedAt);
+    const sortedAccounts = sortAccountsForDisplay(accounts, appCurrentEmail, cliCurrentEmail);
 
     return {
       currentEmail,
       appCurrentEmail,
       cliCurrentEmail,
       runtimeSource: this.runtimeSource,
-      accounts
+      accounts: sortedAccounts
     };
   }
 
