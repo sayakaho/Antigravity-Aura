@@ -30,8 +30,13 @@ import { hasSqlite } from './sqlite-proto';
 const execFileAsync = promisify(execFile);
 
 const CURATED_FALLBACK_FONTS = [
+  'Anthropic Serif',
+  'Anthropic Serif Web',
   'Anthropic Sans',
+  'Anthropic Sans Web',
   'Anthropic Mono',
+  'Anthropic Mono Web',
+  'Georgia',
   'Sarasa UI SC',
   '更纱黑体 UI SC',
   'Sarasa Mono Slab SC',
@@ -86,6 +91,14 @@ function normalizeOverrideDict(rawObj: unknown): Record<string, string> {
   return clean;
 }
 
+function formatFontStackWithWeightFallback(rawName: string): string {
+  const cleanKey = rawName.replace(/'/g, '');
+  const baseKey = cleanKey
+    .replace(/\s+(Regular|Medium|Bold|Light|Thin|SemiBold|Heavy|Black|W[0-9]+)$/i, '')
+    .trim();
+  return baseKey && baseKey !== cleanKey ? `'${cleanKey}', '${baseKey}'` : `'${cleanKey}'`;
+}
+
 export function resolveTypographyVars(typography: Partial<TypographyConfig> = {}): Record<string, string> {
   const primaryKey = (typography.primarySans || 'default').trim();
   const fallbackKey = (typography.fallbackSans || 'default').trim();
@@ -99,7 +112,7 @@ export function resolveTypographyVars(typography: Partial<TypographyConfig> = {}
     } else if (primaryKey === 'custom') {
       primarySans = (typography.customPrimarySans || '').trim() || 'system-ui';
     } else {
-      primarySans = `'${primaryKey.replace(/'/g, '')}'`;
+      primarySans = formatFontStackWithWeightFallback(primaryKey);
     }
 
     let fallbackSans = '';
@@ -108,12 +121,7 @@ export function resolveTypographyVars(typography: Partial<TypographyConfig> = {}
     } else if (fallbackKey === 'custom') {
       fallbackSans = (typography.customFallbackSans || '').trim() || "'PingFang SC'";
     } else {
-      const cleanKey = fallbackKey.replace(/'/g, '');
-      const baseKey = cleanKey
-        .replace(/\s+(Regular|Medium|Bold|Light|Thin|SemiBold|Heavy|Black|W[0-9]+)$/i, '')
-        .trim();
-      fallbackSans =
-        baseKey && baseKey !== cleanKey ? `'${cleanKey}', '${baseKey}'` : `'${cleanKey}'`;
+      fallbackSans = formatFontStackWithWeightFallback(fallbackKey);
     }
 
     fullSans = `${primarySans}, ${fallbackSans}, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
@@ -293,6 +301,28 @@ export function saveConfigPatch(rawPatch: unknown): {
   return { nextConfig: activeConfig, bundleChanged, languageChanged };
 }
 
+async function listFcFonts(): Promise<string[]> {
+  const candidates = ['fc-list', '/opt/homebrew/bin/fc-list', '/usr/local/bin/fc-list'];
+  for (const bin of candidates) {
+    if (bin.startsWith('/') && !fs.existsSync(bin)) continue;
+    try {
+      const { stdout } = await execFileAsync(bin, [':', 'family'], {
+        encoding: 'utf8',
+        timeout: 1500
+      });
+      const parsed = stdout
+        .split('\n')
+        .flatMap((line) => line.split(','))
+        .map((f) => f.trim())
+        .filter((f) => f && !f.startsWith('.'));
+      if (parsed.length > 0) return parsed;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return [];
+}
+
 export async function getSystemFonts(
   queryHostFonts: () => Promise<string[]>
 ): Promise<string[]> {
@@ -301,33 +331,32 @@ export async function getSystemFonts(
   }
 
   const fontSet = new Set<string>(CURATED_FALLBACK_FONTS);
+  let discoveredSystemFont = false;
 
   try {
     const hostFonts = await queryHostFonts();
     for (const f of hostFonts) {
-      if (f) fontSet.add(f);
+      if (f) {
+        fontSet.add(f);
+        discoveredSystemFont = true;
+      }
     }
   } catch {
     // Non-fatal: host window may not expose queryLocalFonts
   }
 
-  try {
-    const { stdout } = await execFileAsync('fc-list', [':', 'family'], {
-      encoding: 'utf8',
-      timeout: 1500
-    });
-    const fcFonts = stdout
-      .split('\n')
-      .flatMap((line) => line.split(','))
-      .map((f) => f.trim())
-      .filter((f) => f && !f.startsWith('.'));
-    for (const f of fcFonts) fontSet.add(f);
-  } catch {
-    // Non-fatal: fc-list is optional on systems without fontconfig
+  const fcFonts = await listFcFonts();
+  for (const f of fcFonts) {
+    fontSet.add(f);
+    discoveredSystemFont = true;
   }
 
-  cachedSystemFonts = Array.from(fontSet).sort((a, b) =>
+  const sorted = Array.from(fontSet).sort((a, b) =>
     a.localeCompare(b, undefined, { sensitivity: 'base' })
   );
-  return cachedSystemFonts;
+  // Only cache once real system enumeration succeeded; early calls before CDP target attach remain refreshable
+  if (discoveredSystemFont) {
+    cachedSystemFonts = sorted;
+  }
+  return sorted;
 }

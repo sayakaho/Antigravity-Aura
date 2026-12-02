@@ -46,24 +46,16 @@ export async function saveConfig(patch: DeepPartial<AuraConfig>): Promise<void> 
   }
 }
 
-function patchPresets(partial: Partial<AuraConfig['presets']>): DeepPartial<AuraConfig> {
-  return { presets: { ...currentConfig?.presets, ...partial } };
-}
-
-function patchComposer(partial: Partial<AuraConfig['composer']>): DeepPartial<AuraConfig> {
-  return { composer: { ...currentConfig?.composer, ...partial } };
-}
-
-function patchTypography(partial: Partial<AuraConfig['typography']>): DeepPartial<AuraConfig> {
-  return { typography: { ...currentConfig?.typography, ...partial } };
-}
-
-function patchTelemetry(partial: Partial<AuraConfig['telemetry']>): DeepPartial<AuraConfig> {
-  return { telemetry: { ...currentConfig?.telemetry, ...partial } };
-}
-
-function patchAdvanced(partial: Partial<AuraConfig['advanced']>): DeepPartial<AuraConfig> {
-  return { advanced: { ...currentConfig?.advanced, ...partial } };
+function patchSection<
+  K extends 'presets' | 'composer' | 'typography' | 'telemetry' | 'advanced'
+>(section: K, partial: Partial<AuraConfig[K]>): DeepPartial<AuraConfig> {
+  if (currentConfig?.[section]) {
+    currentConfig = {
+      ...currentConfig,
+      [section]: { ...currentConfig[section], ...partial }
+    };
+  }
+  return { [section]: partial } as DeepPartial<AuraConfig>;
 }
 
 export function updateSegmentedUI(containerId: string, activeVal: string | number): void {
@@ -93,6 +85,17 @@ function populateFontSelect(
 
   const optGroup = document.createElement('optgroup');
   optGroup.label = 'System Installed Fonts';
+  if (
+    selectedVal &&
+    selectedVal !== 'default' &&
+    selectedVal !== 'custom' &&
+    !fonts.includes(selectedVal)
+  ) {
+    const configuredOpt = document.createElement('option');
+    configuredOpt.value = selectedVal;
+    configuredOpt.textContent = selectedVal;
+    optGroup.appendChild(configuredOpt);
+  }
   for (const font of fonts) {
     const opt = document.createElement('option');
     opt.value = font;
@@ -108,10 +111,10 @@ function populateFontSelect(
 
   if (!selectedVal || selectedVal === 'default') {
     select.value = 'default';
-  } else if (fonts.includes(selectedVal)) {
-    select.value = selectedVal;
-  } else {
+  } else if (selectedVal === 'custom') {
     select.value = 'custom';
+  } else {
+    select.value = selectedVal;
   }
 }
 
@@ -246,7 +249,7 @@ function bindFontSelectAndCustomInput(opts: {
     const isCustom = select.value === 'custom';
     if (row) row.style.display = isCustom ? 'flex' : 'none';
     if (!isCustom) {
-      void saveConfig(patchTypography({ [opts.selectField]: select.value }));
+      void saveConfig(patchSection('typography', { [opts.selectField]: select.value }));
     } else {
       input?.focus();
     }
@@ -256,7 +259,7 @@ function bindFontSelectAndCustomInput(opts: {
     const commit = () => {
       if (select?.value === 'custom') {
         void saveConfig(
-          patchTypography({
+          patchSection('typography', {
             [opts.selectField]: 'custom',
             [opts.customField]: input.value.trim()
           })
@@ -301,7 +304,7 @@ export function bindSettingsControls(): void {
         if (detectEffectiveTheme() === 'light') {
           syncPreset(val);
         }
-        void saveConfig(patchPresets({ light: val }));
+        void saveConfig(patchSection('presets', { light: val }));
       });
     });
 
@@ -315,13 +318,13 @@ export function bindSettingsControls(): void {
         if (detectEffectiveTheme() === 'dark') {
           syncPreset(val);
         }
-        void saveConfig(patchPresets({ dark: val }));
+        void saveConfig(patchSection('presets', { dark: val }));
       });
     });
 
   const waxToggle = document.getElementById('toggle-wax-seal') as HTMLInputElement | null;
   waxToggle?.addEventListener('change', () => {
-    void saveConfig(patchComposer({ waxSeal: waxToggle.checked }));
+    void saveConfig(patchSection('composer', { waxSeal: waxToggle.checked }));
   });
 
   bindFontSelectAndCustomInput({
@@ -356,7 +359,7 @@ export function bindSettingsControls(): void {
         const val = Number(btn.getAttribute('data-val'));
         if (!Number.isFinite(val)) return;
         updateSegmentedUI('font-size-segmented', val);
-        void saveConfig(patchTypography({ fontSize: val }));
+        void saveConfig(patchSection('typography', { fontSize: val }));
       });
     });
 
@@ -367,18 +370,18 @@ export function bindSettingsControls(): void {
       btn.addEventListener('click', () => {
         const val = btn.getAttribute('data-val') || 'collinear';
         updateSegmentedUI('composer-align-segmented', val);
-        void saveConfig(patchComposer({ collinear: val === 'collinear' }));
+        void saveConfig(patchSection('composer', { collinear: val === 'collinear' }));
       });
     });
 
   const arrowsToggle = document.getElementById('toggle-hide-arrows') as HTMLInputElement | null;
   arrowsToggle?.addEventListener('change', () => {
-    void saveConfig(patchComposer({ hideArrows: arrowsToggle.checked }));
+    void saveConfig(patchSection('composer', { hideArrows: arrowsToggle.checked }));
   });
 
   const metricsToggle = document.getElementById('toggle-metrics') as HTMLInputElement | null;
   metricsToggle?.addEventListener('change', () => {
-    void saveConfig(patchTelemetry({ enabled: metricsToggle.checked }));
+    void saveConfig(patchSection('telemetry', { enabled: metricsToggle.checked }));
   });
 
   document
@@ -389,7 +392,7 @@ export function bindSettingsControls(): void {
         const val = Number(btn.getAttribute('data-val'));
         if (!Number.isFinite(val)) return;
         updateSegmentedUI('metrics-interval-segmented', val);
-        void saveConfig(patchTelemetry({ interval: val }));
+        void saveConfig(patchSection('telemetry', { interval: val }));
       });
     });
 
@@ -412,42 +415,42 @@ export function bindSettingsControls(): void {
   const labsToggle = document.getElementById('toggle-labs-dev-mode') as HTMLInputElement | null;
   labsToggle?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ labsDeveloperMode: labsToggle.checked }));
+    void saveConfig(patchSection('advanced', { labsDeveloperMode: labsToggle.checked }));
   });
 
   const channelSelect = document.getElementById('select-release-channel') as HTMLSelectElement | null;
   channelSelect?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ releaseChannel: channelSelect.value as any }));
+    void saveConfig(patchSection('advanced', { releaseChannel: channelSelect.value as any }));
   });
 
   const byoaToggle = document.getElementById('toggle-byoa') as HTMLInputElement | null;
   byoaToggle?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ isByoa: byoaToggle.checked }));
+    void saveConfig(patchSection('advanced', { isByoa: byoaToggle.checked }));
   });
 
   const entToggle = document.getElementById('toggle-enterprise-disabled') as HTMLInputElement | null;
   entToggle?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ isEnterpriseDisabled: entToggle.checked }));
+    void saveConfig(patchSection('advanced', { isEnterpriseDisabled: entToggle.checked }));
   });
 
   const cdeToggle = document.getElementById('toggle-cde') as HTMLInputElement | null;
   cdeToggle?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ cde: cdeToggle.checked }));
+    void saveConfig(patchSection('advanced', { cde: cdeToggle.checked }));
   });
 
   const hostSelect = document.getElementById('select-host-variant') as HTMLSelectElement | null;
   hostSelect?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ hostVariant: hostSelect.value as any }));
+    void saveConfig(patchSection('advanced', { hostVariant: hostSelect.value as any }));
   });
 
   const micToggle = document.getElementById('toggle-enable-microphone') as HTMLInputElement | null;
   micToggle?.addEventListener('change', () => {
     showReloadBanner();
-    void saveConfig(patchAdvanced({ enableMicrophone: micToggle.checked }));
+    void saveConfig(patchSection('advanced', { enableMicrophone: micToggle.checked }));
   });
 }

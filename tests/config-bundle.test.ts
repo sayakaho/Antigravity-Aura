@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { createDefaultConfig } from '../src/shared/config-schema';
 import {
   getBundleSnapshot,
+  getSystemFonts,
   rebuildBundleIfNeeded,
   resolveThemeAttrs,
   resolveTypographyVars,
@@ -47,6 +48,19 @@ describe('Config bundle assembly & disk fallback', () => {
     expect(vars['--ag-cfg-font-sans']).toContain("'PingFang SC Regular', 'PingFang SC'");
     expect(vars['--ag-cfg-font-mono']).toContain("'JetBrains Mono'");
 
+    const serifVars = resolveTypographyVars({
+      primarySans: 'Anthropic Serif Web Text Light',
+      customPrimarySans: '',
+      fallbackSans: 'LXGW WenKai Medium',
+      customFallbackSans: '',
+      mono: 'Anthropic Mono',
+      customMono: '',
+      fontSize: 15
+    });
+    expect(serifVars['--ag-cfg-font-sans']).toMatch(
+      /^'Anthropic Serif Web Text Light', 'Anthropic Serif Web Text', 'LXGW WenKai Medium', 'LXGW WenKai'/
+    );
+
     const cfg = createDefaultConfig();
     const attrs = resolveThemeAttrs(cfg);
     expect(attrs['data-ag-wax-seal']).toBe('on');
@@ -67,6 +81,20 @@ describe('Config bundle assembly & disk fallback', () => {
     expect(css).not.toMatch(
       /\[role="(?:menu|dialog)"\][^}]*font-family:\s*var\(--font-sans\)\s*!important/
     );
+    expect(css).toContain("local('Anthropic Serif Web Text Regular')");
+    expect(css).toContain("local('Anthropic Serif Web Text Bold')");
+    expect(css).toContain("local('Anthropic Sans Web Text Regular')");
+    expect(css).toContain("local('Anthropic Sans Web Text Bold')");
+    expect(css).toContain('font-weight: 100 599;');
+    expect(css).toContain('font-style: italic;');
+  });
+
+  test('getSystemFonts exposes serif and sans Anthropic font choices', async () => {
+    const fonts = await getSystemFonts(async () => ['Anthropic Serif Variable']);
+    expect(fonts).toContain('Anthropic Serif');
+    expect(fonts).toContain('Anthropic Serif Web');
+    expect(fonts).toContain('Anthropic Sans');
+    expect(fonts).toContain('Anthropic Mono');
   });
 
   test('patchVersion changes uniquely across language transitions to prevent injection short-circuiting', () => {

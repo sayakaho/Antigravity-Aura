@@ -1,14 +1,101 @@
 @font-face {
   font-family: 'Anthropic Serif';
-  src: local('Anthropic Serif Web'), local('Anthropic Serif Web Text Light'), local('Anthropic Serif');
-  font-weight: 300 500;
+  src:
+    local('Anthropic Serif Web Text Regular'),
+    local('AnthropicSerifWebWeb-TextRegular'),
+    local('Anthropic Serif Variable Text Regular'),
+    local('AnthropicSerifVariable-TextRegular'),
+    local('Anthropic Serif Web Text Light'),
+    local('AnthropicSerifWebWeb-TextLight'),
+    local('Anthropic Serif Text Regular'),
+    local('Anthropic Serif Regular'),
+    local('Anthropic Serif Web'),
+    local('Anthropic Serif');
+  font-weight: 100 599;
   font-style: normal;
   font-display: swap;
 }
 
 @font-face {
   font-family: 'Anthropic Serif';
-  src: local('Anthropic Serif Bold'), local('Anthropic Serif Web Bold');
+  src:
+    local('Anthropic Serif Web Text Bold'),
+    local('AnthropicSerifWebWeb-TextBold'),
+    local('Anthropic Serif Variable Text Bold'),
+    local('AnthropicSerifVariable-TextBold'),
+    local('Anthropic Serif Web Text Semibold'),
+    local('AnthropicSerifWebWeb-TextSemibold'),
+    local('Anthropic Serif Variable Text Semibold'),
+    local('AnthropicSerifVariable-TextSemibold'),
+    local('Anthropic Serif Bold'),
+    local('Anthropic Serif Web Bold');
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Serif';
+  src:
+    local('Anthropic Serif Variable Text Regular Italic'),
+    local('AnthropicSerifVariable-TextRegularItalic'),
+    local('Anthropic Serif Web Text Regular Italic'),
+    local('AnthropicSerifWebWeb-TextRegularItalic'),
+    local('Anthropic Serif Text Regular Italic'),
+    local('Anthropic Serif Italic');
+  font-weight: 100 599;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Serif';
+  src:
+    local('Anthropic Serif Variable Text Bold Italic'),
+    local('AnthropicSerifVariable-TextBoldItalic'),
+    local('Anthropic Serif Variable Text Semibold Italic'),
+    local('AnthropicSerifVariable-TextSemiboldItalic'),
+    local('Anthropic Serif Web Text Bold Italic'),
+    local('Anthropic Serif Bold Italic');
+  font-weight: 600 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Sans';
+  src:
+    local('Anthropic Sans Web Text Regular'),
+    local('AnthropicSansWebVariable-TextRegular'),
+    local('Anthropic Sans Variable Text Regular'),
+    local('AnthropicSansVariable-TextRegular'),
+    local('Anthropic Sans Beta 26-245-1 Text Regular'),
+    local('AnthropicSansBeta262451Text-Regular'),
+    local('Anthropic Sans Text Regular'),
+    local('Anthropic Sans Regular'),
+    local('Anthropic Sans Web'),
+    local('Anthropic Sans Web Text'),
+    local('Anthropic Sans');
+  font-weight: 100 599;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Sans';
+  src:
+    local('Anthropic Sans Web Text Bold'),
+    local('AnthropicSansWebVariable-TextBold'),
+    local('Anthropic Sans Variable Text Bold'),
+    local('AnthropicSansVariable-TextBold'),
+    local('Anthropic Sans Web Text Semibold'),
+    local('AnthropicSansWebVariable-TextSemibold'),
+    local('Anthropic Sans Variable Text Semibold'),
+    local('AnthropicSansVariable-TextSemibold'),
+    local('Anthropic Sans Beta 26-245-1 Text Bold'),
+    local('AnthropicSansBeta262451Text-Bold'),
+    local('Anthropic Sans Bold'),
+    local('Anthropic Sans Web Bold');
   font-weight: 600 900;
   font-style: normal;
   font-display: swap;
@@ -16,15 +103,52 @@
 
 @font-face {
   font-family: 'Anthropic Sans';
-  src: local('Anthropic Sans Web'), local('Anthropic Sans Web Text'), local('Anthropic Sans');
-  font-weight: 300 500;
-  font-style: normal;
+  src:
+    local('Anthropic Sans Variable Text Regular Italic'),
+    local('AnthropicSansVariable-TextRegularItalic'),
+    local('Anthropic Sans Web Text Regular Italic'),
+    local('AnthropicSansWebVariable-TextRegularItalic'),
+    local('Anthropic Sans Text Regular Italic'),
+    local('Anthropic Sans Italic');
+  font-weight: 100 599;
+  font-style: italic;
   font-display: swap;
 }
 
 @font-face {
   font-family: 'Anthropic Sans';
-  src: local('Anthropic Sans Bold'), local('Anthropic Sans Web Bold');
+  src:
+    local('Anthropic Sans Variable Text Bold Italic'),
+    local('AnthropicSansVariable-TextBoldItalic'),
+    local('Anthropic Sans Variable Text Semibold Italic'),
+    local('AnthropicSansVariable-TextSemiboldItalic'),
+    local('Anthropic Sans Web Text Bold Italic'),
+    local('Anthropic Sans Bold Italic');
+  font-weight: 600 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Mono';
+  src:
+    local('Anthropic Mono Web'),
+    local('AnthropicMonoWebWeb-Regular'),
+    local('Anthropic Mono Regular'),
+    local('Anthropic Mono');
+  font-weight: 100 599;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Mono';
+  src:
+    local('Anthropic Mono Web Bold'),
+    local('AnthropicMonoWebWeb-Bold'),
+    local('Anthropic Mono Web Semibold'),
+    local('AnthropicMonoWebWeb-Semibold'),
+    local('Anthropic Mono Bold');
   font-weight: 600 900;
   font-style: normal;
   font-display: swap;
@@ -32,9 +156,23 @@
 
 @font-face {
   font-family: 'Anthropic Mono';
-  src: local('Anthropic Mono Web'), local('Anthropic Mono');
-  font-weight: 400 700;
-  font-style: normal;
+  src:
+    local('Anthropic Mono Web Regular Italic'),
+    local('AnthropicMonoWebWeb-RegularItalic'),
+    local('Anthropic Mono Italic');
+  font-weight: 100 599;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Anthropic Mono';
+  src:
+    local('Anthropic Mono Web Bold Italic'),
+    local('AnthropicMonoWebWeb-BoldItalic'),
+    local('Anthropic Mono Bold Italic');
+  font-weight: 600 900;
+  font-style: italic;
   font-display: swap;
 }
 
