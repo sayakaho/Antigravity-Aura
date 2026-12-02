@@ -21,22 +21,44 @@ const SAMPLE_META: PluginBuildMetadata = {
 };
 
 describe('Harness plugin targets & multi-target build args', () => {
-  test('only active antigravity plugin target is registered by default', () => {
+  test('antigravity and claude-code plugin targets are registered by default', () => {
     const ids = listHarnessPluginTargetIds();
-    expect(ids).toEqual(['antigravity']);
-    expect(HARNESS_PLUGIN_TARGETS.length).toBe(1);
+    expect(ids).toEqual(['antigravity', 'claude-code']);
+    expect(HARNESS_PLUGIN_TARGETS.length).toBe(2);
 
     const agFiles = getHarnessPluginTarget('antigravity')!.generateConfigs(SAMPLE_META);
     const agPluginJson = JSON.parse(
       agFiles.find((f) => f.relativePath === 'plugin.json')!.content
+    );
+    const agMcpJson = JSON.parse(
+      agFiles.find((f) => f.relativePath === 'mcp_config.json')!.content
     );
     const agSidecarJson = JSON.parse(
       agFiles.find((f) => f.relativePath.endsWith('sidecar.json'))!.content
     );
     expect(agPluginJson.name).toBe('aura-dashboard');
     expect(agPluginJson.logo).toBe('assets/logo.webp');
+    expect(agMcpJson.mcpServers['aura-bridge'].args).toEqual(['./mcp/server.mjs']);
+    expect(agFiles.some((f) => f.relativePath.endsWith('cc/SKILL.md'))).toBe(true);
     expect(agSidecarJson.command).toBe('node');
     expect(agSidecarJson.args).toEqual(['main.mjs']);
+
+    const ccFiles = getHarnessPluginTarget('claude-code')!.generateConfigs(SAMPLE_META);
+    const ccPluginJson = JSON.parse(
+      ccFiles.find((f) => f.relativePath === '.claude-plugin/plugin.json')!.content
+    );
+    const ccMcpJson = JSON.parse(
+      ccFiles.find((f) => f.relativePath === '.mcp.json')!.content
+    );
+    expect(ccPluginJson.name).toBe('aura-bridge');
+    expect(ccMcpJson.mcpServers['aura-bridge'].args).toEqual([
+      '${CLAUDE_PLUGIN_ROOT}/mcp/server.mjs'
+    ]);
+    expect(ccFiles.some((f) => f.relativePath === 'commands/agy.md')).toBe(true);
+    expect(ccFiles.some((f) => f.relativePath === 'skills/antigravity-bridge/SKILL.md')).toBe(true);
+    const agyCmd = ccFiles.find((f) => f.relativePath === 'commands/agy.md')!.content;
+    expect(agyCmd).toContain('argument-hint:');
+    expect(agyCmd).toContain('$ARGUMENTS');
   });
 
   test('createHarnessPluginTarget generates custom native manifests for additional harnesses', () => {
@@ -65,7 +87,7 @@ describe('Harness plugin targets & multi-target build args', () => {
     expect(all.selection.web).toBe(true);
     expect(all.selection.server).toBe(true);
     expect(all.selection.embedServer).toBe(false);
-    expect(all.selection.plugins.map((p) => p.id)).toEqual(['antigravity']);
+    expect(all.selection.plugins.map((p) => p.id)).toEqual(['antigravity', 'claude-code']);
 
     const webOnly = parseBuildArgs(['--target=web']);
     expect(webOnly.selection.web).toBe(true);

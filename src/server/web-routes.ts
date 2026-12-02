@@ -13,7 +13,9 @@ import type {
 } from '../types';
 import type { AccountTracker } from './account-tracker';
 import type { GlobalAnalyticsEngine } from './analytics-engine';
+import { AuraMcpServer } from './mcp-server';
 import { ASSETS_DIR, EMBEDDED_ASSETS, HERE, readTextSafe } from './paths';
+import { SessionBridgeService } from './session-bridge';
 
 export interface WebRouteResponseCtor {
   new (
@@ -606,6 +608,103 @@ export function registerWebAndRequestRoutes(
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+    },
+    'POST'
+  );
+
+  const bridgeService = new SessionBridgeService({
+    adapters: analyticsEngine.getRegistry().listAdapters()
+  });
+  const mcpServer = new AuraMcpServer({ bridge: bridgeService });
+
+  app.api(
+    '/api/bridge/sessions',
+    (data?: Record<string, unknown>) => {
+      try {
+        const sessions = bridgeService.listSessions({
+          harness: parseOptionalStr(data?.harness),
+          project: parseOptionalStr(data?.project),
+          days: parseOptionalInt(data?.days),
+          limit: parseOptionalInt(data?.limit),
+          includeSubagents:
+            data?.includeSubagents === true ||
+            data?.includeSubagents === '1' ||
+            data?.includeSubagents === 'true'
+        });
+        return { ok: true, data: { count: sessions.length, sessions } };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/bridge/search',
+    (data?: Record<string, unknown>) => {
+      try {
+        const query = parseOptionalStr(data?.query) || parseOptionalStr(data?.q) || '';
+        if (!query) {
+          return { ok: false, error: 'Missing query parameter' };
+        }
+        const hits = bridgeService.searchSessions({
+          query,
+          harness: parseOptionalStr(data?.harness),
+          project: parseOptionalStr(data?.project),
+          limit: parseOptionalInt(data?.limit)
+        });
+        return { ok: true, data: { query, count: hits.length, matches: hits } };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/bridge/session',
+    (data?: Record<string, unknown>) => {
+      try {
+        const sessionId = parseOptionalStr(data?.sessionId) || parseOptionalStr(data?.id) || '';
+        if (!sessionId) {
+          return { ok: false, error: 'Missing sessionId parameter' };
+        }
+        const rawDetail = parseOptionalStr(data?.detail);
+        const detail =
+          rawDetail === 'turns' || rawDetail === 'full_turn' ? rawDetail : 'compact';
+        const result = bridgeService.readSession({
+          sessionId,
+          harness: parseOptionalStr(data?.harness),
+          detail,
+          startTurn: parseOptionalInt(data?.startTurn),
+          endTurn: parseOptionalInt(data?.endTurn),
+          turn: parseOptionalInt(data?.turn)
+        });
+        if (!result) {
+          return new ResponseCtor(JSON.stringify({ ok: false, error: 'Session not found' }), {
+            contentType: 'application/json',
+            status: 404
+          });
+        }
+        return { ok: true, data: result };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/mcp',
+    async (data?: Record<string, unknown>) => {
+      const reply = await mcpServer.handleMessage(data);
+      if (!reply) {
+        return new ResponseCtor('', {
+          contentType: 'application/json',
+          status: 202
+        });
+      }
+      return reply;
     },
     'POST'
   );

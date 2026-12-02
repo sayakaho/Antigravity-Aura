@@ -399,6 +399,27 @@ async function buildPluginTarget(
 
   copyFileSafe(path.join(ROOT_DIR, 'LICENSE'), path.join(pluginDir, 'LICENSE'));
 
+  const mcpDir = path.join(pluginDir, 'mcp');
+  ensureDir(mcpDir);
+  const mcpRes = await build({
+    entrypoints: [path.join(SRC_DIR, 'server', 'mcp-stdio.ts')],
+    outdir: mcpDir,
+    naming: 'server.mjs',
+    minify: shouldMinify,
+    sourcemap: 'none',
+    target: 'node',
+    format: 'esm',
+    external: ['node:sqlite'],
+    define: {
+      __AURA_VERSION__: JSON.stringify(meta.version)
+    }
+  });
+  if (!mcpRes.success) {
+    throw new Error(`MCP server build failed (${target.id}):\n${mcpRes.logs.map(String).join('\n')}`);
+  }
+  const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  copyFileSafe(wasmSrcPath, path.join(mcpDir, 'sql-wasm.wasm'));
+
   if (target.id === 'antigravity') {
     copyFileSafe(path.join(ROOT_DIR, 'README.md'), path.join(pluginDir, 'README.md'));
     copyFileSafe(path.join(ROOT_DIR, 'assets', 'logo.webp'), path.join(pluginDir, 'assets', 'logo.webp'));

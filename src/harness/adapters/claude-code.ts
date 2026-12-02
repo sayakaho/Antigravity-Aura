@@ -27,9 +27,9 @@ const CLAUDE_PARSER_SIG_VERSION = 'v2';
 const CLAUDE_INDEX_CACHE_VERSION = 2;
 const MAX_CLAUDE_TIMING_MS = 600_000;
 const FALLBACK_START_MAX_GAP_MS = 180_000;
-const SKIP_NON_CONVERSATION_LINE_RE =
+export const SKIP_NON_CONVERSATION_LINE_RE =
   /^\{"type":"(?:api-request-blob|api-request-shape|file-history-snapshot|file-history-delta|attachment|last-prompt|mode|permission-mode|atis-latch|tools-used|cost-state)"[,}]/;
-const IDE_CONTEXT_TAG_RE = /<(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>[\s\S]*?<\/(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>/gi;
+export const IDE_CONTEXT_TAG_RE = /<(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>[\s\S]*?<\/(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>/gi;
 
 const CLAUDE_MODEL_ALIASES: Record<string, string[]> = {
   'gemini-3.8-flash-n': ['gemini-3.8-flash-low', 'gemini-3.8-flash'],
@@ -152,7 +152,7 @@ function estimateJsonCharLength(val: unknown, depth = 0): number {
   return 8;
 }
 
-function forEachJsonlLine(rawText: string, visitor: (line: string, lineIdx: number) => void): void {
+export function forEachJsonlLine(rawText: string, visitor: (line: string, lineIdx: number) => void): void {
   let start = 0;
   let lineIdx = 0;
   const len = rawText.length;
@@ -246,7 +246,7 @@ function extractUserTextFromContent(content: unknown): string {
   return normalizePromptTitle(parts.join(' '));
 }
 
-function isRealUserTurnRecord(record: Record<string, unknown>): boolean {
+export function isRealUserTurnRecord(record: Record<string, unknown>): boolean {
   if (record.type !== 'user') return false;
   if (record.isMeta === true || record.isCompactSummary === true) return false;
   const msg = record.message as Record<string, unknown> | undefined;
