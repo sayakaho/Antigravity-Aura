@@ -2,6 +2,13 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.5.2] - 2026-12-02
+
+### Fixed
+- **Live Telemetry Capsule Push & Post-Compaction Refresh**: Parse post-compaction checkpoint steps (`step_type = 23`) to refresh context window usage and breakdown immediately before the next `gen_metadata` row arrives, watch active conversation SQLite/WAL files in `CdpManager` with short debouncing for real-time telemetry pushes, fix session-switch `cascadeId` synchronization, and add a DOM mount observer, per-session cache, and pending placeholder state to eliminate startup flash and delayed mounting.
+- **Overview Cache Hit Card Layout**: Lock the Cache Hit header to two fixed rows to prevent hover layout bounce.
+- **Reset-Bucket Scoped Quota Calibration & Stability Gates**: Tag quota transitions with `resetTime` and scope aggregation strictly to the active reset bucket, require `deltaQ > 0` before updating cycle observations while clearing stale window estimates on rollover, enforce bucket coverage (`>= 2%`), retained weight (`>= 60%`), and spread (`<= 1.8x`) gates (remaining calibrating when insufficient), guard against single small model-tag hijacks, preserve per-group baselines across account switches, and reclean calibration records on startup.
+
 ## [0.5.1] - 2026-12-01
 
 ### Added
