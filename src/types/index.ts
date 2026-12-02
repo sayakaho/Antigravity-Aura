@@ -355,6 +355,7 @@ export interface QuotaWindowTransition {
   measuredCapacityCost?: number;
   groupName?: string;
   modelFamily?: string;
+  resetTime?: string;
 }
 
 export interface QuotaCycleObservation {

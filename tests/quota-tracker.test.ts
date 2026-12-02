@@ -333,9 +333,9 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     expect(inactiveCap.sevenDayCost).toBeUndefined();
     expect(tracker.getCalibrationRecord(inactiveAcc)).toBeUndefined();
 
-    // Now calibrate active account legitimately
-    tracker.recordObservation(activeAcc, 10_000_000, 0.85, 0.90, 10.0);
-    tracker.recordObservation(activeAcc, 11_000_000, 0.83, 0.89, 11.0); // 1M tokens / 0.01 = 100M, $1.0 / 0.01 = $100
+    // Now calibrate active account legitimately against the mocked 0.99 weekly summary
+    tracker.recordObservation(activeAcc, 10_000_000, 0.85, 1.0, 10.0);
+    tracker.recordObservation(activeAcc, 11_000_000, 0.83, 0.99, 11.0); // 1M tokens / 0.01 = 100M, $1.0 / 0.01 = $100
 
     const activeCap = tracker.getAccountQuotaCapacity(
       activeAcc,
@@ -790,18 +790,18 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
       homeDir: tmpDir
     });
 
-    // Simulate old recent step aging out of recentAccountSteps while new Gemini step (+500k, +$0.50) arrives
-    // and quota drops 1% (0.90 -> 0.89). accountGroupTotals increases monotonically to 10.5M / $10.50.
+    // Simulate old recent step aging out of recentAccountSteps while new Gemini step (+1M, +$1.00) arrives
+    // and quota drops 2% (0.90 -> 0.88). accountGroupTotals increases monotonically to 11.0M / $11.00.
     const entry2: CacheEntry = {
       ...entry1,
       accountGroupTotals: {
         'mono@example.com': {
-          gemini: { tokens: 10_500_000, cost: 10.5 },
+          gemini: { tokens: 11_000_000, cost: 11.0 },
           other: { tokens: 5_000_000, cost: 20.0 }
         }
       },
       recentAccountSteps: [
-        { ts: nowSec - 10, acc: 'mono@example.com', modelId: 'gemini-4-hydrogen', tokens: 500_000, cost: 0.5 }
+        { ts: nowSec - 10, acc: 'mono@example.com', modelId: 'gemini-4-hydrogen', tokens: 1_000_000, cost: 1.0 }
       ]
     };
 
@@ -811,7 +811,7 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
           {
             displayName: 'Gemini Models',
             buckets: [
-              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.89, resetTime: reset5h },
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.88, resetTime: reset5h },
               { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.95, resetTime: resetWk }
             ]
           }
@@ -933,14 +933,16 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     expect(rec?.fiveHourTokens).toBe(100_000_000);
     expect(rec?.fiveHourCost).toBe(20.0);
 
-    // Cycle 2 rolls over (resetTime shifts > 30m, frac resets to 1.0)
+    // Cycle 2 rolls over (resetTime shifts > 30m, frac resets to 1.0) -> clears stale Cycle 1 capacity to calibrating
     tracker.recordObservation(account, 20_000_000, 1.0, 0.975, 2.0, 'Gemini Models', undefined, {
       resetTime5h: resetCycle2,
       preferredModelId: 'gemini-4-hydrogen',
       nowMs: t0 + 5 * 3600_000
     });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBeUndefined();
+    expect(tracker.getCalibrationRecord(account)?.fiveHourTokens).toBeUndefined();
 
-    // Burn 10% in cycle 2 with 12M tokens, $2.40 -> telescoping across both cycles: (10M + 12M) / 0.20 = 110M, ($2 + $2.4) / 0.20 = $22
+    // Burn 10% in cycle 2 with 12M tokens, $2.40 -> strictly reflects Cycle 2 only (120M / $24.00) without blending Cycle 1
     tracker.recordObservation(account, 32_000_000, 0.90, 0.95, 4.4, 'Gemini Models', undefined, {
       resetTime5h: resetCycle2,
       preferredModelId: 'gemini-4-hydrogen',
@@ -949,8 +951,8 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
 
     rec = tracker.getCalibrationRecord(account);
     expect(rec?.recentCycles?.length).toBe(2);
-    expect(rec?.fiveHourTokens).toBe(110_000_000);
-    expect(rec?.fiveHourCost).toBe(22.0);
+    expect(rec?.fiveHourTokens).toBe(120_000_000);
+    expect(rec?.fiveHourCost).toBe(24.0);
 
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1218,6 +1220,372 @@ describe('QuotaTracker & Differential Calibration (ΔTokens / ΔQ)', () => {
     expect(acc?.quotaCapacity?.fiveHourUsedCost).toBe(0);
 
     accountTracker.close();
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('does not overwrite cycle observations when deltaQ is zero and resists single small model-tag hijack', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-deltaq-guard-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'guard@example.com';
+    const t0 = 1_796_100_000_000;
+    const reset5h = new Date(t0 + 4 * 3600_000).toISOString();
+
+    // Baseline + clean 10% cycle burn ($1.50 / 0.10 = $15)
+    tracker.recordObservation(account, 10_000_000, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0
+    });
+    tracker.recordObservation(account, 15_000_000, 0.90, 0.975, 1.5, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 60_000
+    });
+
+    // Local tokens/cost rise while remote quota fraction stays frozen at 0.90 (deltaQ = 0)
+    tracker.recordObservation(account, 25_000_000, 0.90, 0.975, 6.5, 'Gemini Models', undefined, {
+      resetTime5h: reset5h,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 120_000
+    });
+
+    const rec = tracker.getCalibrationRecord(account);
+    expect(rec?.recentCycles?.length).toBe(1);
+    expect(rec?.recentCycles?.[0].usedTokens).toBe(5_000_000);
+    expect(rec?.recentCycles?.[0].measuredCapacityCost).toBe(15.0);
+    expect(rec?.fiveHourCost).toBe(15.0);
+
+    // Sub-threshold (< 0.008) 5h transition with a new model tag must not trigger or hijack calibration
+    const account2 = 'hijack@example.com';
+    tracker.recordObservation(account2, 0, 1.0, 1.0, 0, 'Gemini Models', undefined, { nowMs: t0 });
+    tracker.recordObservation(account2, 2_000_000, 0.98, 1.0, 0.6, 'Gemini Models', undefined, { nowMs: t0 + 10_000 }); // $30
+    tracker.recordObservation(account2, 4_000_000, 0.96, 1.0, 1.2, 'Gemini Models', undefined, { nowMs: t0 + 20_000 }); // $30
+    tracker.recordObservation(account2, 5_500_000, 0.956, 1.0, 2.5, 'Gemini Models', undefined, {
+      preferredModelId: 'gemini-4-neon',
+      nowMs: t0 + 30_000
+    }); // deltaQ=0.004 (< 0.008) -> ignored
+
+    expect(tracker.getCalibrationRecord(account2)?.fiveHourCost).toBe(30.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('does not over-extrapolate physical lower bound when remainingFraction > 0.50 or resetTime is missing', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-lb-safe-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'lbsafe@example.com';
+    const resetWk = new Date(Date.now() + 5 * 86400_000).toISOString();
+
+    tracker.recordObservation(account, 10_000_000, 0.90, 0.90, 10.0, 'Gemini Models', undefined, {
+      resetTimeWeekly: resetWk
+    });
+    tracker.recordObservation(account, 11_200_000, 0.88, 0.88, 11.2, 'Gemini Models', undefined, {
+      resetTimeWeekly: resetWk
+    }); // 5h: $60, weekly: $60 (2% burn meets bucket threshold)
+
+    // With remainingFraction = 0.84 (> 0.50) and unaligned sliding window cost $24 (< $60 direct),
+    // must NOT extrapolate $24 / 0.16 = $150!
+    tracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-5h', displayName: '5h', window: '5h', remainingFraction: 0.88, resetTime: '' },
+              { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.84, resetTime: resetWk }
+            ]
+          }
+        ]
+      }
+    });
+
+    const cap = tracker.getAccountQuotaCapacity(
+      account,
+      1_000_000,
+      24_000_000,
+      11_200_000,
+      11.2,
+      0.6,
+      24.0,
+      true,
+      'gemini-4-hydrogen'
+    );
+    expect(cap.sevenDayCost).toBe(60.0);
+
+    // Even when remainingFraction <= 0.50, missing resetTime must block extrapolation
+    tracker.setLatestQuotaSummaryForTesting({
+      response: {
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            buckets: [
+              { bucketId: 'g-wk', displayName: 'Weekly', window: 'weekly', remainingFraction: 0.40, resetTime: '' }
+            ]
+          }
+        ]
+      }
+    });
+    const capNoReset = tracker.getAccountQuotaCapacity(
+      account,
+      1_000_000,
+      24_000_000,
+      11_200_000,
+      11.2,
+      0.6,
+      24.0,
+      true,
+      'gemini-4-hydrogen'
+    );
+    expect(capNoReset.sevenDayCost).toBe(60.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('preserves per-group cycle anchors across temporary group switches and recleans dirty calibration files on load', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-reclean-${Date.now()}-${Math.random()}`);
+    fs.mkdirSync(tmpDir, { recursive: true });
+
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'groupswitch@example.com';
+    const t0 = 1_796_100_000_000;
+    const resetGem = new Date(t0 + 4 * 3600_000).toISOString();
+    const resetClaude = new Date(t0 + 4 * 3600_000).toISOString();
+
+    // Start Gemini cycle at 1.0 -> burn 2% (below CYCLE_MIN_USED_FRACTION = 0.03)
+    tracker.recordObservation(account, 10_000_000, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      resetTime5h: resetGem,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0
+    });
+    tracker.recordObservation(account, 11_000_000, 0.98, 1.0, 0.4, 'Gemini Models', undefined, {
+      resetTime5h: resetGem,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 30_000
+    });
+
+    // Temporarily switch to Claude group, then switch back to Gemini and burn another 2% (total 4% >= 3%)
+    tracker.recordObservation(account, 11_000_000, 0.90, 0.95, 0.4, 'Claude and GPT models', undefined, {
+      resetTime5h: resetClaude,
+      preferredModelId: 'claude-sonnet-4-6',
+      nowMs: t0 + 60_000
+    });
+    tracker.recordObservation(account, 12_000_000, 0.96, 1.0, 0.8, 'Gemini Models', undefined, {
+      resetTime5h: resetGem,
+      preferredModelId: 'gemini-4-hydrogen',
+      nowMs: t0 + 90_000
+    });
+
+    const gemRec = tracker.getCalibrationRecord(account);
+    expect(gemRec?.recentCycles?.some((c) => c.groupName === 'Gemini Models' && Math.abs(c.usedFraction - 0.04) < 1e-6)).toBe(true);
+
+    // Now test load-time recleaning of sub-threshold transitions and cross-check-corrupted cycles
+    const now = Date.now();
+    const recleanDir = path.join(os.tmpdir(), `aura-reclean-disk-${now}-${Math.random()}`);
+    fs.mkdirSync(recleanDir, { recursive: true });
+    const calPath = path.join(recleanDir, 'quota_calibration.json');
+    fs.writeFileSync(
+      calPath,
+      JSON.stringify(
+        {
+          'dirty@example.com': {
+            fiveHourTokens: 380_000_000,
+            sevenDayTokens: 250_000_000,
+            fiveHourCost: 347.56,
+            sevenDayCost: 145.19,
+            sampleCount5h: 10,
+            sampleCountWeekly: 10,
+            lastUpdated: now,
+            activeGroupId: 'Gemini Models',
+            byGroup: {
+              'Gemini Models': {
+                fiveHourTokens: 380_000_000,
+                sevenDayTokens: 250_000_000,
+                fiveHourCost: 347.56,
+                sevenDayCost: 145.19,
+                sampleCount5h: 10,
+                sampleCountWeekly: 10,
+                lastUpdated: now
+              }
+            },
+            recentCycles: [
+              {
+                cycleKey: 'Gemini Models:5h:2026-12-01T11:05:03Z',
+                windowType: '5h',
+                groupName: 'Gemini Models',
+                resetTime: '2026-12-01T11:05:03Z',
+                timestamp: now - 3600_000,
+                anchorFraction: 0.70,
+                currFraction: 0.55,
+                usedFraction: 0.15,
+                usedTokens: 8_500_000,
+                usedCost: 10.0,
+                measuredCapacityTokens: 56_666_667,
+                measuredCapacityCost: 66.67,
+                modelFamily: 'gemini-4-hydrogen'
+              },
+              {
+                cycleKey: 'Gemini Models:5h:2026-12-02T11:05:03Z',
+                windowType: '5h',
+                groupName: 'Gemini Models',
+                resetTime: '2026-12-02T11:05:03Z',
+                timestamp: now - 1000,
+                anchorFraction: 1,
+                currFraction: 0.85,
+                usedFraction: 0.15,
+                usedTokens: 7_500_000,
+                usedCost: 2.25,
+                measuredCapacityTokens: 50_000_000,
+                measuredCapacityCost: 15.0,
+                modelFamily: 'gemini-4-hydrogen'
+              }
+            ],
+            recentTransitions: [
+              {
+                timestamp: now - 5000,
+                account: 'dirty@example.com',
+                windowType: '5h',
+                prevFraction: 0.90,
+                currFraction: 0.89,
+                deltaFraction: 0.01,
+                deltaTokens: 500_000,
+                deltaCost: 0.15,
+                measuredCapacityTokens: 50_000_000,
+                measuredCapacityCost: 15.0,
+                groupName: 'Gemini Models'
+              },
+              {
+                timestamp: now - 4000,
+                account: 'dirty@example.com',
+                windowType: '5h',
+                prevFraction: 0.89,
+                currFraction: 0.88,
+                deltaFraction: 0.01,
+                deltaTokens: 500_000,
+                deltaCost: 0.15,
+                measuredCapacityTokens: 50_000_000,
+                measuredCapacityCost: 15.0,
+                groupName: 'Gemini Models'
+              },
+              {
+                timestamp: now - 3000,
+                account: 'dirty@example.com',
+                windowType: '5h',
+                prevFraction: 0.88,
+                currFraction: 0.87,
+                deltaFraction: 0.01,
+                deltaTokens: 500_000,
+                deltaCost: 0.15,
+                measuredCapacityTokens: 50_000_000,
+                measuredCapacityCost: 15.0,
+                groupName: 'Gemini Models'
+              },
+              {
+                timestamp: now - 2000,
+                account: 'dirty@example.com',
+                windowType: '5h',
+                prevFraction: 0.277,
+                currFraction: 0.2735,
+                deltaFraction: 0.0035, // sub-threshold noise (< 0.008)
+                deltaTokens: 1_400_000,
+                deltaCost: 1.28,
+                measuredCapacityTokens: 400_000_000,
+                measuredCapacityCost: 365.71,
+                groupName: 'Gemini Models',
+                modelFamily: 'gemini-4-neon'
+              }
+            ]
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const cleanedTracker = new QuotaTracker({ storageDir: recleanDir, disableLocalLsFetch: true });
+    const cleanedRec = cleanedTracker.getCalibrationRecord('dirty@example.com');
+    expect(cleanedRec?.recentTransitions?.length).toBe(3);
+    expect(cleanedRec?.recentCycles?.length).toBe(1);
+    expect(cleanedRec?.fiveHourCost).toBe(15.0);
+    expect(cleanedRec?.fiveHourTokens).toBe(50_000_000);
+    expect(cleanedRec?.byGroup?.['Gemini Models']?.fiveHourCost).toBe(15.0);
+
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(recleanDir, { recursive: true, force: true });
+    } catch {}
+  });
+
+  test('isolates samples strictly per bucket resetTime and stays calibrating when current bucket evidence is insufficient or contradictory', () => {
+    const tmpDir = path.join(os.tmpdir(), `aura-bucket-iso-${Date.now()}-${Math.random()}`);
+    const tracker = new QuotaTracker({ storageDir: tmpDir });
+    const account = 'bucket@example.com';
+    const t0 = 1_796_100_000_000;
+    const reset1 = new Date(t0 + 4 * 3600_000).toISOString();
+    const reset2 = new Date(t0 + 9 * 3600_000).toISOString();
+    const resetWk = new Date(t0 + 6 * 86400_000).toISOString();
+
+    // Bucket 1: $30 5h capacity
+    tracker.recordObservation(account, 0, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      resetTime5h: reset1,
+      resetTimeWeekly: resetWk,
+      nowMs: t0
+    });
+    tracker.recordObservation(account, 1_500_000, 0.95, 0.98, 1.5, 'Gemini Models', undefined, {
+      resetTime5h: reset1,
+      resetTimeWeekly: resetWk,
+      nowMs: t0 + 60_000
+    });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBe(30.0);
+    expect(tracker.getCalibrationRecord(account)?.sevenDayCost).toBe(75.0);
+
+    // Bucket 2 starts (backend changed 5h quota from $30 -> $20):
+    // First turn only burns 1% (< 2% bucket threshold) -> must stay calibrating (not leak Bucket 1's $30 or emit noisy 1% estimate)
+    tracker.recordObservation(account, 1_500_000, 1.0, 0.98, 1.5, 'Gemini Models', undefined, {
+      resetTime5h: reset2,
+      resetTimeWeekly: resetWk,
+      nowMs: t0 + 5 * 3600_000
+    });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBeUndefined();
+    expect(tracker.getCalibrationRecord(account)?.sevenDayCost).toBe(75.0); // weekly bucket unchanged
+
+    tracker.recordObservation(account, 1_700_000, 0.99, 0.98, 1.7, 'Gemini Models', undefined, {
+      resetTime5h: reset2,
+      resetTimeWeekly: resetWk,
+      nowMs: t0 + 5 * 3600_000 + 30_000
+    });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBeUndefined(); // 1% < 2%
+
+    // Burn another 1.5% in Bucket 2 (total 2.5% >= 2%, $0.50 / 0.025 = $20.00) -> immediately reflects $20.00 without Bucket 1 inertia
+    tracker.recordObservation(account, 2_000_000, 0.975, 0.97, 2.0, 'Gemini Models', undefined, {
+      resetTime5h: reset2,
+      resetTimeWeekly: resetWk,
+      nowMs: t0 + 5 * 3600_000 + 60_000
+    });
+    expect(tracker.getCalibrationRecord(account)?.fiveHourCost).toBe(20.0);
+
+    // Contradictory 2-sample bucket (> 1.8x spread, below 3% cycle threshold) must remain calibrating
+    const splitAcc = 'contradict@example.com';
+    tracker.recordObservation(splitAcc, 0, 1.0, 1.0, 0, 'Gemini Models', undefined, {
+      resetTime5h: reset1,
+      nowMs: t0
+    });
+    tracker.recordObservation(splitAcc, 300_000, 0.99, 1.0, 0.1, 'Gemini Models', undefined, {
+      resetTime5h: reset1,
+      nowMs: t0 + 10_000
+    }); // $10 (1%)
+    tracker.recordObservation(splitAcc, 900_000, 0.978, 1.0, 0.58, 'Gemini Models', undefined, {
+      resetTime5h: reset1,
+      nowMs: t0 + 20_000
+    }); // $40 (1.2%, total 2.2% < 3% cycle, 4x spread!)
+    expect(tracker.getCalibrationRecord(splitAcc)?.fiveHourCost).toBeUndefined();
+
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch {}

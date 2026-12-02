@@ -58,23 +58,17 @@ export interface GetUserStatusResponse {
   };
 }
 
-export interface QuotaObservationPoint {
-  timestamp: number;
+export interface QuotaWindowBaselineSnapshot {
   base5hTokens: number;
   baseWeeklyTokens: number;
   base5hCost?: number;
   baseWeeklyCost?: number;
   frac5h?: number;
   fracWeekly?: number;
-  activeGroupId?: string;
   ts5h?: number;
   tsWeekly?: number;
-  pending5hSince?: number;
-  pendingWeeklySince?: number;
   resetTime5h?: string;
   resetTimeWeekly?: string;
-  externalDrain5h?: boolean;
-  externalDrainWeekly?: boolean;
   cycleAnchor5hFrac?: number;
   cycleAnchor5hTokens?: number;
   cycleAnchor5hCost?: number;
@@ -83,6 +77,16 @@ export interface QuotaObservationPoint {
   cycleAnchorWeeklyTokens?: number;
   cycleAnchorWeeklyCost?: number;
   cycleModelWeekly?: string;
+}
+
+export interface QuotaObservationPoint extends QuotaWindowBaselineSnapshot {
+  timestamp: number;
+  activeGroupId?: string;
+  pending5hSince?: number;
+  pendingWeeklySince?: number;
+  externalDrain5h?: boolean;
+  externalDrainWeekly?: boolean;
+  byGroup?: Record<string, QuotaWindowBaselineSnapshot>;
   // Backward compatibility alias for tests accessing accountTokens directly
   accountTokens?: number;
 }
@@ -152,6 +156,28 @@ const DEFAULT_EXTERNAL_DRAIN_GRACE_MS = 60_000;
 const CYCLE_MIN_USED_FRACTION = 0.03;
 const CYCLE_RESET_MATCH_TOLERANCE_MS = 5 * 60_000;
 const CYCLE_ROLLOVER_MIN_SHIFT_MS = 30 * 60_000;
+const TRANSITION_MIN_DELTA_Q_5H = 0.008;
+const TRANSITION_MIN_DELTA_Q_WEEKLY = 0.002;
+const BUCKET_MIN_TOTAL_FRACTION = 0.02;
+const BUCKET_MIN_RETAINED_WEIGHT_RATIO = 0.6;
+const COST_OUTLIER_DEVIATION_FACTOR = 1.8;
+const TOKEN_OUTLIER_DEVIATION_FACTOR = 2.5;
+const CYCLE_CROSS_CHECK_FACTOR = 1.8;
+const PHYSICAL_EXTRAPOLATION_MAX_REMAINING_FRAC = 0.5;
+
+function isSameQuotaBucketResetTime(a?: string, b?: string): boolean {
+  const ta = (a || '').trim();
+  const tb = (b || '').trim();
+  if (!ta || !tb) return false;
+  if (ta === tb) return true;
+  const aMs = Date.parse(ta);
+  const bMs = Date.parse(tb);
+  return (
+    Number.isFinite(aMs) &&
+    Number.isFinite(bMs) &&
+    Math.abs(aMs - bMs) <= CYCLE_RESET_MATCH_TOLERANCE_MS
+  );
+}
 
 const MAX_HISTORY_DAYS = 365;
 const TRANSITION_AGGREGATION_COUNT = 6;
@@ -419,13 +445,11 @@ interface WeightedCapacitySample {
   modelFamily?: string;
 }
 
-function filterOutliersByWeightedMedian(
-  samples: WeightedCapacitySample[]
-): WeightedCapacitySample[] {
-  if (samples.length < 3) return samples;
+function computeWeightedMedianRatio(samples: WeightedCapacitySample[]): number | undefined {
+  if (samples.length === 0) return undefined;
   const sorted = [...samples].sort((a, b) => a.ratio - b.ratio);
   const totalWeight = sorted.reduce((sum, s) => sum + s.weight, 0);
-  if (!(totalWeight > 0)) return samples;
+  if (!(totalWeight > 0)) return undefined;
 
   const half = totalWeight * 0.5;
   let cum = 0;
@@ -437,20 +461,32 @@ function filterOutliersByWeightedMedian(
       break;
     }
   }
-  if (!(median > 0)) return samples;
+  return median > 0 ? median : undefined;
+}
 
-  const minAllowed = median / 3;
-  const maxAllowed = median * 3;
+function filterOutliersByWeightedMedian(
+  samples: WeightedCapacitySample[],
+  maxDeviationFactor = TOKEN_OUTLIER_DEVIATION_FACTOR
+): WeightedCapacitySample[] {
+  if (samples.length < 3) return samples;
+  const median = computeWeightedMedianRatio(samples);
+  if (!median) return samples;
+
+  const minAllowed = median / maxDeviationFactor;
+  const maxAllowed = median * maxDeviationFactor;
   const filtered = samples.filter((s) => s.ratio >= minAllowed && s.ratio <= maxAllowed);
   return filtered.length > 0 ? filtered : samples;
 }
 
 function computeTelescopingEstimate(
   samples: WeightedCapacitySample[],
-  roundTo?: 'int' | 'cents'
+  roundTo?: 'int' | 'cents',
+  maxDeviationFactor = TOKEN_OUTLIER_DEVIATION_FACTOR,
+  enforceReliabilityGate = false
 ): number | undefined {
   if (samples.length === 0) return undefined;
-  const cleaned = filterOutliersByWeightedMedian(samples);
+  const totalPoolWeight = samples.reduce((sum, s) => sum + s.weight, 0);
+  const cleaned = filterOutliersByWeightedMedian(samples, maxDeviationFactor);
   let sumNum = 0;
   let sumWeight = 0;
   for (const s of cleaned) {
@@ -458,6 +494,14 @@ function computeTelescopingEstimate(
     sumWeight += s.weight;
   }
   if (!(sumWeight > 0) || !(sumNum > 0)) return undefined;
+  if (enforceReliabilityGate) {
+    if (totalPoolWeight > 0 && sumWeight / totalPoolWeight < BUCKET_MIN_RETAINED_WEIGHT_RATIO) {
+      return undefined;
+    }
+    if (cleaned.length >= 2 && hasExtremeInternalSpread(cleaned, maxDeviationFactor)) {
+      return undefined;
+    }
+  }
   const val = sumNum / sumWeight;
   if (roundTo === 'int') return Math.round(val);
   if (roundTo === 'cents') return Math.round(val * 100) / 100;
@@ -470,7 +514,33 @@ function selectModelFamilySamples(
 ): WeightedCapacitySample[] {
   if (!preferredModelFamily || samples.length === 0) return samples;
   const sameModel = samples.filter((s) => s.modelFamily === preferredModelFamily);
-  return sameModel.length > 0 ? sameModel : samples;
+  if (sameModel.length === 0) return samples;
+  const totalSameWeight = sameModel.reduce((sum, s) => sum + s.weight, 0);
+  const hasUntaggedOnly = samples.every((s) => !s.modelFamily || s.modelFamily === preferredModelFamily);
+  // Prevent a single small noisy sample from discarding the entire untagged or multi-sample history.
+  if (sameModel.length >= 2) {
+    return sameModel;
+  }
+  if (!hasUntaggedOnly && totalSameWeight >= 0.008) {
+    return sameModel;
+  }
+  if (hasUntaggedOnly && totalSameWeight >= 0.02) {
+    return sameModel;
+  }
+  return samples;
+}
+
+function hasExtremeInternalSpread(samples: WeightedCapacitySample[], maxSpread = CYCLE_CROSS_CHECK_FACTOR): boolean {
+  if (samples.length < 2) return false;
+  let minR = Infinity;
+  let maxR = 0;
+  for (const s of samples) {
+    if (s.ratio > 0) {
+      if (s.ratio < minR) minR = s.ratio;
+      if (s.ratio > maxR) maxR = s.ratio;
+    }
+  }
+  return minR > 0 && maxR / minR > maxSpread;
 }
 
 function aggregateStableWindowCapacity(
@@ -481,12 +551,23 @@ function aggregateStableWindowCapacity(
     groupName?: string;
     allowUntaggedGroup?: boolean;
     preferredModelFamily?: string;
+    targetResetTime?: string;
     nowMs?: number;
   }
-): { tokens?: number; cost?: number } {
-  const { cycles, transitions, windowType, groupName, allowUntaggedGroup = true, preferredModelFamily } = params;
+): { tokens?: number; cost?: number; insufficientEvidence?: boolean } {
+  const {
+    cycles,
+    transitions,
+    windowType,
+    groupName,
+    allowUntaggedGroup = true,
+    preferredModelFamily,
+    targetResetTime
+  } = params;
   const nowMs = params.nowMs ?? Date.now();
   const targetGroup = groupName?.trim();
+  const minTransitionDeltaQ =
+    windowType === '5h' ? TRANSITION_MIN_DELTA_Q_5H : TRANSITION_MIN_DELTA_Q_WEEKLY;
 
   const matchesGroup = (sampleGroup?: string): boolean => {
     if (!targetGroup || targetGroup === 'default') return true;
@@ -494,75 +575,150 @@ function aggregateStableWindowCapacity(
     return allowUntaggedGroup;
   };
 
-  const tokenSamples: WeightedCapacitySample[] = [];
-  const costSamples: WeightedCapacitySample[] = [];
-
+  let resolvedResetTime = (targetResetTime || '').trim() || undefined;
+  const candidateCycles: QuotaCycleObservation[] = [];
   if (cycles && cycles.length > 0) {
-    const matchingCycles: QuotaCycleObservation[] = [];
     for (let i = cycles.length - 1; i >= 0; i--) {
       const c = cycles[i];
       if (c.windowType !== windowType) continue;
       if (nowMs - c.timestamp > TRANSITION_AGGREGATION_MAX_AGE_MS) continue;
       if (!matchesGroup(c.groupName)) continue;
       if (!(c.usedFraction >= CYCLE_MIN_USED_FRACTION) || !(c.usedTokens > 0)) continue;
-      matchingCycles.push(c);
-      if (matchingCycles.length >= CYCLE_AGGREGATION_COUNT) break;
+      candidateCycles.push(c);
     }
-    for (const c of matchingCycles) {
-      tokenSamples.push({
-        weight: c.usedFraction,
-        numerator: c.usedTokens,
-        ratio: c.usedTokens / c.usedFraction,
-        modelFamily: c.modelFamily
-      });
-      if (isPositiveFinite(c.usedCost)) {
-        costSamples.push({
-          weight: c.usedFraction,
-          numerator: c.usedCost,
-          ratio: c.usedCost / c.usedFraction,
-          modelFamily: c.modelFamily
-        });
-      }
+    if (!resolvedResetTime && candidateCycles.length > 0) {
+      // Without an explicit target bucket, isolate to the most recent cycle bucket only.
+      resolvedResetTime = candidateCycles[0].resetTime;
     }
   }
 
-  if (tokenSamples.length === 0 && transitions && transitions.length > 0) {
-    const matching: QuotaWindowTransition[] = [];
+  const cycleTokenSamples: WeightedCapacitySample[] = [];
+  const cycleCostSamples: WeightedCapacitySample[] = [];
+  for (const c of candidateCycles) {
+    if (resolvedResetTime && !isSameQuotaBucketResetTime(c.resetTime, resolvedResetTime)) {
+      continue;
+    }
+    cycleTokenSamples.push({
+      weight: c.usedFraction,
+      numerator: c.usedTokens,
+      ratio: c.usedTokens / c.usedFraction,
+      modelFamily: c.modelFamily
+    });
+    if (isPositiveFinite(c.usedCost)) {
+      cycleCostSamples.push({
+        weight: c.usedFraction,
+        numerator: c.usedCost,
+        ratio: c.usedCost / c.usedFraction,
+        modelFamily: c.modelFamily
+      });
+    }
+    if (cycleTokenSamples.length >= CYCLE_AGGREGATION_COUNT) break;
+  }
+
+  const candidateTransitions: QuotaWindowTransition[] = [];
+  if (transitions && transitions.length > 0) {
     for (let i = transitions.length - 1; i >= 0; i--) {
       const t = transitions[i];
       if (t.windowType !== windowType) continue;
       if (nowMs - t.timestamp > TRANSITION_AGGREGATION_MAX_AGE_MS) continue;
       if (!matchesGroup(t.groupName)) continue;
-      if (!(t.deltaFraction > 0) || !(t.deltaTokens > 0)) continue;
-      matching.push(t);
-      if (matching.length >= TRANSITION_AGGREGATION_COUNT) break;
+      if (!(t.deltaFraction >= minTransitionDeltaQ) || !(t.deltaTokens > 0)) continue;
+      candidateTransitions.push(t);
     }
-
-    for (const t of matching) {
-      tokenSamples.push({
-        weight: t.deltaFraction,
-        numerator: t.deltaTokens,
-        ratio: t.deltaTokens / t.deltaFraction,
-        modelFamily: t.modelFamily
-      });
-      if (isPositiveFinite(t.deltaCost)) {
-        costSamples.push({
-          weight: t.deltaFraction,
-          numerator: t.deltaCost,
-          ratio: t.deltaCost / t.deltaFraction,
-          modelFamily: t.modelFamily
-        });
+    if (!resolvedResetTime) {
+      const latestResetTrans = candidateTransitions.find((t) => Boolean(t.resetTime?.trim()));
+      if (latestResetTrans?.resetTime) {
+        resolvedResetTime = latestResetTrans.resetTime.trim();
       }
     }
   }
 
-  if (tokenSamples.length === 0) return {};
+  const transTokenSamples: WeightedCapacitySample[] = [];
+  const transCostSamples: WeightedCapacitySample[] = [];
+  for (const t of candidateTransitions) {
+    if (resolvedResetTime && !isSameQuotaBucketResetTime(t.resetTime, resolvedResetTime)) {
+      continue;
+    }
+    transTokenSamples.push({
+      weight: t.deltaFraction,
+      numerator: t.deltaTokens,
+      ratio: t.deltaTokens / t.deltaFraction,
+      modelFamily: t.modelFamily
+    });
+    if (isPositiveFinite(t.deltaCost)) {
+      transCostSamples.push({
+        weight: t.deltaFraction,
+        numerator: t.deltaCost,
+        ratio: t.deltaCost / t.deltaFraction,
+        modelFamily: t.modelFamily
+      });
+    }
+    if (transTokenSamples.length >= TRANSITION_AGGREGATION_COUNT) break;
+  }
 
-  const selectedTokenSamples = selectModelFamilySamples(tokenSamples, preferredModelFamily);
-  const selectedCostSamples = selectModelFamilySamples(costSamples, preferredModelFamily);
+  const pickWindowSamples = (
+    cSamples: WeightedCapacitySample[],
+    tSamples: WeightedCapacitySample[],
+    deviationFactor: number
+  ): WeightedCapacitySample[] => {
+    if (cSamples.length === 0) return tSamples;
+    // Cross-check a single cycle against same-bucket transitions so a corrupted cycle anchor
+    // can be rejected when multiple incremental transitions within this bucket disagree.
+    if (cSamples.length < 3 && tSamples.length >= 3) {
+      const cMedian = computeWeightedMedianRatio(cSamples);
+      const tMedian = computeWeightedMedianRatio(tSamples);
+      if (
+        cMedian &&
+        tMedian &&
+        (cMedian > tMedian * deviationFactor || cMedian < tMedian / deviationFactor)
+      ) {
+        return [...cSamples, ...tSamples];
+      }
+    }
+    return cSamples;
+  };
 
-  const tokens = computeTelescopingEstimate(selectedTokenSamples, 'int');
-  let cost = computeTelescopingEstimate(selectedCostSamples, 'cents');
+  const tokenPool = pickWindowSamples(
+    cycleTokenSamples,
+    transTokenSamples,
+    TOKEN_OUTLIER_DEVIATION_FACTOR
+  );
+  const costPool = pickWindowSamples(
+    cycleCostSamples,
+    transCostSamples,
+    COST_OUTLIER_DEVIATION_FACTOR
+  );
+
+  if (tokenPool.length === 0) {
+    return resolvedResetTime ? { insufficientEvidence: true } : {};
+  }
+
+  const selectedTokenSamples = selectModelFamilySamples(tokenPool, preferredModelFamily);
+  const selectedCostSamples = selectModelFamilySamples(costPool, preferredModelFamily);
+
+  // When a bucket resetTime is tracked, require meaningful fraction coverage (>= 2%) in this
+  // single bucket before marking it calibrated; otherwise wait in calibrating state.
+  if (resolvedResetTime && cycleTokenSamples.length === 0) {
+    const coveredFraction = selectedTokenSamples.reduce((sum, s) => sum + s.weight, 0);
+    if (coveredFraction < BUCKET_MIN_TOTAL_FRACTION) {
+      return { insufficientEvidence: true };
+    }
+  }
+
+  const tokens = computeTelescopingEstimate(
+    selectedTokenSamples,
+    'int',
+    TOKEN_OUTLIER_DEVIATION_FACTOR
+  );
+  let cost = computeTelescopingEstimate(
+    selectedCostSamples,
+    'cents',
+    COST_OUTLIER_DEVIATION_FACTOR,
+    true
+  );
+  if (selectedCostSamples.length > 0 && cost === undefined) {
+    return { insufficientEvidence: true };
+  }
   if (cost === undefined && isPositiveFinite(tokens)) {
     const fallbackTotalCost = (tokens * FALLBACK_COST_PER_M_TOKENS) / 1_000_000;
     cost = Math.round(fallbackTotalCost * 100) / 100;
@@ -1047,15 +1203,21 @@ export class QuotaTracker {
     }
 
     const cleanedTransitions = Array.isArray(rec.recentTransitions)
-      ? rec.recentTransitions.filter(
-          (t) =>
-            t &&
-            typeof t === 'object' &&
-            isPositiveFinite(t.deltaFraction) &&
-            isPositiveFinite(t.deltaTokens) &&
-            isPositiveFinite(t.measuredCapacityTokens) &&
-            (t.measuredCapacityCost === undefined || isPositiveFinite(t.measuredCapacityCost))
-        )
+      ? rec.recentTransitions.filter((t) => {
+          if (
+            !t ||
+            typeof t !== 'object' ||
+            !isPositiveFinite(t.deltaFraction) ||
+            !isPositiveFinite(t.deltaTokens) ||
+            !isPositiveFinite(t.measuredCapacityTokens) ||
+            (t.measuredCapacityCost !== undefined && !isPositiveFinite(t.measuredCapacityCost))
+          ) {
+            return false;
+          }
+          const minDq =
+            t.windowType === '5h' ? TRANSITION_MIN_DELTA_Q_5H : TRANSITION_MIN_DELTA_Q_WEEKLY;
+          return t.deltaFraction >= minDq;
+        })
       : undefined;
     if (
       Array.isArray(rec.recentTransitions) &&
@@ -1065,18 +1227,56 @@ export class QuotaTracker {
       dirty = true;
     }
 
-    const cleanedCycles = Array.isArray(rec.recentCycles)
+    let cleanedCycles = Array.isArray(rec.recentCycles)
       ? rec.recentCycles.filter(
           (c) =>
             c &&
             typeof c === 'object' &&
             typeof c.cycleKey === 'string' &&
-            isPositiveFinite(c.usedFraction) &&
+            c.usedFraction >= CYCLE_MIN_USED_FRACTION &&
             isPositiveFinite(c.usedTokens) &&
             isPositiveFinite(c.measuredCapacityTokens) &&
             (c.measuredCapacityCost === undefined || isPositiveFinite(c.measuredCapacityCost))
         )
       : undefined;
+
+    if (cleanedCycles && cleanedCycles.length > 0 && cleanedTransitions && cleanedTransitions.length >= 3) {
+      const prunedCycles = cleanedCycles.filter((c) => {
+        const cGroup = normalizeQuotaGroupKey(c.groupName);
+        const sameWindowTrans = cleanedTransitions.filter(
+          (t) =>
+            t.windowType === c.windowType &&
+            (!t.groupName || cGroup === 'default' || normalizeQuotaGroupKey(t.groupName) === cGroup)
+        );
+        if (sameWindowTrans.length < 3) return true;
+        const costSamples: WeightedCapacitySample[] = [];
+        for (const t of sameWindowTrans.slice(-TRANSITION_AGGREGATION_COUNT)) {
+          if (isPositiveFinite(t.deltaCost)) {
+            costSamples.push({
+              weight: t.deltaFraction,
+              numerator: t.deltaCost,
+              ratio: t.deltaCost / t.deltaFraction
+            });
+          }
+        }
+        const transCostMedian = computeWeightedMedianRatio(costSamples);
+        if (transCostMedian && isPositiveFinite(c.usedCost)) {
+          const cycleCostRatio = c.usedCost / c.usedFraction;
+          if (
+            cycleCostRatio > transCostMedian * CYCLE_CROSS_CHECK_FACTOR ||
+            cycleCostRatio < transCostMedian / CYCLE_CROSS_CHECK_FACTOR
+          ) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (prunedCycles.length !== cleanedCycles.length) {
+        cleanedCycles = prunedCycles;
+        dirty = true;
+      }
+    }
+
     if (
       Array.isArray(rec.recentCycles) &&
       cleanedCycles &&
@@ -1085,19 +1285,75 @@ export class QuotaTracker {
       dirty = true;
     }
 
+    const referenceNowMs =
+      typeof rec.lastUpdated === 'number' && rec.lastUpdated > 0 ? rec.lastUpdated : Date.now();
+
     let cleanedByGroup: Record<string, GroupCalibrationRecord> | undefined;
     if (rec.byGroup && typeof rec.byGroup === 'object') {
       cleanedByGroup = {};
       for (const [gKey, gVal] of Object.entries(rec.byGroup)) {
         if (!gVal || typeof gVal !== 'object') continue;
-        const g5hCost = isPositiveFinite(gVal.fiveHourCost) ? gVal.fiveHourCost : undefined;
-        const g7dCost = isPositiveFinite(gVal.sevenDayCost) ? gVal.sevenDayCost : undefined;
-        const g5hTok = isPositiveFinite(gVal.fiveHourTokens) ? gVal.fiveHourTokens : undefined;
-        const g7dTok = isPositiveFinite(gVal.sevenDayTokens) ? gVal.sevenDayTokens : undefined;
+        let g5hCost = isPositiveFinite(gVal.fiveHourCost) ? gVal.fiveHourCost : undefined;
+        let g7dCost = isPositiveFinite(gVal.sevenDayCost) ? gVal.sevenDayCost : undefined;
+        let g5hTok = isPositiveFinite(gVal.fiveHourTokens) ? gVal.fiveHourTokens : undefined;
+        let g7dTok = isPositiveFinite(gVal.sevenDayTokens) ? gVal.sevenDayTokens : undefined;
         if (gVal.fiveHourCost !== undefined && g5hCost === undefined) dirty = true;
         if (gVal.sevenDayCost !== undefined && g7dCost === undefined) dirty = true;
         if (gVal.fiveHourTokens !== undefined && g5hTok === undefined) dirty = true;
         if (gVal.sevenDayTokens !== undefined && g7dTok === undefined) dirty = true;
+
+        const allowUntagged =
+          !rec.activeGroupId || normalizeQuotaGroupKey(rec.activeGroupId) === gKey;
+        const groupNowMs =
+          typeof gVal.lastUpdated === 'number' && gVal.lastUpdated > 0
+            ? gVal.lastUpdated
+            : referenceNowMs;
+        const agg5h = aggregateStableWindowCapacity({
+          cycles: cleanedCycles,
+          transitions: cleanedTransitions,
+          windowType: '5h',
+          groupName: gKey,
+          allowUntaggedGroup: allowUntagged,
+          nowMs: groupNowMs
+        });
+        if (agg5h.insufficientEvidence) {
+          if (g5hTok !== undefined || g5hCost !== undefined) dirty = true;
+          g5hTok = undefined;
+          g5hCost = undefined;
+        } else {
+          if (isPositiveFinite(agg5h.tokens) && agg5h.tokens !== g5hTok) {
+            g5hTok = agg5h.tokens;
+            dirty = true;
+          }
+          if (isPositiveFinite(agg5h.cost) && agg5h.cost !== g5hCost) {
+            g5hCost = agg5h.cost;
+            dirty = true;
+          }
+        }
+
+        const agg7d = aggregateStableWindowCapacity({
+          cycles: cleanedCycles,
+          transitions: cleanedTransitions,
+          windowType: 'weekly',
+          groupName: gKey,
+          allowUntaggedGroup: allowUntagged,
+          nowMs: groupNowMs
+        });
+        if (agg7d.insufficientEvidence) {
+          if (g7dTok !== undefined || g7dCost !== undefined) dirty = true;
+          g7dTok = undefined;
+          g7dCost = undefined;
+        } else {
+          if (isPositiveFinite(agg7d.tokens) && agg7d.tokens !== g7dTok) {
+            g7dTok = agg7d.tokens;
+            dirty = true;
+          }
+          if (isPositiveFinite(agg7d.cost) && agg7d.cost !== g7dCost) {
+            g7dCost = agg7d.cost;
+            dirty = true;
+          }
+        }
+
         cleanedByGroup[gKey] = {
           fiveHourTokens: g5hTok,
           sevenDayTokens: g7dTok,
@@ -1107,6 +1363,72 @@ export class QuotaTracker {
           sampleCountWeekly: typeof gVal.sampleCountWeekly === 'number' ? gVal.sampleCountWeekly : 0,
           lastUpdated: typeof gVal.lastUpdated === 'number' ? gVal.lastUpdated : Date.now()
         };
+      }
+    }
+
+    const activeKey = typeof rec.activeGroupId === 'string' ? normalizeQuotaGroupKey(rec.activeGroupId) : undefined;
+    const activeGroupCleaned = activeKey && cleanedByGroup ? cleanedByGroup[activeKey] : undefined;
+    if (activeGroupCleaned) {
+      if (activeGroupCleaned.fiveHourTokens !== fiveHourTokens) {
+        fiveHourTokens = activeGroupCleaned.fiveHourTokens;
+        dirty = true;
+      }
+      if (activeGroupCleaned.sevenDayTokens !== sevenDayTokens) {
+        sevenDayTokens = activeGroupCleaned.sevenDayTokens;
+        dirty = true;
+      }
+      if (activeGroupCleaned.fiveHourCost !== fiveHourCost) {
+        fiveHourCost = activeGroupCleaned.fiveHourCost;
+        dirty = true;
+      }
+      if (activeGroupCleaned.sevenDayCost !== sevenDayCost) {
+        sevenDayCost = activeGroupCleaned.sevenDayCost;
+        dirty = true;
+      }
+    } else if (!cleanedByGroup) {
+      const agg5h = aggregateStableWindowCapacity({
+        cycles: cleanedCycles,
+        transitions: cleanedTransitions,
+        windowType: '5h',
+        groupName: typeof rec.activeGroupId === 'string' ? rec.activeGroupId : undefined,
+        allowUntaggedGroup: true,
+        nowMs: referenceNowMs
+      });
+      if (agg5h.insufficientEvidence) {
+        if (fiveHourTokens !== undefined || fiveHourCost !== undefined) dirty = true;
+        fiveHourTokens = undefined;
+        fiveHourCost = undefined;
+      } else {
+        if (isPositiveFinite(agg5h.tokens) && agg5h.tokens !== fiveHourTokens) {
+          fiveHourTokens = agg5h.tokens;
+          dirty = true;
+        }
+        if (isPositiveFinite(agg5h.cost) && agg5h.cost !== fiveHourCost) {
+          fiveHourCost = agg5h.cost;
+          dirty = true;
+        }
+      }
+      const agg7d = aggregateStableWindowCapacity({
+        cycles: cleanedCycles,
+        transitions: cleanedTransitions,
+        windowType: 'weekly',
+        groupName: typeof rec.activeGroupId === 'string' ? rec.activeGroupId : undefined,
+        allowUntaggedGroup: true,
+        nowMs: referenceNowMs
+      });
+      if (agg7d.insufficientEvidence) {
+        if (sevenDayTokens !== undefined || sevenDayCost !== undefined) dirty = true;
+        sevenDayTokens = undefined;
+        sevenDayCost = undefined;
+      } else {
+        if (isPositiveFinite(agg7d.tokens) && agg7d.tokens !== sevenDayTokens) {
+          sevenDayTokens = agg7d.tokens;
+          dirty = true;
+        }
+        if (isPositiveFinite(agg7d.cost) && agg7d.cost !== sevenDayCost) {
+          sevenDayCost = agg7d.cost;
+          dirty = true;
+        }
       }
     }
 
@@ -1231,6 +1553,20 @@ export class QuotaTracker {
             if (base && typeof base === 'object') {
               const b = base as Partial<QuotaObservationPoint>;
               if (typeof b.base5hTokens === 'number' && typeof b.baseWeeklyTokens === 'number') {
+                let parsedByGroup: Record<string, QuotaWindowBaselineSnapshot> | undefined;
+                if (b.byGroup && typeof b.byGroup === 'object') {
+                  parsedByGroup = {};
+                  for (const [gKey, gSnap] of Object.entries(b.byGroup)) {
+                    if (
+                      gSnap &&
+                      typeof gSnap === 'object' &&
+                      typeof gSnap.base5hTokens === 'number' &&
+                      typeof gSnap.baseWeeklyTokens === 'number'
+                    ) {
+                      parsedByGroup[gKey] = { ...gSnap };
+                    }
+                  }
+                }
                 this.baselines.set(acc, {
                   timestamp: typeof b.timestamp === 'number' ? b.timestamp : Date.now(),
                   base5hTokens: b.base5hTokens,
@@ -1256,6 +1592,7 @@ export class QuotaTracker {
                   cycleAnchorWeeklyTokens: typeof b.cycleAnchorWeeklyTokens === 'number' ? b.cycleAnchorWeeklyTokens : undefined,
                   cycleAnchorWeeklyCost: typeof b.cycleAnchorWeeklyCost === 'number' ? b.cycleAnchorWeeklyCost : undefined,
                   cycleModelWeekly: typeof b.cycleModelWeekly === 'string' ? b.cycleModelWeekly : undefined,
+                  ...(parsedByGroup ? { byGroup: parsedByGroup } : {}),
                   accountTokens: typeof b.accountTokens === 'number' ? b.accountTokens : b.base5hTokens
                 });
               }
@@ -1670,8 +2007,22 @@ export class QuotaTracker {
       currResetMs - prevResetMs > CYCLE_ROLLOVER_MIN_SHIFT_MS;
 
     if (currFrac > baseFrac + 0.0005 || resetRolledOver) {
+      let clearedPreviousBucket = false;
+      if (windowType === '5h') {
+        if (groupRec.fiveHourTokens !== undefined || groupRec.fiveHourCost !== undefined) {
+          groupRec.fiveHourTokens = undefined;
+          groupRec.fiveHourCost = undefined;
+          groupRec.lastUpdated = nowMs;
+          clearedPreviousBucket = true;
+        }
+      } else if (groupRec.sevenDayTokens !== undefined || groupRec.sevenDayCost !== undefined) {
+        groupRec.sevenDayTokens = undefined;
+        groupRec.sevenDayCost = undefined;
+        groupRec.lastUpdated = nowMs;
+        clearedPreviousBucket = true;
+      }
       return {
-        updated: false,
+        updated: clearedPreviousBucket,
         baselineDirty: true,
         nextFrac: currFrac,
         nextTokens: currTokens,
@@ -1711,7 +2062,7 @@ export class QuotaTracker {
       };
     }
 
-    const minDeltaQ = windowType === '5h' ? 0.003 : 0.002;
+    const minDeltaQ = windowType === '5h' ? TRANSITION_MIN_DELTA_Q_5H : TRANSITION_MIN_DELTA_Q_WEEKLY;
     const minDeltaTokens = windowType === '5h' ? 80_000 : 150_000;
     const minDeltaCost = windowType === '5h' ? 0.15 : 0.25;
 
@@ -1719,7 +2070,7 @@ export class QuotaTracker {
     // only reset as external/cross-device drain after externalDrainGraceMs elapses without matching local usage.
     const isSuspectedExternalOrLag =
       (deltaQ >= 0.005 && deltaTokens < 10_000 && (deltaCost === undefined || deltaCost < 0.02)) ||
-      (deltaQ >= 0.02 &&
+      (deltaQ >= minDeltaQ &&
         deltaTokens < minDeltaTokens &&
         (deltaCost === undefined || deltaCost < minDeltaCost));
 
@@ -1795,8 +2146,7 @@ export class QuotaTracker {
         ? 'mixed'
         : cycleModelFamily || modelFamily;
 
-    const hasWindowProgress =
-      deltaQ > 1e-6 || deltaTokens > 0 || (typeof deltaCost === 'number' && deltaCost > 0);
+    const hasWindowProgress = deltaQ > 1e-6;
 
     const canUpdateCycle =
       Boolean(currResetTime) &&
@@ -1845,7 +2195,8 @@ export class QuotaTracker {
           measuredCapacityTokens: measuredTokens,
           measuredCapacityCost: measuredCost,
           ...(groupName ? { groupName } : {}),
-          ...(modelFamily ? { modelFamily } : {})
+          ...(modelFamily ? { modelFamily } : {}),
+          ...(currResetTime ? { resetTime: currResetTime } : {})
         });
         if (record.recentTransitions.length > 30) {
           record.recentTransitions = record.recentTransitions.slice(-30);
@@ -1898,23 +2249,33 @@ export class QuotaTracker {
       groupName,
       allowUntaggedGroup,
       preferredModelFamily: modelFamily,
+      targetResetTime: currResetTime || prevResetTime,
       nowMs
     });
 
-    const finalTokens = isPositiveFinite(aggregated.tokens)
-      ? aggregated.tokens
-      : measuredTokens;
-    const finalCost = isPositiveFinite(aggregated.cost)
-      ? aggregated.cost
-      : measuredCost;
+    const finalTokens = aggregated.insufficientEvidence
+      ? undefined
+      : isPositiveFinite(aggregated.tokens)
+        ? aggregated.tokens
+        : measuredTokens;
+    const finalCost = aggregated.insufficientEvidence
+      ? undefined
+      : isPositiveFinite(aggregated.cost)
+        ? aggregated.cost
+        : measuredCost;
 
     groupRec.lastUpdated = nowMs;
     if (windowType === '5h') {
-      if (isPositiveFinite(finalTokens)) {
-        groupRec.fiveHourTokens = finalTokens;
-      }
-      if (isPositiveFinite(finalCost)) {
-        groupRec.fiveHourCost = finalCost;
+      if (aggregated.insufficientEvidence) {
+        groupRec.fiveHourTokens = undefined;
+        groupRec.fiveHourCost = undefined;
+      } else {
+        if (isPositiveFinite(finalTokens)) {
+          groupRec.fiveHourTokens = finalTokens;
+        }
+        if (isPositiveFinite(finalCost)) {
+          groupRec.fiveHourCost = finalCost;
+        }
       }
       if (isTransitionTriggered) {
         groupRec.sampleCount5h++;
@@ -1932,11 +2293,16 @@ export class QuotaTracker {
         groupName
       });
     } else {
-      if (isPositiveFinite(finalTokens)) {
-        groupRec.sevenDayTokens = finalTokens;
-      }
-      if (isPositiveFinite(finalCost)) {
-        groupRec.sevenDayCost = finalCost;
+      if (aggregated.insufficientEvidence) {
+        groupRec.sevenDayTokens = undefined;
+        groupRec.sevenDayCost = undefined;
+      } else {
+        if (isPositiveFinite(finalTokens)) {
+          groupRec.sevenDayTokens = finalTokens;
+        }
+        if (isPositiveFinite(finalCost)) {
+          groupRec.sevenDayCost = finalCost;
+        }
       }
       if (isTransitionTriggered) {
         groupRec.sampleCountWeekly++;
@@ -1998,10 +2364,13 @@ export class QuotaTracker {
     const currCapTokens = is5h ? groupRec.fiveHourTokens : groupRec.sevenDayTokens;
     const currCapCost = is5h ? groupRec.fiveHourCost : groupRec.sevenDayCost;
 
-    // When remainingFraction is known and at least 15% of the bucket is consumed,
-    // extrapolate the physical lower bound (used / (1 - frac)) instead of clamping to used alone.
+    // Only extrapolate physical lower bound (used / (1 - frac)) when resetTime aligns the window start
+    // AND at least 50% of the bucket is consumed so unaligned or small-fraction noise cannot amplify 6x+.
     const canExtrapolate =
-      typeof remainingFraction === 'number' && remainingFraction >= 0 && remainingFraction <= 0.85;
+      Boolean(resetTime) &&
+      typeof remainingFraction === 'number' &&
+      remainingFraction >= 0 &&
+      remainingFraction <= PHYSICAL_EXTRAPOLATION_MAX_REMAINING_FRAC;
     const usedFrac = canExtrapolate ? 1 - remainingFraction : 1;
 
     const extrapolatedTokens = isPositiveFinite(usedTokens)
@@ -2144,35 +2513,82 @@ export class QuotaTracker {
 
     let baselineDirty = false;
 
-    // If quota group changed dynamically (e.g. from Gemini to 3P), reset baseline to prevent cross-group pollution
+    // Preserve per-group baseline and cycle anchors when switching between quota groups
     if (activeGroupId && base.activeGroupId && activeGroupId !== base.activeGroupId) {
+      if (!base.byGroup) base.byGroup = {};
+      base.byGroup[normalizeQuotaGroupKey(base.activeGroupId)] = {
+        base5hTokens: base.base5hTokens,
+        baseWeeklyTokens: base.baseWeeklyTokens,
+        base5hCost: base.base5hCost,
+        baseWeeklyCost: base.baseWeeklyCost,
+        frac5h: base.frac5h,
+        fracWeekly: base.fracWeekly,
+        ts5h: base.ts5h,
+        tsWeekly: base.tsWeekly,
+        resetTime5h: base.resetTime5h,
+        resetTimeWeekly: base.resetTimeWeekly,
+        cycleAnchor5hFrac: base.cycleAnchor5hFrac,
+        cycleAnchor5hTokens: base.cycleAnchor5hTokens,
+        cycleAnchor5hCost: base.cycleAnchor5hCost,
+        cycleModel5h: base.cycleModel5h,
+        cycleAnchorWeeklyFrac: base.cycleAnchorWeeklyFrac,
+        cycleAnchorWeeklyTokens: base.cycleAnchorWeeklyTokens,
+        cycleAnchorWeeklyCost: base.cycleAnchorWeeklyCost,
+        cycleModelWeekly: base.cycleModelWeekly
+      };
+
+      const nextGroupKey = normalizeQuotaGroupKey(activeGroupId);
+      const savedGroup = base.byGroup[nextGroupKey];
       base.timestamp = nowMs;
       base.activeGroupId = activeGroupId;
-      base.accountTokens = currentAccountTokens;
-      base.base5hTokens = currentAccountTokens;
-      base.baseWeeklyTokens = currentAccountTokens;
-      base.base5hCost = currentAccountCost;
-      base.baseWeeklyCost = currentAccountCost;
-      base.frac5h = frac5h;
-      base.fracWeekly = fracWeekly;
-      base.ts5h = nowMs;
-      base.tsWeekly = nowMs;
       base.pending5hSince = undefined;
       base.pendingWeeklySince = undefined;
-      base.resetTime5h = resetTime5h;
-      base.resetTimeWeekly = resetTimeWeekly;
       base.externalDrain5h = false;
       base.externalDrainWeekly = false;
-      base.cycleAnchor5hFrac = frac5h;
-      base.cycleAnchor5hTokens = currentAccountTokens;
-      base.cycleAnchor5hCost = currentAccountCost;
-      base.cycleModel5h = modelFamily;
-      base.cycleAnchorWeeklyFrac = fracWeekly;
-      base.cycleAnchorWeeklyTokens = currentAccountTokens;
-      base.cycleAnchorWeeklyCost = currentAccountCost;
-      base.cycleModelWeekly = modelFamily;
-      this.saveBaselines();
-      return;
+
+      if (savedGroup) {
+        base.base5hTokens = savedGroup.base5hTokens;
+        base.baseWeeklyTokens = savedGroup.baseWeeklyTokens;
+        base.base5hCost = savedGroup.base5hCost;
+        base.baseWeeklyCost = savedGroup.baseWeeklyCost;
+        base.frac5h = savedGroup.frac5h;
+        base.fracWeekly = savedGroup.fracWeekly;
+        base.ts5h = savedGroup.ts5h;
+        base.tsWeekly = savedGroup.tsWeekly;
+        base.resetTime5h = savedGroup.resetTime5h;
+        base.resetTimeWeekly = savedGroup.resetTimeWeekly;
+        base.cycleAnchor5hFrac = savedGroup.cycleAnchor5hFrac;
+        base.cycleAnchor5hTokens = savedGroup.cycleAnchor5hTokens;
+        base.cycleAnchor5hCost = savedGroup.cycleAnchor5hCost;
+        base.cycleModel5h = savedGroup.cycleModel5h;
+        base.cycleAnchorWeeklyFrac = savedGroup.cycleAnchorWeeklyFrac;
+        base.cycleAnchorWeeklyTokens = savedGroup.cycleAnchorWeeklyTokens;
+        base.cycleAnchorWeeklyCost = savedGroup.cycleAnchorWeeklyCost;
+        base.cycleModelWeekly = savedGroup.cycleModelWeekly;
+        baselineDirty = true;
+      } else {
+        base.accountTokens = currentAccountTokens;
+        base.base5hTokens = currentAccountTokens;
+        base.baseWeeklyTokens = currentAccountTokens;
+        base.base5hCost = currentAccountCost;
+        base.baseWeeklyCost = currentAccountCost;
+        base.frac5h = frac5h;
+        base.fracWeekly = fracWeekly;
+        base.ts5h = nowMs;
+        base.tsWeekly = nowMs;
+        base.resetTime5h = resetTime5h;
+        base.resetTimeWeekly = resetTimeWeekly;
+        base.cycleAnchor5hFrac = frac5h;
+        base.cycleAnchor5hTokens = currentAccountTokens;
+        base.cycleAnchor5hCost = currentAccountCost;
+        base.cycleModel5h = modelFamily;
+        base.cycleAnchorWeeklyFrac = fracWeekly;
+        base.cycleAnchorWeeklyTokens = currentAccountTokens;
+        base.cycleAnchorWeeklyCost = currentAccountCost;
+        base.cycleModelWeekly = modelFamily;
+        this.saveBaselines();
+        return;
+      }
     }
     if (activeGroupId && !base.activeGroupId) {
       base.activeGroupId = activeGroupId;
@@ -2192,6 +2608,13 @@ export class QuotaTracker {
       base.cycleModel5h = modelFamily;
       baselineDirty = true;
     }
+    if (typeof base.frac5h === 'number' && typeof base.cycleAnchor5hFrac !== 'number') {
+      base.cycleAnchor5hFrac = base.frac5h;
+      base.cycleAnchor5hTokens = base.base5hTokens;
+      base.cycleAnchor5hCost = base.base5hCost;
+      base.cycleModel5h = modelFamily;
+      baselineDirty = true;
+    }
     if (typeof base.fracWeekly !== 'number' && typeof fracWeekly === 'number') {
       base.fracWeekly = fracWeekly;
       base.baseWeeklyTokens = currentAccountTokens;
@@ -2201,6 +2624,13 @@ export class QuotaTracker {
       base.cycleAnchorWeeklyFrac = fracWeekly;
       base.cycleAnchorWeeklyTokens = currentAccountTokens;
       base.cycleAnchorWeeklyCost = currentAccountCost;
+      base.cycleModelWeekly = modelFamily;
+      baselineDirty = true;
+    }
+    if (typeof base.fracWeekly === 'number' && typeof base.cycleAnchorWeeklyFrac !== 'number') {
+      base.cycleAnchorWeeklyFrac = base.fracWeekly;
+      base.cycleAnchorWeeklyTokens = base.baseWeeklyTokens;
+      base.cycleAnchorWeeklyCost = base.baseWeeklyCost;
       base.cycleModelWeekly = modelFamily;
       baselineDirty = true;
     }
@@ -2463,6 +2893,58 @@ export class QuotaTracker {
       ...this.resolveGroupCalibrationView(existingRecord, activeGroupId)
     };
     const effectiveModelFamily = normalizeQuotaModelFamily(effectiveModelId);
+
+    const hasTaggedResetSamplesForWindow = (win: '5h' | 'weekly'): boolean => {
+      const hasCycle = Boolean(
+        record.recentCycles?.some(
+          (c) =>
+            c.windowType === win &&
+            (!activeGroupId || !c.groupName || normalizeQuotaGroupKey(c.groupName) === groupKey)
+        )
+      );
+      if (hasCycle) return true;
+      return Boolean(
+        record.recentTransitions?.some(
+          (t) =>
+            t.windowType === win &&
+            Boolean(t.resetTime) &&
+            (!activeGroupId || !t.groupName || normalizeQuotaGroupKey(t.groupName) === groupKey)
+        )
+      );
+    };
+
+    const hasMatchingBucketSample = (win: '5h' | 'weekly', targetReset: string): boolean => {
+      const cycleMatch = Boolean(
+        record.recentCycles?.some(
+          (c) =>
+            c.windowType === win &&
+            (!activeGroupId || !c.groupName || normalizeQuotaGroupKey(c.groupName) === groupKey) &&
+            isSameQuotaBucketResetTime(c.resetTime, targetReset)
+        )
+      );
+      if (cycleMatch) return true;
+      return Boolean(
+        record.recentTransitions?.some(
+          (t) =>
+            t.windowType === win &&
+            (!activeGroupId || !t.groupName || normalizeQuotaGroupKey(t.groupName) === groupKey) &&
+            isSameQuotaBucketResetTime(t.resetTime, targetReset)
+        )
+      );
+    };
+
+    if (resetTime5h && hasTaggedResetSamplesForWindow('5h') && !hasMatchingBucketSample('5h', resetTime5h)) {
+      groupRec.fiveHourTokens = undefined;
+      groupRec.fiveHourCost = undefined;
+    }
+    if (
+      resetTimeWeekly &&
+      hasTaggedResetSamplesForWindow('weekly') &&
+      !hasMatchingBucketSample('weekly', resetTimeWeekly)
+    ) {
+      groupRec.sevenDayTokens = undefined;
+      groupRec.sevenDayCost = undefined;
+    }
 
     if (!this.readOnlyStorage && !isMirrorOnly) {
       const updated5h = this.enforceWindowPhysicalLowerBound({
