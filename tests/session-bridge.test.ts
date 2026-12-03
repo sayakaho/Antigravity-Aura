@@ -295,7 +295,9 @@ describe('SessionBridgeService & AuraMcpServer', () => {
     expect(listToolsRes.result.tools.map((t: any) => t.name)).toEqual([
       'list_harness_sessions',
       'search_harness_sessions',
-      'read_harness_session'
+      'read_harness_session',
+      'send_to_harness',
+      'get_harness_task'
     ]);
 
     const readToolRes = (await mcp.handleMessage({

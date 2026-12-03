@@ -84,21 +84,26 @@ export const antigravityPluginTarget: HarnessPluginTarget = {
     const ccSkillMarkdown = `---
 name: cc
 description: >-
-  Browse, search, and read Claude Code conversations from Antigravity. Use when the
+  Browse, search, read, and message Claude Code sessions from Antigravity. Use when the
   user invokes /cc, references <referenced_conversation harness="claude_code" ...>,
-  or asks about previous Claude Code sessions, decisions, or tool results.
+  asks about previous Claude Code sessions, or asks to dispatch/continue work in Claude Code.
 ---
 
 # Cross-Harness Bridge: Claude Code (\`/cc\`)
 
-Use the \`aura-bridge\` MCP tools to inspect Claude Code sessions on-the-fly as Compact JSONL (no markdown disk files):
+Use the \`aura-bridge\` MCP tools to inspect or collaborate with Claude Code sessions:
 
 1. **List recent sessions**: call \`list_harness_sessions({ harness: "claude_code", project? })\`.
 2. **Search by topic, file, or error**: call \`search_harness_sessions({ query, harness: "claude_code", project? })\` to find matching session IDs and hit turn numbers.
 3. **Read a conversation**: call \`read_harness_session({ session_id, harness: "claude_code", detail: "compact" })\`.
    - Start with \`detail: "compact"\`.
-   - If a turn contains \`truncated_fields\` (e.g. \`["text"]\` or \`["tool_results"]\`) and you need the exact details, call \`read_harness_session({ session_id, harness: "claude_code", detail: "turns", start_turn, end_turn })\` or \`detail: "full_turn", turn\`.
+   - If a turn contains \`truncated_fields\` (e.g. \`["text"]\` or \`["tool_results"]\`) and you need exact details, call \`read_harness_session({ session_id, harness: "claude_code", detail: "turns", start_turn, end_turn })\` or \`detail: "full_turn", turn\`.
    - When a user prompt contains \`<referenced_conversation harness="claude_code" session_id="..." />\`, immediately read that \`session_id\` before answering.
+4. **Send / resume a task in Claude Code**:
+   - **Continue an existing session**: call \`send_to_harness({ harness: "claude-code", session_id, prompt, permission_mode?, model? })\`.
+   - **Start a new session**: omit \`session_id\` and pass \`cwd\` + \`prompt\`.
+   - When \`permission_mode\` or \`model\` are omitted, \`send_to_harness\` inherits the target session's recorded mode & model when resuming (falling back to the user's Claude Code settings for new sessions or missing fields). Only pass explicit values when overriding.
+   - If status is \`"running"\`, poll with \`get_harness_task({ task_id, wait_sec: 25 })\` until completed.
 `;
 
     return [

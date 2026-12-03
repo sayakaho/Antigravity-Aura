@@ -16,6 +16,7 @@ import type { GlobalAnalyticsEngine } from './analytics-engine';
 import { AuraMcpServer } from './mcp-server';
 import { ASSETS_DIR, EMBEDDED_ASSETS, HERE, readTextSafe } from './paths';
 import { SessionBridgeService } from './session-bridge';
+import { SessionMessengerService } from './session-messenger';
 
 export interface WebRouteResponseCtor {
   new (
@@ -615,7 +616,8 @@ export function registerWebAndRequestRoutes(
   const bridgeService = new SessionBridgeService({
     adapters: analyticsEngine.getRegistry().listAdapters()
   });
-  const mcpServer = new AuraMcpServer({ bridge: bridgeService });
+  const messengerService = new SessionMessengerService({ bridge: bridgeService });
+  const mcpServer = new AuraMcpServer({ bridge: bridgeService, messenger: messengerService });
 
   app.api(
     '/api/bridge/sessions',
@@ -687,6 +689,57 @@ export function registerWebAndRequestRoutes(
           });
         }
         return { ok: true, data: result };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'GET'
+  );
+
+  app.api(
+    '/api/bridge/send',
+    async (data?: Record<string, unknown>) => {
+      try {
+        const prompt = parseOptionalStr(data?.prompt) || '';
+        if (!prompt) {
+          return { ok: false, error: 'Missing prompt parameter' };
+        }
+        const snap = await messengerService.send({
+          harness: parseOptionalStr(data?.harness),
+          prompt,
+          sessionId: parseOptionalStr(data?.sessionId) || parseOptionalStr(data?.session_id),
+          cwd: parseOptionalStr(data?.cwd),
+          permissionMode:
+            parseOptionalStr(data?.permissionMode) || parseOptionalStr(data?.permission_mode),
+          model: parseOptionalStr(data?.model),
+          waitSec: parseOptionalInt(data?.waitSec) ?? parseOptionalInt(data?.wait_sec),
+          force: data?.force === true || data?.force === 'true' || data?.force === '1'
+        });
+        return { ok: snap.status !== 'error', data: snap, ...(snap.error ? { error: snap.error } : {}) };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+    'POST'
+  );
+
+  app.api(
+    '/api/bridge/task',
+    async (data?: Record<string, unknown>) => {
+      try {
+        const taskId = parseOptionalStr(data?.taskId) || parseOptionalStr(data?.task_id) || '';
+        if (!taskId) {
+          return { ok: false, error: 'Missing taskId parameter' };
+        }
+        const waitSec = parseOptionalInt(data?.waitSec) ?? parseOptionalInt(data?.wait_sec);
+        const snap = await messengerService.getTask(taskId, waitSec);
+        if (!snap) {
+          return new ResponseCtor(JSON.stringify({ ok: false, error: 'Task not found' }), {
+            contentType: 'application/json',
+            status: 404
+          });
+        }
+        return { ok: true, data: snap };
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }

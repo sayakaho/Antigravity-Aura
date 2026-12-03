@@ -1,4 +1,5 @@
 import type { SessionBridgeService } from './session-bridge';
+import { SessionMessengerService, type HarnessTaskSnapshot } from './session-messenger';
 
 export interface JsonRpcRequest {
   jsonrpc?: string;
@@ -20,6 +21,7 @@ export interface JsonRpcResponse {
 
 export interface AuraMcpServerOptions {
   bridge: SessionBridgeService;
+  messenger?: SessionMessengerService;
   version?: string;
 }
 
@@ -159,18 +161,119 @@ const TOOL_DEFINITIONS = [
         }
       }
     }
+  },
+  {
+    name: 'send_to_harness',
+    description:
+      'Dispatch a prompt to an external harness CLI session (currently Claude Code via `claude -p`). Omit session_id to start a new session, or pass session_id to resume an existing Claude Code session. Waits up to wait_sec (default 25s) and returns completed output or a running task_id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        harness: {
+          type: 'string',
+          enum: ['claude-code', 'claude_code'],
+          description: 'Target harness (currently supports "claude-code", default "claude-code").'
+        },
+        prompt: {
+          type: 'string',
+          description: 'Prompt text to send to the target harness.'
+        },
+        session_id: {
+          type: 'string',
+          description:
+            'Existing Claude Code session ID (or unique prefix) to resume. Omit to create a new session.'
+        },
+        cwd: {
+          type: 'string',
+          description:
+            'Working directory for the session. Defaults to the session project path when resuming, or the server cwd for new sessions.'
+        },
+        permission_mode: {
+          type: 'string',
+          enum: [
+            'inherit',
+            'plan',
+            'accept_edits',
+            'auto',
+            'dontAsk',
+            'bypass_permissions',
+            'manual'
+          ],
+          description:
+            'Optional permission mode override. Omit or pass "inherit" to inherit the target session permission mode (when resuming) or user Claude Code settings.'
+        },
+        model: {
+          type: 'string',
+          description:
+            'Optional model override passed via --model. Omit or pass "inherit" to inherit the target session model (when resuming) or user Claude Code settings.'
+        },
+        wait_sec: {
+          type: 'number',
+          description: 'Seconds to wait synchronously before returning a running task_id (0..55, default 25).'
+        },
+        force: {
+          type: 'boolean',
+          description:
+            'Bypass the recent external modification guard when resuming a recently active session (default false).'
+        }
+      },
+      required: ['prompt']
+    }
+  },
+  {
+    name: 'get_harness_task',
+    description:
+      'Poll or wait for a cross-harness task started by send_to_harness.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: {
+          type: 'string',
+          description: 'Task ID returned by send_to_harness.'
+        },
+        wait_sec: {
+          type: 'number',
+          description: 'Optional long-poll wait in seconds (0..55, default 0).'
+        }
+      },
+      required: ['task_id']
+    }
   }
 ] as const;
 
+function formatTaskSnapshot(snap: HarnessTaskSnapshot): Record<string, unknown> {
+  return {
+    task_id: snap.taskId,
+    status: snap.status,
+    harness: snap.harness,
+    mode: snap.mode,
+    ...(snap.sessionId ? { session_id: snap.sessionId } : {}),
+    cwd: snap.cwd,
+    permission_mode: snap.permissionMode,
+    ...(snap.model ? { model: snap.model } : {}),
+    reply_text: snap.replyText,
+    tools_used: snap.toolsUsed,
+    ...(snap.numTurns !== undefined ? { num_turns: snap.numTurns } : {}),
+    ...(snap.durationMs !== undefined ? { duration_ms: snap.durationMs } : {}),
+    ...(snap.costUsd !== undefined ? { cost_usd: snap.costUsd } : {}),
+    ...(snap.error ? { error: snap.error } : {}),
+    started_at: snap.startedAt,
+    ...(snap.finishedAt ? { finished_at: snap.finishedAt } : {})
+  };
+}
+
 /**
- * Transport-agnostic JSON-RPC 2.0 MCP server exposing cross-harness session discovery and Compact JSONL reading.
+ * Transport-agnostic JSON-RPC 2.0 MCP server exposing cross-harness session discovery,
+ * Compact JSONL reading, and cross-harness prompt dispatch.
  */
 export class AuraMcpServer {
   private readonly bridge: SessionBridgeService;
+  private readonly messenger: SessionMessengerService;
   private readonly version: string;
 
   constructor(options: AuraMcpServerOptions) {
     this.bridge = options.bridge;
+    this.messenger = options.messenger ?? new SessionMessengerService({ bridge: this.bridge });
     this.version = options.version || '0.5.2';
   }
 
@@ -222,7 +325,7 @@ export class AuraMcpServer {
           result = { tools: TOOL_DEFINITIONS };
           break;
         case 'tools/call':
-          result = this.handleToolCall(params);
+          result = await this.handleToolCall(params);
           break;
         case 'resources/list':
           result = this.handleResourcesList();
@@ -250,7 +353,7 @@ export class AuraMcpServer {
     }
   }
 
-  private handleToolCall(params: Record<string, unknown>) {
+  private async handleToolCall(params: Record<string, unknown>) {
     const name = asOptionalStr(params.name);
     const args =
       params.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)
@@ -328,6 +431,46 @@ export class AuraMcpServer {
         return makeToolResult(`Session not found: ${sessionId}`, true);
       }
       return makeToolResult(res.jsonl);
+    }
+
+    if (name === 'send_to_harness') {
+      const prompt = asOptionalStr(args.prompt);
+      if (!prompt) {
+        return makeToolResult('Parameter "prompt" is required.', true);
+      }
+      try {
+        const snap = await this.messenger.send({
+          harness: asOptionalStr(args.harness),
+          prompt,
+          sessionId: asOptionalStr(args.session_id),
+          cwd: asOptionalStr(args.cwd),
+          permissionMode: asOptionalStr(args.permission_mode),
+          model: asOptionalStr(args.model),
+          waitSec: asOptionalInt(args.wait_sec),
+          force: args.force === true
+        });
+        return makeToolResult(
+          JSON.stringify(formatTaskSnapshot(snap), null, 2),
+          snap.status === 'error'
+        );
+      } catch (err) {
+        return makeToolResult(err instanceof Error ? err.message : String(err), true);
+      }
+    }
+
+    if (name === 'get_harness_task') {
+      const taskId = asOptionalStr(args.task_id);
+      if (!taskId) {
+        return makeToolResult('Parameter "task_id" is required.', true);
+      }
+      const snap = await this.messenger.getTask(taskId, asOptionalInt(args.wait_sec));
+      if (!snap) {
+        return makeToolResult(`Task not found: ${taskId}`, true);
+      }
+      return makeToolResult(
+        JSON.stringify(formatTaskSnapshot(snap), null, 2),
+        snap.status === 'error'
+      );
     }
 
     return makeToolResult(`Unknown tool: ${name}`, true);

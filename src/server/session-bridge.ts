@@ -127,7 +127,7 @@ function truncateWithFlag(
   };
 }
 
-function summarizeToolArg(args: unknown): string | undefined {
+export function summarizeToolArg(args: unknown): string | undefined {
   if (!args) return undefined;
   let obj: Record<string, unknown> | null = null;
   if (typeof args === 'string') {
@@ -576,6 +576,18 @@ export class SessionBridgeService {
     if (exact) return exact;
     const prefixMatches = all.filter((x) => x.item.sessionId.startsWith(needle));
     return prefixMatches.length === 1 ? prefixMatches[0] : null;
+  }
+
+  public findSession(
+    sessionId: string,
+    harnessFilter?: string
+  ): (BridgeSessionListItem & { backingPath?: string }) | null {
+    const resolved = this.resolveEntryById(sessionId, harnessFilter);
+    if (!resolved) return null;
+    return {
+      ...resolved.item,
+      backingPath: resolved.entry.backingPath
+    };
   }
 
   private loadTurnsForEntry(
