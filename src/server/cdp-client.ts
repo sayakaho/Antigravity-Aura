@@ -141,6 +141,7 @@ export interface CdpManagerOptions {
   ) => Promise<{ reloaded?: boolean } | void> | { reloaded?: boolean } | void;
   onSessionDbChange?: (cascadeId: string, sig: string) => void;
   onOpenWebConsole?: (opts?: { tab?: string; conversationId?: string }) => Promise<void> | void;
+  onBridgeAction?: (payload: Record<string, unknown>) => Promise<unknown> | unknown;
 }
 
 export async function checkAndTriggerEarlyBootReload(
@@ -197,6 +198,9 @@ export class CdpManager {
     tab?: string;
     conversationId?: string;
   }) => Promise<void> | void;
+  private readonly onBridgeAction?: (
+    payload: Record<string, unknown>
+  ) => Promise<unknown> | unknown;
   private lastDetectedPort: number | null = null;
   private lastGlobalActiveCascadeId = '';
   private latestMetrics: LiveMetricsPayload | null = null;
@@ -210,6 +214,7 @@ export class CdpManager {
     this.onAccountSwitchRequest = options?.onAccountSwitchRequest;
     this.onSessionDbChange = options?.onSessionDbChange;
     this.onOpenWebConsole = options?.onOpenWebConsole;
+    this.onBridgeAction = options?.onBridgeAction;
   }
 
   public getTargetCount(): number {
@@ -688,6 +693,7 @@ export class CdpManager {
           await send('Runtime.addBinding', { name: '__ag_on_session_change' });
           await send('Runtime.addBinding', { name: '__ag_account_action' });
           await send('Runtime.addBinding', { name: '__agOpenWebConsole' });
+          await send('Runtime.addBinding', { name: '__ag_bridge_action' });
           await send('Page.addScriptToEvaluateOnNewDocument', { source: snap.injectScript });
           const ok = await inject();
           const didAutoReload = ok
@@ -858,6 +864,41 @@ export class CdpManager {
                 }
               } catch (openErr) {
                 console.warn('[CdpManager] Failed to parse __agOpenWebConsole payload:', openErr);
+              }
+            } else if (
+              msg.method === 'Runtime.bindingCalled' &&
+              msg.params?.name === '__ag_bridge_action'
+            ) {
+              let reqId = '';
+              try {
+                const actionPayload = JSON.parse(String(msg.params.payload || '{}')) as Record<
+                  string,
+                  unknown
+                >;
+                reqId = typeof actionPayload.reqId === 'string' ? actionPayload.reqId : '';
+                if (!this.onBridgeAction) {
+                  throw new Error('Bridge action handler not configured');
+                }
+                const data = await this.onBridgeAction(actionPayload);
+                await send('Runtime.evaluate', {
+                  expression: `(function(){
+                    if (typeof window.__ag_bridge_response === 'function') {
+                      window.__ag_bridge_response(${JSON.stringify({ reqId, ok: true, data })});
+                    }
+                  })()`,
+                  returnByValue: true
+                }).catch(() => {});
+              } catch (bridgeErr) {
+                const errMsg =
+                  bridgeErr instanceof Error ? bridgeErr.message : String(bridgeErr);
+                await send('Runtime.evaluate', {
+                  expression: `(function(){
+                    if (typeof window.__ag_bridge_response === 'function') {
+                      window.__ag_bridge_response(${JSON.stringify({ reqId, ok: false, error: errMsg })});
+                    }
+                  })()`,
+                  returnByValue: true
+                }).catch(() => {});
               }
             }
           } catch {}

@@ -25,9 +25,27 @@ export interface ActivitySummaryMessages {
   separator: string;
 }
 
+export interface SessionMentionMessages {
+  headerTitle: string;
+  headerHint: string;
+  emptyText: string;
+  loadingText: string;
+  currentWorkspaceBadge: string;
+  turnsLabel: (count: number) => string;
+  insertAction: string;
+  sendAction: string;
+  sendPlaceholder: (title: string) => string;
+  sendSubmit: string;
+  sendBack: string;
+  sendingText: string;
+  sentOk: string;
+  sendFailed: string;
+}
+
 export interface ComponentMessages {
   metricsPillAriaLabel: string;
   activitySummary: ActivitySummaryMessages;
+  sessionMention: SessionMentionMessages;
 }
 
 export interface LocalePackage {

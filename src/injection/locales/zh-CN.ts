@@ -128,6 +128,22 @@ export const zhCN: LocalePackage = {
       otherTools: (n) => n + " 个操作",
       failed: (n) => n + " 次失败",
       separator: "，"
+    },
+    sessionMention: {
+      headerTitle: "Claude Code 对话",
+      headerHint: "Enter 引用 · Tab 发送 · Esc 关闭",
+      emptyText: "未找到匹配的 Claude Code 对话",
+      loadingText: "正在读取 Claude Code 会话...",
+      currentWorkspaceBadge: "当前工作区",
+      turnsLabel: (n) => n + " 轮",
+      insertAction: "引用",
+      sendAction: "直接发送",
+      sendPlaceholder: (title) => `发送消息到「${title}」...`,
+      sendSubmit: "发送",
+      sendBack: "返回列表",
+      sendingText: "正在派发给 Claude Code...",
+      sentOk: "已收到回复",
+      sendFailed: "派发失败"
     }
   },
   translations: {

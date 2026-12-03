@@ -82,6 +82,14 @@ export interface AuraGlobals {
   __agRequestMetrics?: (cascadeId: string) => void;
   __ag_on_session_change?: (cascadeId: string) => void;
   __agOpenWebConsole?: (payload?: string) => void;
+  __ag_bridge_action?: (payload: string) => void;
+  __ag_bridge_response?: (payload: {
+    reqId?: string;
+    ok: boolean;
+    data?: unknown;
+    error?: string;
+  }) => void;
+  __ag_session_mention_cleanup?: (() => void) | null;
   __ag_labs_dev_mode?: boolean;
   __ag_release_channel?: string;
   __ag_is_byoa?: boolean;

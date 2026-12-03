@@ -6,6 +6,7 @@ import { initI18n, restoreAllTranslations } from './i18n';
 import { getLocalePackage } from './locales';
 import { initMetricsCapsule } from './metrics-pill';
 import { initOverviewContext, uninstallOverviewContext } from './overview-context';
+import { initSessionMention, uninstallSessionMention } from './session-mention';
 import { initThemePresetSync } from './theme-preset';
 import { agGlobal } from './types';
 
@@ -73,6 +74,7 @@ function uninstallRuntime(patchVersion: string): void {
 
   uninstallActivitySummary();
   uninstallOverviewContext();
+  uninstallSessionMention();
 
   applyThemeVars({});
   const root = document.documentElement;
@@ -179,6 +181,9 @@ function bootstrap(): void {
 
     // 7. 折叠操作卡片行为摘要
     initActivitySummary(modules.activitySummary !== false, currentLocale);
+
+    // 7b. 输入框 `@cc` 原生 Claude Code 会话选择器浮窗
+    initSessionMention((modules as unknown as { sessionMention?: boolean }).sessionMention !== false, boot.language || 'default');
 
     // 8. 界面汉化与本地化引擎
     const dict = initI18n(modules.i18n === true, currentLocale, boot.i18nDict || {}, selectors.excludeI18n, patchVersion);

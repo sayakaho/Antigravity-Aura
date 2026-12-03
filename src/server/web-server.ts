@@ -253,11 +253,23 @@ export async function startStandaloneWebServer(
   });
 
   const server = createServer((req, res) => {
+    const corsHeaders: Record<string, string> = {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type'
+    };
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, corsHeaders);
+      res.end();
+      return;
+    }
+
     const url = new URL(req.url || '/', webBaseUrl);
     const map = req.method === 'POST' ? postHandlers : req.method === 'GET' ? getHandlers : null;
     const handler = map?.get(url.pathname);
     if (!handler) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.writeHead(404, { 'Content-Type': 'application/json', ...corsHeaders });
       res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       return;
     }
@@ -278,16 +290,17 @@ export async function startStandaloneWebServer(
         const result = await handler(data);
         if (result instanceof StandaloneResponse) {
           res.writeHead(result.status, {
+            ...corsHeaders,
             'Content-Type': result.contentType,
             ...result.headers
           });
           res.end(typeof result.body === 'string' ? result.body : Buffer.from(result.body));
           return;
         }
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders });
         res.end(JSON.stringify(result));
       } catch (err) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(500, { 'Content-Type': 'application/json', ...corsHeaders });
         res.end(
           JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) })
         );

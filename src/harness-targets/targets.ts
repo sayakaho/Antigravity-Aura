@@ -81,15 +81,15 @@ export const antigravityPluginTarget: HarnessPluginTarget = {
       }
     };
 
-    const ccSkillMarkdown = `---
+const ccSkillMarkdown = `---
 name: cc
 description: >-
   Browse, search, read, and message Claude Code sessions from Antigravity. Use when the
-  user invokes /cc, references <referenced_conversation harness="claude_code" ...>,
+  user invokes /cc, mentions @cc[...](session_id) or <referenced_conversation harness="claude_code" ...>,
   asks about previous Claude Code sessions, or asks to dispatch/continue work in Claude Code.
 ---
 
-# Cross-Harness Bridge: Claude Code (\`/cc\`)
+# Cross-Harness Bridge: Claude Code (\`/cc\` & \`@cc\`)
 
 Use the \`aura-bridge\` MCP tools to inspect or collaborate with Claude Code sessions:
 
@@ -98,7 +98,7 @@ Use the \`aura-bridge\` MCP tools to inspect or collaborate with Claude Code ses
 3. **Read a conversation**: call \`read_harness_session({ session_id, harness: "claude_code", detail: "compact" })\`.
    - Start with \`detail: "compact"\`.
    - If a turn contains \`truncated_fields\` (e.g. \`["text"]\` or \`["tool_results"]\`) and you need exact details, call \`read_harness_session({ session_id, harness: "claude_code", detail: "turns", start_turn, end_turn })\` or \`detail: "full_turn", turn\`.
-   - When a user prompt contains \`<referenced_conversation harness="claude_code" session_id="..." />\`, immediately read that \`session_id\` before answering.
+   - When a user prompt contains \`@cc[...](<session_id>)\` or \`<referenced_conversation harness="claude_code" session_id="..." />\`, immediately read that \`session_id\` before answering.
 4. **Send / resume a task in Claude Code**:
    - **Continue an existing session**: call \`send_to_harness({ harness: "claude-code", session_id, prompt, permission_mode?, model? })\`.
    - **Start a new session**: omit \`session_id\` and pass \`cwd\` + \`prompt\`.

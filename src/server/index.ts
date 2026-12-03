@@ -17,6 +17,8 @@ import { restartLanguageServer } from './language-server';
 import { CdpManager } from './cdp-client';
 import { ensureHostCdpReady, type HostHealResult } from './host-healer';
 import { QuotaTracker } from './quota-tracker';
+import { SessionBridgeService } from './session-bridge';
+import { SessionMessengerService } from './session-messenger';
 import {
   getActiveConfig,
   getBundleSnapshot,
@@ -201,6 +203,13 @@ async function executeAccountSwitch(
   }
 }
 
+const sidecarBridgeService = new SessionBridgeService({
+  adapters: analyticsEngine.getRegistry().listAdapters()
+});
+const sidecarMessengerService = new SessionMessengerService({
+  bridge: sidecarBridgeService
+});
+
 cdpManager = new CdpManager({
   accountVault,
   analyticsEngine,
@@ -226,6 +235,79 @@ cdpManager = new CdpManager({
     const query = cid ? `?conversationId=${encodeURIComponent(cid)}` : '';
     const hash = tab ? `#${tab}` : '';
     await openUrlInSystemBrowser(`${baseOrigin}/web/${query}${hash}`);
+  },
+  onBridgeAction: async (payload) => {
+    const action = typeof payload.action === 'string' ? payload.action.trim() : '';
+    if (action === 'sessions') {
+      const query = typeof payload.query === 'string' ? payload.query.trim() : '';
+      const limit =
+        typeof payload.limit === 'number' && Number.isFinite(payload.limit)
+          ? Math.min(30, Math.max(1, Math.floor(payload.limit)))
+          : 20;
+      if (query) {
+        const hits = sidecarBridgeService.searchSessions({
+          query,
+          harness: 'claude-code',
+          limit
+        });
+        return {
+          sessions: hits.map((h) => ({
+            sessionId: h.session.sessionId,
+            title: h.session.title,
+            projectName: h.session.projectName,
+            projectPath: h.session.projectPath,
+            updatedAt: h.session.updatedAt,
+            updatedTs: h.session.updatedTs,
+            turns: h.session.turns,
+            snippet: h.hitTurns[0]?.snippet || ''
+          }))
+        };
+      }
+      const sessions = sidecarBridgeService.listSessions({
+        harness: 'claude-code',
+        limit
+      });
+      return {
+        sessions: sessions.map((s) => ({
+          sessionId: s.sessionId,
+          title: s.title,
+          projectName: s.projectName,
+          projectPath: s.projectPath,
+          updatedAt: s.updatedAt,
+          updatedTs: s.updatedTs,
+          turns: s.turns
+        }))
+      };
+    }
+
+    if (action === 'send') {
+      const prompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
+      if (!prompt) {
+        throw new Error('Missing prompt');
+      }
+      return await sidecarMessengerService.send({
+        harness: 'claude-code',
+        prompt,
+        sessionId: typeof payload.sessionId === 'string' ? payload.sessionId.trim() : undefined,
+        cwd: typeof payload.cwd === 'string' ? payload.cwd.trim() : undefined,
+        permissionMode:
+          typeof payload.permissionMode === 'string' ? payload.permissionMode.trim() : undefined,
+        model: typeof payload.model === 'string' ? payload.model.trim() : undefined,
+        waitSec:
+          typeof payload.waitSec === 'number' && Number.isFinite(payload.waitSec)
+            ? payload.waitSec
+            : 35,
+        force: payload.force === true
+      });
+    }
+
+    if (action === 'task') {
+      const taskId = typeof payload.taskId === 'string' ? payload.taskId.trim() : '';
+      if (!taskId) throw new Error('Missing taskId');
+      return await sidecarMessengerService.getTask(taskId, 20);
+    }
+
+    throw new Error(`Unsupported bridge action: ${action || 'unknown'}`);
   }
 });
 const app = new SidecarApp();
