@@ -2,6 +2,13 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.5.3] - 2026-12-03
+
+### Added
+- **Cross-Harness Session Bridge (`SessionBridgeService` & `AuraMcpServer`)**: Added on-the-fly Compact JSONL projection (zero markdown disk copies) across Antigravity (App & CLI) and Claude Code (CLI & Desktop), progressive drill-down (`compact` / `turns` / `full_turn`), `aura://session/...` MCP resources, and HTTP routes (`/api/bridge/sessions`, `/api/bridge/search`, `/api/bridge/session`, `/mcp`).
+- **Claude Code Prompt Dispatch (`SessionMessengerService`)**: Added `send_to_harness` and `get_harness_task` MCP tools (plus `POST /api/bridge/send` and `GET /api/bridge/task`) supporting both new sessions and resuming existing Claude Code sessions via `claude -p --output-format stream-json`, with automatic inheritance of target session `permissionMode` and model (falling back to user settings), per-session serialization, active-file `mtime` collision protection, `AURA_BRIDGE_DEPTH` recursion guard, and background task continuation.
+- **Per-Harness Plugin Distributions**: Added native `claude-code` build target alongside `antigravity` in `scripts/build.ts`, delivering `/cc` (`skills/cc/SKILL.md`) for Antigravity and `/agy` (`commands/agy.md` + `skills/antigravity-bridge/SKILL.md`) for Claude Code with bundled `mcp/server.mjs`.
+
 ## [0.5.2] - 2026-12-02
 
 ### Fixed
