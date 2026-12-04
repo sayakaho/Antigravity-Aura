@@ -42,10 +42,34 @@ const DIRECT_PROVIDER_PREFIX_RE =
   /^(?:openrouter\/(?:google|anthropic|openai)\/|vertex_ai\/|google\/|models\/|gemini\/|anthropic\.|anthropic\/|openai\/)/i;
 
 const VARIANT_SUFFIX_RE =
-  /(?:\[1m\]|-\d{8}|-(?:thinking|disabled|xhigh|high|medium|low|tiered|sonar|orchestrator|preview|latest|customtools))$/i;
+  /(?:\[1m\]|-\d{6,8}|-(?:thinking|disabled|xhigh|high|medium|low|tiered|sonar|orchestrator|preview|latest|customtools|fast|turbo|alpha|beta|exp))$/i;
 
 const RESELLER_OR_REGIONAL_PREFIX_RE =
   /^(?:databricks|perplexity|github_copilot|azure_ai|bedrock|bedrock_mantle|together_ai|deepinfra|replicate|fireworks_ai|gmi|ovhcloud|sambanova|cerebras|cloudflare|baseten|groq|crusoe|inferenceapis|nebius|oci|scaleway|novita|tensormesh|zerogpu|aiand|sail|wandb|watsonx|openinfer|opencode_go|kyma|dashscope|global|us|eu|au|jp|apac|us-gov)[/.]/i;
+
+const PRICE_TIER_PROTECTED_TOKENS = new Set([
+  'mini',
+  'nano',
+  'micro',
+  'flash',
+  'lite',
+  'pro',
+  'ultra',
+  'max',
+  'plus',
+  'opus',
+  'sonnet',
+  'haiku',
+  'batch',
+  'free',
+  'image',
+  'audio',
+  'realtime',
+  'embedding',
+  'tts',
+  'vision',
+  'coder'
+]);
 
 /**
  * Extracts the active context limit for a model entry from GetAvailableModels.
@@ -121,6 +145,103 @@ function isNodeRuntime(): boolean {
   return typeof process !== 'undefined' && Boolean(process.versions?.node);
 }
 
+function convertDigitHyphensToDots(key: string): string {
+  let cur = key;
+  while (true) {
+    const next = cur.replace(/(\d)-(\d)/g, '$1.$2');
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function stripNonResellerNamespace(
+  rawKey: string
+): { bare: string; vendor: string | null; isTildeAlias: boolean } | null {
+  const fullKey = rawKey.toLowerCase().trim();
+  if (!fullKey || RESELLER_OR_REGIONAL_PREFIX_RE.test(fullKey) || fullKey.includes(':')) {
+    return null;
+  }
+
+  let cur = fullKey.replace(DIRECT_PROVIDER_PREFIX_RE, '');
+  const strippedDirect = cur !== fullKey;
+  if (RESELLER_OR_REGIONAL_PREFIX_RE.test(cur)) {
+    return null;
+  }
+
+  let isTildeAlias = false;
+  let vendor: string | null = null;
+  if (cur.includes('/')) {
+    if (cur.startsWith('~')) {
+      isTildeAlias = true;
+      cur = cur.slice(1);
+    }
+    if (cur.startsWith('openrouter/')) {
+      cur = cur.slice('openrouter/'.length);
+    }
+    if (RESELLER_OR_REGIONAL_PREFIX_RE.test(cur)) {
+      return null;
+    }
+    const slashIdx = cur.indexOf('/');
+    if (slashIdx > 0) {
+      const candidateVendor = cur.slice(0, slashIdx);
+      const rest = cur.slice(slashIdx + 1);
+      if (!rest || rest.includes('/') || RESELLER_OR_REGIONAL_PREFIX_RE.test(rest)) {
+        return null;
+      }
+      vendor = candidateVendor;
+      cur = rest;
+    }
+  }
+
+  if (!cur) return null;
+  if (strippedDirect && !vendor && cur !== fullKey) {
+    return { bare: cur, vendor: null, isTildeAlias };
+  }
+  return { bare: cur, vendor, isTildeAlias };
+}
+
+function insertNormalizedPricingRate(
+  target: Map<string, ModelPricingRates>,
+  priorities: Map<string, number>,
+  rawKey: string,
+  rates: ModelPricingRates,
+  sourceBonus = 0
+): void {
+  const fullKey = rawKey.toLowerCase().trim();
+  if (!fullKey) return;
+
+  const setWithPriority = (k: string, prio: number): void => {
+    if (!k) return;
+    if ((priorities.get(k) ?? -1) < prio) {
+      priorities.set(k, prio);
+      target.set(k, rates);
+    }
+  };
+
+  setWithPriority(fullKey, 100 + sourceBonus);
+
+  const ns = stripNonResellerNamespace(fullKey);
+  if (!ns) return;
+
+  if (ns.bare === fullKey) {
+    setWithPriority(ns.bare, 30 + sourceBonus);
+    return;
+  }
+
+  const basePrio = ns.isTildeAlias ? 0 : DIRECT_PROVIDER_PREFIX_RE.test(fullKey) ? 20 : 10;
+  setWithPriority(ns.bare, basePrio + sourceBonus);
+
+  if (
+    !ns.isTildeAlias &&
+    ns.vendor &&
+    !ns.bare.startsWith(`${ns.vendor}-`) &&
+    !ns.bare.startsWith(ns.vendor)
+  ) {
+    setWithPriority(`${ns.vendor}-${ns.bare}`, 5 + sourceBonus);
+  }
+}
+
 function normalizeDisplaySlug(raw: string): string {
   return raw
     .toLowerCase()
@@ -137,6 +258,17 @@ function pushCandidate(out: string[], seen: Set<string>, key: string): void {
   out.push(k);
 }
 
+function pushWithVersionVariants(out: string[], seen: Set<string>, key: string): void {
+  pushCandidate(out, seen, key);
+  if (key.includes('.')) {
+    pushCandidate(out, seen, key.replace(/\./g, '-'));
+  }
+  const dotted = convertDigitHyphensToDots(key);
+  if (dotted !== key) {
+    pushCandidate(out, seen, dotted);
+  }
+}
+
 function buildPricingCandidateKeys(raw: string): string[] {
   const s = (raw || '').toLowerCase().trim();
   if (!s || s === 'unknown' || s === 'unknown model') return [];
@@ -145,24 +277,22 @@ function buildPricingCandidateKeys(raw: string): string[] {
   const seen = new Set<string>();
 
   const seeds = [s, s.replace(DIRECT_PROVIDER_PREFIX_RE, '')];
+  const ns = stripNonResellerNamespace(s);
+  if (ns?.bare && ns.bare !== s) {
+    seeds.push(ns.bare);
+  }
   const slug = normalizeDisplaySlug(s);
   if (slug) {
     seeds.push(slug);
-    if (slug.includes('.')) {
-      seeds.push(slug.replace(/\./g, '-'));
-    }
   }
 
   for (const seed of seeds) {
-    pushCandidate(out, seen, seed);
+    pushWithVersionVariants(out, seen, seed);
     let cur = seed;
     for (let i = 0; i < 4; i++) {
       const next = cur.replace(VARIANT_SUFFIX_RE, '');
       if (!next || next === cur) break;
-      pushCandidate(out, seen, next);
-      if (next.includes('.')) {
-        pushCandidate(out, seen, next.replace(/\./g, '-'));
-      }
+      pushWithVersionVariants(out, seen, next);
       cur = next;
     }
   }
@@ -170,9 +300,30 @@ function buildPricingCandidateKeys(raw: string): string[] {
   return out;
 }
 
+function normalizeRatesEntry(raw: unknown): ModelPricingRates | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<ModelPricingRates>;
+  if (typeof r.inputRate !== 'number' || typeof r.outputRate !== 'number') return null;
+  if (!Number.isFinite(r.inputRate) || !Number.isFinite(r.outputRate)) return null;
+  return {
+    inputRate: r.inputRate,
+    outputRate: r.outputRate,
+    cacheRate:
+      typeof r.cacheRate === 'number' && Number.isFinite(r.cacheRate)
+        ? r.cacheRate
+        : r.inputRate * 0.1,
+    ...(typeof r.cacheWriteRate === 'number' &&
+    Number.isFinite(r.cacheWriteRate) &&
+    r.cacheWriteRate > 0
+      ? { cacheWriteRate: r.cacheWriteRate }
+      : {})
+  };
+}
+
 export class ModelPricingRegistry {
   private static instance: ModelPricingRegistry;
   private pricingCache = new Map<string, ModelPricingRates>();
+  private pricingVersion = 1;
   private metadata: ModelPricingMetadata = {
     source: 'fallback',
     lastUpdated: 0,
@@ -273,8 +424,13 @@ export class ModelPricingRegistry {
       this.contextLimitIds = nextIds;
       this.displayNameLimits = nextDisplayNames.sort((a, b) => b.key.length - a.key.length);
       this.modelsLoaded = true;
+      this.pricingVersion++;
     }
     return ingested > 0;
+  }
+
+  public getVersion(): number {
+    return this.pricingVersion;
   }
 
   public getModelDisplayName(identifiers: Array<string | undefined>): string | null {
@@ -379,25 +535,18 @@ export class ModelPricingRegistry {
         const raw = fs.readFileSync(this.storagePath, 'utf8');
         const parsed = JSON.parse(raw);
         if (parsed?.cacheVersion === PRICING_CACHE_VERSION && parsed?.rates && typeof parsed.rates === 'object') {
+          const priorities = new Map<string, number>();
           for (const [k, v] of Object.entries(parsed.rates)) {
-            if (v && typeof v === 'object') {
-              const r = v as Partial<ModelPricingRates>;
-              if (typeof r.inputRate === 'number' && typeof r.outputRate === 'number') {
-                this.pricingCache.set(k.toLowerCase(), {
-                  inputRate: r.inputRate,
-                  outputRate: r.outputRate,
-                  cacheRate: typeof r.cacheRate === 'number' ? r.cacheRate : r.inputRate * 0.1,
-                  ...(typeof r.cacheWriteRate === 'number' && r.cacheWriteRate > 0
-                    ? { cacheWriteRate: r.cacheWriteRate }
-                    : {})
-                });
-              }
+            const normalized = normalizeRatesEntry(v);
+            if (normalized) {
+              insertNormalizedPricingRate(this.pricingCache, priorities, k, normalized, 0);
             }
           }
           if (this.pricingCache.size > 0) {
             this.metadata.source = 'cache';
             this.metadata.lastUpdated = parsed.lastUpdated || Date.now();
             this.metadata.modelCount = this.pricingCache.size;
+            this.pricingVersion++;
           }
         }
         if (Array.isArray(parsed?.availableModelIds) && parsed.availableModelIds.length > 0) {
@@ -500,6 +649,7 @@ export class ModelPricingRegistry {
           this.metadata.source = 'online';
           this.metadata.lastUpdated = Date.now();
           this.metadata.modelCount = this.pricingCache.size;
+          this.pricingVersion++;
           this.saveToCache();
         }
         return success;
@@ -512,28 +662,7 @@ export class ModelPricingRegistry {
     return this.inFlightFetch;
   }
 
-  private async performOnlineFetch(): Promise<boolean> {
-    const nextRates = new Map<string, ModelPricingRates>();
-    const barePriority = new Map<string, number>();
-
-    const recordRate = (rawKey: string, rates: ModelPricingRates): void => {
-      const fullKey = rawKey.toLowerCase().trim();
-      if (!fullKey) return;
-      nextRates.set(fullKey, rates);
-
-      // Only canonical bare keys and direct provider prefixes populate bare lookup keys
-      // so reseller/regional entries (databricks/, bedrock/, us., etc.) never override primary rates.
-      if (!RESELLER_OR_REGIONAL_PREFIX_RE.test(fullKey) && !fullKey.includes(':')) {
-        const cleanKey = fullKey.replace(DIRECT_PROVIDER_PREFIX_RE, '');
-        const prio = cleanKey === fullKey ? 2 : 1;
-        if (cleanKey && (!barePriority.has(cleanKey) || barePriority.get(cleanKey)! < prio)) {
-          barePriority.set(cleanKey, prio);
-          nextRates.set(cleanKey, rates);
-        }
-      }
-    };
-
-    // Primary: LiteLLM model pricing JSON
+  private async fetchLiteLlmEntries(): Promise<Array<[string, ModelPricingRates]>> {
     try {
       const url =
         'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
@@ -542,42 +671,41 @@ export class ModelPricingRegistry {
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
-      if (res.ok) {
-        const data = (await res.json()) as Record<string, any>;
-        let parsedCount = 0;
-        for (const [rawKey, entry] of Object.entries(data)) {
-          if (!entry || typeof entry !== 'object') continue;
-          const inCost = (Number(entry.input_cost_per_token) || 0) * 1e6;
-          const outCost = (Number(entry.output_cost_per_token) || 0) * 1e6;
-          const cacheCost = Number.isFinite(entry.cache_read_input_token_cost)
-            ? Number(entry.cache_read_input_token_cost) * 1e6
-            : inCost * 0.1;
-          const cacheWriteCost = Number.isFinite(entry.cache_creation_input_token_cost)
-            ? Number(entry.cache_creation_input_token_cost) * 1e6
-            : undefined;
+      if (!res.ok) return [];
+      const data = (await res.json()) as Record<string, any>;
+      const entries: Array<[string, ModelPricingRates]> = [];
+      for (const [rawKey, entry] of Object.entries(data)) {
+        if (!entry || typeof entry !== 'object') continue;
+        const inCost = (Number(entry.input_cost_per_token) || 0) * 1e6;
+        const outCost = (Number(entry.output_cost_per_token) || 0) * 1e6;
+        if (inCost <= 0 && outCost <= 0) continue;
 
-          if (inCost > 0 || outCost > 0) {
-            recordRate(rawKey, {
-              inputRate: Math.round(inCost * 1000) / 1000,
-              outputRate: Math.round(outCost * 1000) / 1000,
-              cacheRate: Math.round(cacheCost * 1000) / 1000,
-              ...(cacheWriteCost !== undefined
-                ? { cacheWriteRate: Math.round(cacheWriteCost * 1000) / 1000 }
-                : {})
-            });
-            parsedCount++;
+        const cacheCost = Number.isFinite(entry.cache_read_input_token_cost)
+          ? Number(entry.cache_read_input_token_cost) * 1e6
+          : inCost * 0.1;
+        const cacheWriteCost = Number.isFinite(entry.cache_creation_input_token_cost)
+          ? Number(entry.cache_creation_input_token_cost) * 1e6
+          : undefined;
+
+        entries.push([
+          rawKey,
+          {
+            inputRate: Math.round(inCost * 1000) / 1000,
+            outputRate: Math.round(outCost * 1000) / 1000,
+            cacheRate: Math.round(cacheCost * 1000) / 1000,
+            ...(cacheWriteCost !== undefined
+              ? { cacheWriteRate: Math.round(cacheWriteCost * 1000) / 1000 }
+              : {})
           }
-        }
-        if (parsedCount > 50) {
-          this.pricingCache = nextRates;
-          return true;
-        }
+        ]);
       }
+      return entries.length > 50 ? entries : [];
     } catch {
-      // Fall through to secondary
+      return [];
     }
+  }
 
-    // Secondary: OpenRouter public models endpoint
+  private async fetchOpenRouterEntries(): Promise<Array<[string, ModelPricingRates]>> {
     try {
       const url = 'https://openrouter.ai/api/v1/models';
       const controller = new AbortController();
@@ -585,35 +713,90 @@ export class ModelPricingRegistry {
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
-      if (res.ok) {
-        const data = (await res.json()) as { data?: Array<{ id: string; pricing?: any }> };
-        let parsedCount = 0;
-        for (const m of data.data || []) {
-          const inCost = (Number(m.pricing?.prompt) || 0) * 1e6;
-          const outCost = (Number(m.pricing?.completion) || 0) * 1e6;
-          const cacheCost = (Number(m.pricing?.input_cache_read) || 0) * 1e6;
-          if (inCost > 0 || outCost > 0) {
-            recordRate(m.id, {
-              inputRate: Math.round(inCost * 1000) / 1000,
-              outputRate: Math.round(outCost * 1000) / 1000,
-              cacheRate:
-                cacheCost > 0
-                  ? Math.round(cacheCost * 1000) / 1000
-                  : Math.round(inCost * 0.1 * 1000) / 1000
-            });
-            parsedCount++;
+      if (!res.ok) return [];
+      const data = (await res.json()) as { data?: Array<{ id: string; pricing?: any }> };
+      const entries: Array<[string, ModelPricingRates]> = [];
+      for (const m of data.data || []) {
+        const inCost = (Number(m.pricing?.prompt) || 0) * 1e6;
+        const outCost = (Number(m.pricing?.completion) || 0) * 1e6;
+        if (inCost <= 0 && outCost <= 0) continue;
+
+        const cacheCost = (Number(m.pricing?.input_cache_read) || 0) * 1e6;
+        const cacheWriteRaw = Number(m.pricing?.input_cache_write);
+        const cacheWriteCost =
+          Number.isFinite(cacheWriteRaw) && cacheWriteRaw > 0 ? cacheWriteRaw * 1e6 : undefined;
+        entries.push([
+          m.id,
+          {
+            inputRate: Math.round(inCost * 1000) / 1000,
+            outputRate: Math.round(outCost * 1000) / 1000,
+            cacheRate:
+              cacheCost > 0
+                ? Math.round(cacheCost * 1000) / 1000
+                : Math.round(inCost * 0.1 * 1000) / 1000,
+            ...(cacheWriteCost !== undefined
+              ? { cacheWriteRate: Math.round(cacheWriteCost * 1000) / 1000 }
+              : {})
           }
-        }
-        if (parsedCount > 20) {
-          this.pricingCache = nextRates;
-          return true;
-        }
+        ]);
       }
+      return entries.length > 20 ? entries : [];
     } catch {
-      // Both online fetches failed; fallback remains active
+      return [];
+    }
+  }
+
+  private async performOnlineFetch(): Promise<boolean> {
+    const [liteLlmRes, openRouterRes] = await Promise.allSettled([
+      this.fetchLiteLlmEntries(),
+      this.fetchOpenRouterEntries()
+    ]);
+
+    const liteLlmEntries = liteLlmRes.status === 'fulfilled' ? liteLlmRes.value : [];
+    const openRouterEntries = openRouterRes.status === 'fulfilled' ? openRouterRes.value : [];
+    if (liteLlmEntries.length === 0 && openRouterEntries.length === 0) {
+      return false;
     }
 
-    return false;
+    const nextRates = new Map<string, ModelPricingRates>();
+    const priorities = new Map<string, number>();
+
+    for (const [rawKey, rates] of openRouterEntries) {
+      insertNormalizedPricingRate(nextRates, priorities, rawKey, rates, 0);
+    }
+    for (const [rawKey, rates] of liteLlmEntries) {
+      insertNormalizedPricingRate(nextRates, priorities, rawKey, rates, 2);
+    }
+
+    if (nextRates.size === 0) {
+      return false;
+    }
+    this.pricingCache = nextRates;
+    return true;
+  }
+
+  private resolveDynamicCacheVariant(candidates: string[]): ModelPricingRates | null {
+    const tried = new Set<string>(candidates);
+    for (const base of candidates) {
+      if (base.includes('/')) continue;
+      let tokens = base.split('-').filter(Boolean);
+      for (let step = 0; step < 2 && tokens.length >= 3; step++) {
+        const last = tokens[tokens.length - 1];
+        if (PRICE_TIER_PROTECTED_TOKENS.has(last) || /^(?:v?\d{1,2}|[a-z]\d)$/i.test(last)) {
+          break;
+        }
+        tokens = tokens.slice(0, -1);
+        const parent = tokens.join('-');
+        const dotted = convertDigitHyphensToDots(parent);
+        for (const variant of [parent, dotted]) {
+          if (!variant || tried.has(variant)) continue;
+          tried.add(variant);
+          const matched = this.pricingCache.get(variant);
+          if (matched) return matched;
+        }
+      }
+    }
+    return null;
   }
 
   private lookupCacheOrFallback(key: string): ModelPricingRates | undefined {
@@ -632,6 +815,9 @@ export class ModelPricingRegistry {
       const fb = FALLBACK_MODEL_PRICING[c];
       if (fb && (fb.inputRate > 0 || fb.outputRate > 0)) return fb;
     }
+
+    const dynamicMatch = this.resolveDynamicCacheVariant(candidates);
+    if (dynamicMatch) return dynamicMatch;
 
     const s = candidates[0];
     if (s.includes('gemini')) {
@@ -789,25 +975,16 @@ export class ModelPricingRegistry {
     let applied = false;
     if (snapshot.rates && typeof snapshot.rates === 'object') {
       const next = new Map<string, ModelPricingRates>();
+      const priorities = new Map<string, number>();
       for (const [k, v] of Object.entries(snapshot.rates)) {
-        if (
-          v &&
-          typeof v === 'object' &&
-          typeof v.inputRate === 'number' &&
-          typeof v.outputRate === 'number'
-        ) {
-          next.set(k.toLowerCase(), {
-            inputRate: v.inputRate,
-            outputRate: v.outputRate,
-            cacheRate: typeof v.cacheRate === 'number' ? v.cacheRate : v.inputRate * 0.1,
-            ...(typeof v.cacheWriteRate === 'number' && v.cacheWriteRate > 0
-              ? { cacheWriteRate: v.cacheWriteRate }
-              : {})
-          });
+        const normalized = normalizeRatesEntry(v);
+        if (normalized) {
+          insertNormalizedPricingRate(next, priorities, k, normalized, 0);
         }
       }
       if (next.size > 0) {
         this.pricingCache = next;
+        this.pricingVersion++;
         applied = true;
       }
     }

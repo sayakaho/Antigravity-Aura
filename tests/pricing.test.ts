@@ -1,4 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   getModelPricingRates,
   getPricingTooltipHtml,
@@ -158,4 +161,60 @@ describe('ModelPricingRegistry & Dynamic Online Rates', () => {
       expect(['fallback', 'cache']).toContain(metaAfter.source);
     }
   }, 15000);
+
+  test('automatically strips arbitrary non-reseller vendor namespaces from disk cache and protects price tiers', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-pricing-test-'));
+    try {
+      const cachePath = path.join(tmpDir, 'model_pricing_cache.json');
+      fs.writeFileSync(
+        cachePath,
+        JSON.stringify({
+          cacheVersion: 2,
+          source: 'online',
+          lastUpdated: Date.now(),
+          rates: {
+            'minimax/minimax-m4': { inputRate: 0.8, outputRate: 3.1, cacheRate: 0.05 },
+            'z-ai/glm-5.4': { inputRate: 1.4, outputRate: 4.4, cacheRate: 0.26 },
+            '~google/gemini-hydrogen-latest': { inputRate: 9.9, outputRate: 9.9, cacheRate: 0.9 },
+            'google/gemini-hydrogen-latest': { inputRate: 1.5, outputRate: 7.5, cacheRate: 0.075 },
+            'bedrock/minimax-m4': { inputRate: 88, outputRate: 88, cacheRate: 8 }
+          }
+        }),
+        'utf8'
+      );
+
+      const registry = new ModelPricingRegistry(tmpDir, { skipBackgroundFetch: true });
+
+      const m4 = registry.getModelPricingRates('minimax-m4', 'Minimax M4');
+      expect(m4.inputRate).toBe(0.8);
+      expect(m4.outputRate).toBe(3.1);
+      expect(m4.cacheRate).toBe(0.05);
+
+      const m4Thinking = registry.getModelPricingRates('minimax-m4-thinking');
+      expect(m4Thinking.inputRate).toBe(0.8);
+
+      const m4Experimental = registry.getModelPricingRates('minimax-m4-experimental');
+      expect(m4Experimental.inputRate).toBe(0.8);
+
+      // Tier keywords like -flash must not fall back to the base model's rate
+      const m4Flash = registry.getModelPricingRates('minimax-m4-flash');
+      expect(m4Flash.inputRate).toBe(0);
+
+      // Dot <-> hyphen version normalization
+      const glmHyphen = registry.getModelPricingRates('glm-5-4');
+      expect(glmHyphen.inputRate).toBe(1.4);
+
+      // Official vendor/model overrides ~vendor/model alias
+      const hydrogen = registry.getModelPricingRates('gemini-hydrogen-latest');
+      expect(hydrogen.inputRate).toBe(1.5);
+
+      // Snapshot exports normalized bare keys without leaking reseller entries
+      const snapshot = registry.exportSnapshot(['minimax-m4']);
+      expect(snapshot.rates['minimax-m4']?.inputRate).toBe(0.8);
+      expect(snapshot.rates['glm-5.4']?.inputRate).toBe(1.4);
+      expect(snapshot.rates['bedrock/minimax-m4']).toBeUndefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
