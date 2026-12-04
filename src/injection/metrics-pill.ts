@@ -77,10 +77,14 @@ export function openWebSessionFromCapsule(explicitCid?: string): void {
   if (typeof agGlobal.__agOpenWebConsole === 'function') {
     try {
       agGlobal.__agOpenWebConsole(
-        JSON.stringify({
-          tab: 'sessions',
-          ...(conversationId ? { conversationId } : {})
-        })
+        JSON.stringify(
+          conversationId
+            ? {
+                tab: 'sessions',
+                conversationId
+              }
+            : {}
+        )
       );
       return;
     } catch {
@@ -88,7 +92,7 @@ export function openWebSessionFromCapsule(explicitCid?: string): void {
     }
   }
 
-  const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}#sessions` : '#sessions';
+  const query = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}#sessions` : '';
   try {
     window.open?.(`http://127.0.0.1:51980/web/${query}`, '_blank', 'noopener');
   } catch {}

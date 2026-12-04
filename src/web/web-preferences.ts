@@ -1,3 +1,4 @@
+export type WebTab = 'overview' | 'requests' | 'sessions' | 'preferences';
 export type DefaultLandingTab = 'last' | 'overview' | 'requests' | 'sessions';
 export type DefaultOverviewRange = 'session' | 'today' | 'last-7-days' | 'last-30-days' | 'all-time';
 export type PollIntervalMs = 1500 | 2500 | 5000 | 10000;
@@ -33,6 +34,7 @@ export const DEFAULT_WEB_PREFERENCES: WebPreferences = {
   snapshotMaxRequests: 10000
 };
 
+const VALID_WEB_TABS = new Set<WebTab>(['overview', 'requests', 'sessions', 'preferences']);
 const VALID_TABS = new Set<DefaultLandingTab>(['last', 'overview', 'requests', 'sessions']);
 const VALID_RANGES = new Set<DefaultOverviewRange>([
   'session',
@@ -43,6 +45,80 @@ const VALID_RANGES = new Set<DefaultOverviewRange>([
 ]);
 const VALID_POLL_INTERVALS = new Set<PollIntervalMs>([1500, 2500, 5000, 10000]);
 const VALID_SNAPSHOT_LIMITS = new Set<SnapshotMaxRequests>([2500, 10000, 25000, 50000]);
+
+export function isValidWebTab(value: unknown): value is WebTab {
+  return typeof value === 'string' && VALID_WEB_TABS.has(value as WebTab);
+}
+
+/**
+ * Resolves the initial Web Console tab from user preferences, persisted last tab,
+ * and one-time URL deep-link parameters (`?conversationId=...` / `#<tab>`).
+ */
+export function resolveInitialWebTab(
+  prefs: WebPreferences,
+  opts?: {
+    savedTab?: string | null;
+    search?: string;
+    hash?: string;
+  }
+): { activeTab: WebTab; deepLinkSessionId: string | null; hasUrlDeepLink: boolean } {
+  let activeTab: WebTab = prefs.defaultTab !== 'last' ? prefs.defaultTab : 'overview';
+  if (prefs.defaultTab === 'last' && isValidWebTab(opts?.savedTab)) {
+    activeTab = opts.savedTab;
+  }
+
+  const hashTab = (opts?.hash || '').replace(/^#/, '').trim();
+  const hasHashTab = isValidWebTab(hashTab);
+  const deepConvId = opts?.search
+    ? new URLSearchParams(opts.search).get('conversationId')?.trim() || ''
+    : '';
+
+  if (deepConvId) {
+    return {
+      activeTab: hasHashTab ? hashTab : 'sessions',
+      deepLinkSessionId: deepConvId,
+      hasUrlDeepLink: true
+    };
+  }
+
+  if (hasHashTab) {
+    return {
+      activeTab: hashTab,
+      deepLinkSessionId: null,
+      hasUrlDeepLink: true
+    };
+  }
+
+  return {
+    activeTab,
+    deepLinkSessionId: null,
+    hasUrlDeepLink: false
+  };
+}
+
+/**
+ * Strips one-time deep-link state (`conversationId` query param and tab `#hash`)
+ * from a Web Console URL while preserving unrelated params such as `token`.
+ */
+export function stripWebDeepLinkFromUrl(href: string): string | null {
+  try {
+    const url = new URL(href);
+    let changed = false;
+    if (url.searchParams.has('conversationId')) {
+      url.searchParams.delete('conversationId');
+      changed = true;
+    }
+    const hashTab = url.hash.replace(/^#/, '').trim();
+    if (isValidWebTab(hashTab)) {
+      url.hash = '';
+      changed = true;
+    }
+    if (!changed) return null;
+    return url.protocol === 'file:' ? url.toString() : `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
+}
 
 export function normalizeWebPreferences(raw: unknown): WebPreferences {
   if (!raw || typeof raw !== 'object') {

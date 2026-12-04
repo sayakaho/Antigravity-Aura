@@ -5,7 +5,9 @@ import {
   inspectWebStorageUsage,
   loadWebPreferences,
   normalizeWebPreferences,
+  resolveInitialWebTab,
   saveWebPreferences,
+  stripWebDeepLinkFromUrl,
   WEB_PREFS_STORAGE_KEY
 } from '../src/web/web-preferences';
 
@@ -117,5 +119,65 @@ describe('Web Console Preferences & Local Storage State', () => {
     expect(inspectWebStorageUsage(local, session)).toEqual({ keyCount: 0, totalBytes: 0 });
     expect(local.getItem('aura.panel.theme')).toBe('dark');
     expect(session.getItem('other.key')).toBe('keep-me');
+  });
+
+  test('resolveInitialWebTab respects defaultTab, last tab, and one-time deep links', () => {
+    expect(
+      resolveInitialWebTab({ ...DEFAULT_WEB_PREFERENCES, defaultTab: 'requests' }, { savedTab: 'sessions' })
+    ).toEqual({
+      activeTab: 'requests',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: false
+    });
+
+    expect(
+      resolveInitialWebTab({ ...DEFAULT_WEB_PREFERENCES, defaultTab: 'last' }, { savedTab: 'requests' })
+    ).toEqual({
+      activeTab: 'requests',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: false
+    });
+
+    expect(
+      resolveInitialWebTab({ ...DEFAULT_WEB_PREFERENCES, defaultTab: 'last' }, { savedTab: 'invalid' })
+    ).toEqual({
+      activeTab: 'overview',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: false
+    });
+
+    expect(
+      resolveInitialWebTab(
+        { ...DEFAULT_WEB_PREFERENCES, defaultTab: 'overview' },
+        { savedTab: 'requests', search: '?conversationId=conv-123', hash: '#sessions' }
+      )
+    ).toEqual({
+      activeTab: 'sessions',
+      deepLinkSessionId: 'conv-123',
+      hasUrlDeepLink: true
+    });
+
+    expect(
+      resolveInitialWebTab(
+        { ...DEFAULT_WEB_PREFERENCES, defaultTab: 'overview' },
+        { savedTab: 'requests', hash: '#requests' }
+      )
+    ).toEqual({
+      activeTab: 'requests',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: true
+    });
+  });
+
+  test('stripWebDeepLinkFromUrl clears conversationId and tab hash while preserving token and other hashes', () => {
+    expect(stripWebDeepLinkFromUrl('http://127.0.0.1:51980/web/?conversationId=abc#sessions')).toBe(
+      '/web/'
+    );
+    expect(
+      stripWebDeepLinkFromUrl('http://127.0.0.1:51980/web/?token=secret&conversationId=abc#sessions')
+    ).toBe('/web/?token=secret');
+    expect(stripWebDeepLinkFromUrl('http://127.0.0.1:51980/web/#overview')).toBe('/web/');
+    expect(stripWebDeepLinkFromUrl('http://127.0.0.1:51980/web/?token=secret#section-1')).toBeNull();
+    expect(stripWebDeepLinkFromUrl('http://127.0.0.1:51980/web/')).toBeNull();
   });
 });

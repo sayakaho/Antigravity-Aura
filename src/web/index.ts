@@ -16,16 +16,17 @@ import {
   clearAuraWebStorage,
   DEFAULT_WEB_PREFERENCES,
   loadWebPreferences,
+  resolveInitialWebTab,
   saveWebPreferences,
-  type WebPreferences
+  stripWebDeepLinkFromUrl,
+  type WebPreferences,
+  type WebTab
 } from './web-preferences';
 import './ui/icons';
 import './views/overview-view';
 import './views/preferences-view';
 import './views/requests-view';
 import './views/sessions-view';
-
-type WebTab = 'overview' | 'requests' | 'sessions' | 'preferences';
 
 const NAV_ITEMS: Array<{ id: WebTab; label: string; icon: string; desc: string }> = [
   { id: 'overview', label: 'Overview', icon: 'dashboard', desc: 'Global Telemetry Overview' },
@@ -563,6 +564,7 @@ export class AuraWebAppElement extends LitElement {
   private statusPollInFlight = false;
   private autoRefreshInFlight = false;
   private pendingDeepLinkSessionId: string | null = null;
+  private deepLinkTargetTab: WebTab | null = null;
   private readonly onDocVisibilityChange = () => {
     this.autoRefresh?.onVisibilityChange(typeof document !== 'undefined' ? document.hidden : false);
   };
@@ -596,13 +598,9 @@ export class AuraWebAppElement extends LitElement {
     this.sessionData = null;
     this.pinnedSessionId = '';
     this.pinnedSessionTitle = '';
+    let savedTab: string | null = null;
     try {
-      if (this.webPrefs.defaultTab === 'last') {
-        const savedTab = localStorage.getItem('aura.web.tab') as WebTab | null;
-        if (savedTab && ['overview', 'requests', 'sessions', 'preferences'].includes(savedTab)) {
-          this.activeTab = savedTab;
-        }
-      }
+      savedTab = localStorage.getItem('aura.web.tab');
       const savedRail = localStorage.getItem('aura.web.railExpanded');
       if (savedRail === '1' || savedRail === 'true') {
         this.railExpanded = true;
@@ -616,20 +614,21 @@ export class AuraWebAppElement extends LitElement {
       const savedSource = localStorage.getItem('aura.web.overviewSource');
       if (savedSource) this.overviewSource = savedSource;
     } catch {}
-    if (typeof window !== 'undefined') {
-      try {
-        const hashTab = window.location.hash.replace(/^#/, '') as WebTab;
-        const deepConvId = new URLSearchParams(window.location.search).get('conversationId')?.trim() || '';
-        if (deepConvId) {
-          this.pendingDeepLinkSessionId = deepConvId;
-          this.activeTab =
-            hashTab && ['overview', 'requests', 'sessions', 'preferences'].includes(hashTab)
-              ? hashTab
-              : 'sessions';
-        } else if (hashTab && ['overview', 'requests', 'sessions', 'preferences'].includes(hashTab)) {
-          this.activeTab = hashTab;
-        }
-      } catch {}
+    const resolved = resolveInitialWebTab(this.webPrefs, {
+      savedTab,
+      search: typeof window !== 'undefined' ? window.location.search : '',
+      hash: typeof window !== 'undefined' ? window.location.hash : ''
+    });
+    this.activeTab = resolved.activeTab;
+    this.pendingDeepLinkSessionId = resolved.deepLinkSessionId;
+    this.deepLinkTargetTab = resolved.hasUrlDeepLink ? resolved.activeTab : null;
+    if (resolved.hasUrlDeepLink) {
+      if (this.webPrefs.defaultTab === 'last') {
+        try {
+          localStorage.setItem('aura.web.tab', this.activeTab);
+        } catch {}
+      }
+      this.clearDeepLinkFromUrl();
     }
     this.visitedTabs.add(this.activeTab);
   }
@@ -743,8 +742,12 @@ export class AuraWebAppElement extends LitElement {
       await Promise.allSettled([overviewPromise, sessionPromise, this.client.getPricing(false)]);
       if (this.pendingDeepLinkSessionId) {
         const deepId = this.pendingDeepLinkSessionId;
+        const targetTab = this.deepLinkTargetTab;
         this.pendingDeepLinkSessionId = null;
-        this.handleInspectSession(deepId);
+        this.deepLinkTargetTab = null;
+        if (!targetTab || this.activeTab === targetTab) {
+          this.handleInspectSession(deepId);
+        }
       }
       if (this.mode === 'live') {
         this.startOrUpdateStatusPolling();
@@ -825,9 +828,20 @@ export class AuraWebAppElement extends LitElement {
     this.autoRefresh.onInteractionChange(isInteractive);
   }
 
+  private clearDeepLinkFromUrl() {
+    if (typeof window === 'undefined' || typeof window.history?.replaceState !== 'function') return;
+    try {
+      const cleaned = stripWebDeepLinkFromUrl(window.location.href);
+      if (cleaned) {
+        window.history.replaceState(window.history.state ?? null, '', cleaned);
+      }
+    } catch {}
+  }
+
   private switchTab(tab: WebTab) {
     this.visitedTabs.add(tab);
     this.activeTab = tab;
+    this.clearDeepLinkFromUrl();
     this.autoRefresh?.onTabChange(tab === 'overview');
     this.syncDocumentTitle();
     if (tab === 'preferences') {

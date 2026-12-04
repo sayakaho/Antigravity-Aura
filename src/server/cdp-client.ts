@@ -854,7 +854,7 @@ export class CdpManager {
                 } else if (raw) {
                   parsed = { conversationId: raw };
                 }
-                const tab = typeof parsed.tab === 'string' && parsed.tab ? parsed.tab : 'sessions';
+                const tab = typeof parsed.tab === 'string' && parsed.tab ? parsed.tab : undefined;
                 const rawCid = typeof parsed.conversationId === 'string' ? parsed.conversationId.trim() : '';
                 const resolvedCid =
                   /^[0-9a-f-]{36}$/i.test(rawCid)
