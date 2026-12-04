@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { GlobalAnalyticsEngine } from '../src/server/analytics-engine';
 import { AccountTracker } from '../src/server/account-tracker';
 import { parseRequestsQueryParams } from '../src/server/web-routes';
+import { ModelPricingRegistry } from '../src/shared/pricing';
 
 function encodeVarint(val: number): Buffer {
   const bytes: number[] = [];
@@ -396,5 +397,70 @@ describe('RequestIndexStore & Request Analytics API', () => {
     expect(reqs.totalCount).toBe(4);
     const sess = engine.querySessions({ includeSubagents: false });
     expect(sess.totalCount).toBe(1);
+  });
+
+  test('reprices historical zero-cost requests automatically once pricing becomes available', () => {
+    const registry = ModelPricingRegistry.getInstance();
+    const prevSnapshot = registry.exportSnapshot();
+
+    try {
+      const zeroConvId = '33333333-3333-4333-8333-333333333333';
+      const sumDb = new DatabaseSync(path.join(tmpDir, 'conversation_summaries.db'));
+      sumDb
+        .prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(
+          zeroConvId,
+          'Zero Cost Session',
+          1,
+          '2026-11-28T10:10:00Z',
+          'proj-aura',
+          'antigravity',
+          JSON.stringify(['file:///Users/dev/aura']),
+          'completed',
+          '',
+          0
+        );
+      sumDb.close();
+
+      const zDb = new DatabaseSync(path.join(convDir, `${zeroConvId}.db`));
+      zDb.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, metadata BLOB, step_payload BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);
+      `);
+      zDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(0, 12, buildStepMeta(1764320200), null);
+      zDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+        0,
+        buildGenMetadataBlob({
+          stepIdx: 0,
+          modelId: 'acme-m9',
+          modelName: 'Acme M9',
+          inTok: 1_000_000,
+          outTok: 500_000,
+          cacheRead: 0,
+          ttftSec: 0.3,
+          streamSec: 1.0
+        })
+      );
+      zDb.close();
+
+      const before = engine.queryRequests({ modelId: 'acme-m9' }, true);
+      expect(before.totalCount).toBe(1);
+      expect(before.items[0].costUsd).toBe(0);
+
+      registry.ingestSnapshot({
+        ...prevSnapshot,
+        rates: {
+          ...prevSnapshot.rates,
+          'acme/acme-m9': { inputRate: 1.0, outputRate: 2.0, cacheRate: 0.1 }
+        }
+      });
+
+      const after = engine.queryRequests({ modelId: 'acme-m9' });
+      expect(after.totalCount).toBe(1);
+      // 1M * $1.0 + 0.5M * $2.0 = $2.0
+      expect(after.items[0].costUsd).toBe(2);
+    } finally {
+      registry.ingestSnapshot(prevSnapshot);
+    }
   });
 });

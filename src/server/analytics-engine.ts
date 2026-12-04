@@ -10,6 +10,7 @@ import {
   getModelPricingRates,
   resolveCanonicalModelId
 } from '../shared/catalog';
+import { ModelPricingRegistry } from '../shared/pricing';
 import { resolveSummaryProjectInfo } from '../shared/project';
 import {
   buildSessionTreeIndex,
@@ -1171,7 +1172,8 @@ export class GlobalAnalyticsEngine {
 
   public syncRequestIndex(force = false): boolean {
     const { entries, tree, sig, adapterByConvId } = this.getSummariesWithTree();
-    const syncKey = `${this.revision}|${sig ?? 'missing'}`;
+    const pricingVersion = ModelPricingRegistry.getInstance().getVersion();
+    const syncKey = `${this.revision}|${pricingVersion}|${sig ?? 'missing'}`;
     return this.requestIndex.sync(
       {
         entries,

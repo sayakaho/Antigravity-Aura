@@ -7,6 +7,7 @@ import {
   getModelPricingRates,
   resolveCanonicalModelId
 } from '../../shared/catalog';
+import { ModelPricingRegistry } from '../../shared/pricing';
 import { buildSessionOverviewSeries, classifyCacheHealthTiers, type CacheHealthTier } from '../../shared/cache-health';
 import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { resolveSummaryProjectInfo } from '../../shared/project';
@@ -251,6 +252,7 @@ export class RequestIndexStore {
   private readonly dbPath: string;
   private db: WritableSqliteDatabase | null = null;
   private lastSyncKey: string | null = null;
+  private lastRepricedPricingVersion = -1;
 
   constructor(baseDir: string) {
     this.dbPath = path.join(baseDir, INDEX_DB_FILENAME);
@@ -391,8 +393,95 @@ export class RequestIndexStore {
     this.lastSyncKey = null;
   }
 
+  public repriceZeroCostRequests(
+    pricingVersion = ModelPricingRegistry.getInstance().getVersion()
+  ): number {
+    if (pricingVersion === this.lastRepricedPricingVersion) {
+      return 0;
+    }
+    const db = this.ensureOpen();
+    if (!db) return 0;
+
+    const distinctModels = db
+      .prepare(
+        'SELECT DISTINCT model_id, model_name FROM requests WHERE cost_usd <= 0 AND (in_tok + out_tok + cache_read) > 0'
+      )
+      .all() as Array<{ model_id?: string; model_name?: string }>;
+
+    const repriceTargets: Array<{
+      modelId: string;
+      modelName: string;
+      rates: ReturnType<typeof getModelPricingRates>;
+    }> = [];
+
+    for (const row of distinctModels || []) {
+      const modelId = String(row.model_id || '');
+      const modelName = String(row.model_name || '');
+      const rates = getModelPricingRates(modelId, modelName);
+      if (rates.inputRate > 0 || rates.outputRate > 0 || rates.cacheRate > 0) {
+        repriceTargets.push({ modelId, modelName, rates });
+      }
+    }
+
+    if (repriceTargets.length === 0) {
+      this.lastRepricedPricingVersion = pricingVersion;
+      return 0;
+    }
+
+    const selectRowsStmt = db.prepare(
+      'SELECT id, in_tok, out_tok, cache_read, cache_write FROM requests WHERE model_id = ? AND model_name = ? AND cost_usd <= 0 AND (in_tok + out_tok + cache_read) > 0'
+    );
+    const updateCostStmt = db.prepare('UPDATE requests SET cost_usd = ? WHERE id = ?');
+
+    let updated = 0;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const target of repriceTargets) {
+        const rows = selectRowsStmt.all(target.modelId, target.modelName) as Array<{
+          id: number;
+          in_tok: number;
+          out_tok: number;
+          cache_read: number;
+          cache_write: number;
+        }>;
+        for (const r of rows || []) {
+          const costUsd = computeStepCostUsd(
+            target.rates,
+            Number(r.in_tok || 0),
+            Number(r.out_tok || 0),
+            Number(r.cache_read || 0),
+            Number(r.cache_write || 0)
+          );
+          const rounded = Math.round(costUsd * 1_000_000) / 1_000_000;
+          if (rounded > 0) {
+            runStmt(updateCostStmt, rounded, r.id);
+            updated++;
+          }
+        }
+      }
+      db.exec('COMMIT');
+      this.lastRepricedPricingVersion = pricingVersion;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    }
+
+    return updated;
+  }
+
   public sync(input: SyncSessionInput, force = false): boolean {
+    const currentPricingVersion = ModelPricingRegistry.getInstance().getVersion();
     if (!force && this.lastSyncKey === input.syncKey) {
+      const repriced = this.repriceZeroCostRequests(currentPricingVersion);
+      if (repriced > 0 && this.db) {
+        this.db.flushToDisk?.();
+        try {
+          this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
+        } catch {}
+        return true;
+      }
       return false;
     }
 
@@ -684,6 +773,11 @@ export class RequestIndexStore {
           db.exec('ROLLBACK');
         } catch {}
       }
+    }
+
+    const repriced = this.repriceZeroCostRequests(currentPricingVersion);
+    if (repriced > 0) {
+      anyMutated = true;
     }
 
     if (anyMutated) {
