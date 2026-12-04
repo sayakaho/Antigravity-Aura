@@ -270,22 +270,24 @@ export class AuraRequestTrendChartElement extends ResponsiveSvgChartElement {
           ? html`
               <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
               <div class="toolbar-group" role="group" aria-label="Trend line overlay">
-                <m3e-filter-chip
-                  class="overlay-chip"
-                  variant="outlined"
-                  .selected=${live(this.lineOverlayEnabled)}
-                  @change=${(e: Event) => {
-                    this.lineOverlayEnabled = (e.currentTarget as M3eFilterChipElement).selected;
-                  }}
-                >
-                  <span
-                    slot="icon"
-                    class="line-swatch"
-                    style="--swatch-color:var(--md-sys-color-tertiary, #7d5260)"
-                    aria-hidden="true"
-                  ></span>
-                  ${modeMeta.lineLabel}
-                </m3e-filter-chip>
+                <m3e-filter-chip-set multi class="breakdown-chips" aria-label="Trend line overlay">
+                  <m3e-filter-chip
+                    class="overlay-chip"
+                    variant="outlined"
+                    .selected=${live(this.lineOverlayEnabled)}
+                    @change=${(e: Event) => {
+                      this.lineOverlayEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                    }}
+                  >
+                    <span
+                      slot="icon"
+                      class="line-swatch"
+                      style="--swatch-color:var(--md-sys-color-tertiary, #7d5260)"
+                      aria-hidden="true"
+                    ></span>
+                    ${modeMeta.lineLabel}
+                  </m3e-filter-chip>
+                </m3e-filter-chip-set>
               </div>
             `
           : null}

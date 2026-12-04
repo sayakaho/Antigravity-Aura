@@ -195,16 +195,18 @@ export class AuraSpeedTrendChartElement extends ResponsiveSvgChartElement {
                   </div>
                   <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
                   <div class="toolbar-group" role="group" aria-label="Curve display options">
-                    <m3e-filter-chip
-                      class="overlay-chip"
-                      variant="outlined"
-                      .selected=${live(this.showPoints)}
-                      @change=${(e: Event) => {
-                        this.showPoints = (e.currentTarget as M3eFilterChipElement).selected;
-                      }}
-                    >
-                      Data Points
-                    </m3e-filter-chip>
+                    <m3e-filter-chip-set multi class="breakdown-chips" aria-label="Curve display options">
+                      <m3e-filter-chip
+                        class="overlay-chip"
+                        variant="outlined"
+                        .selected=${live(this.showPoints)}
+                        @change=${(e: Event) => {
+                          this.showPoints = (e.currentTarget as M3eFilterChipElement).selected;
+                        }}
+                      >
+                        Data Points
+                      </m3e-filter-chip>
+                    </m3e-filter-chip-set>
                   </div>
                 </div>
               `

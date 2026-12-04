@@ -459,17 +459,19 @@ export class AuraMixEcosystemCardElement extends LitElement {
               ? html`
                   <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
                   <div class="toolbar-group" role="group" aria-label="Token filter">
-                    <m3e-filter-chip
-                      class="overlay-chip"
-                      variant="outlined"
-                      .selected=${live(this.excludeCache)}
-                      @change=${(e: Event) => {
-                        this.excludeCache = (e.currentTarget as M3eFilterChipElement).selected;
-                        this.hoverKey = '';
-                      }}
-                    >
-                      Exclude Cache
-                    </m3e-filter-chip>
+                    <m3e-filter-chip-set multi class="breakdown-chips" aria-label="Token filter">
+                      <m3e-filter-chip
+                        class="overlay-chip"
+                        variant="outlined"
+                        .selected=${live(this.excludeCache)}
+                        @change=${(e: Event) => {
+                          this.excludeCache = (e.currentTarget as M3eFilterChipElement).selected;
+                          this.hoverKey = '';
+                        }}
+                      >
+                        Exclude Cache
+                      </m3e-filter-chip>
+                    </m3e-filter-chip-set>
                   </div>
                 `
               : this.activeTab === 'tools' && allTools.length > 0

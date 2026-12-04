@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildOverviewViewModel, buildQuotaHeatmapData } from '../src/shared/analytics';
+import { mergeKnownSources } from '../src/web/ui/requests-filter-helpers';
 import type { GlobalAnalyticsOverview, SessionAnalyticsData } from '../src/types';
 
 const SRC_ROOT = path.resolve(import.meta.dir, '..', 'src');
@@ -634,6 +635,54 @@ describe('Shared analytics ViewModel & architecture boundaries', () => {
     for (const file of webUiFiles) {
       const code = fs.readFileSync(file, 'utf8');
       expect(code).not.toMatch(/from\s+['"][^'"]*(views|components|data-client)/);
+    }
+  });
+
+  test('mergeKnownSources preserves prior sources without hardcoded fallback and requests/chart chip sets are semantically split', () => {
+    const initial = mergeKnownSources(
+      [],
+      [
+        { source: 'app', label: 'Antigravity App', count: 12 },
+        { source: 'cli', label: 'Antigravity CLI', count: 4 }
+      ],
+      ''
+    );
+    expect(initial.map((s) => s.source)).toEqual(['app', 'cli']);
+
+    // Narrowing to one source or zero matches keeps known sources instead of vanishing or fabricating hardcoded ones
+    const narrowed = mergeKnownSources(
+      initial,
+      [{ source: 'app', label: 'Antigravity App', count: 2 }],
+      ''
+    );
+    expect(narrowed).toEqual([
+      { source: 'app', label: 'Antigravity App', count: 2 },
+      { source: 'cli', label: 'Antigravity CLI', count: 0 }
+    ]);
+
+    const emptyWithExternal = mergeKnownSources([], [], 'claude-code');
+    expect(emptyWithExternal).toEqual([
+      { source: 'claude-code', label: 'Claude Code', count: 0 }
+    ]);
+
+    const requestsView = fs.readFileSync(
+      path.join(SRC_ROOT, 'web', 'views', 'requests-view.ts'),
+      'utf8'
+    );
+    expect(requestsView).toContain('aria-label="Filter by cache status"');
+    expect(requestsView).toContain('multi class="req-chip-set" aria-label="Filter by latency threshold"');
+    expect(requestsView).toContain('aria-label="Filter by source"');
+    expect(requestsView).toContain("if (filter.source !== undefined) this.sourceFilter = filter.source || '';");
+    expect(requestsView).toContain('Healthy Cache');
+
+    for (const chartRel of [
+      'timeline-chart.ts',
+      'speed-trend-chart.ts',
+      'mix-ecosystem-card.ts',
+      'request-trend-chart.ts'
+    ]) {
+      const chartSrc = fs.readFileSync(path.join(SRC_ROOT, 'web', 'ui', 'charts', chartRel), 'utf8');
+      expect(chartSrc).toMatch(/<m3e-filter-chip-set[^>]*\bmulti\b[^>]*>[\s\S]*class="overlay-chip"/);
     }
   });
 });

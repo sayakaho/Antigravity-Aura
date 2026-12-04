@@ -327,17 +327,19 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
                 </m3e-filter-chip-set>
                 ${showCacheToggle
                   ? html`
-                      <m3e-filter-chip
-                        class="overlay-chip"
-                        variant="outlined"
-                        .selected=${live(this.cacheLineEnabled)}
-                        @change=${(e: Event) => {
-                          this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
-                        }}
-                      >
-                        <span slot="icon" class="line-swatch" aria-hidden="true"></span>
-                        Cache Hit %
-                      </m3e-filter-chip>
+                      <m3e-filter-chip-set multi class="breakdown-chips" aria-label="Overlay series">
+                        <m3e-filter-chip
+                          class="overlay-chip"
+                          variant="outlined"
+                          .selected=${live(this.cacheLineEnabled)}
+                          @change=${(e: Event) => {
+                            this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                          }}
+                        >
+                          <span slot="icon" class="line-swatch" aria-hidden="true"></span>
+                          Cache Hit %
+                        </m3e-filter-chip>
+                      </m3e-filter-chip-set>
                     `
                   : null}
               </div>
@@ -345,17 +347,19 @@ export class AuraTimelineChartElement extends ResponsiveSvgChartElement {
           : showCacheToggle
             ? html`
                 <div class="toolbar-group" role="group" aria-label="Chart overlays">
-                  <m3e-filter-chip
-                    class="overlay-chip"
-                    variant="outlined"
-                    .selected=${live(this.cacheLineEnabled)}
-                    @change=${(e: Event) => {
-                      this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
-                    }}
-                  >
-                    <span slot="icon" class="line-swatch" aria-hidden="true"></span>
-                    Cache Hit %
-                  </m3e-filter-chip>
+                  <m3e-filter-chip-set multi class="breakdown-chips" aria-label="Overlay series">
+                    <m3e-filter-chip
+                      class="overlay-chip"
+                      variant="outlined"
+                      .selected=${live(this.cacheLineEnabled)}
+                      @change=${(e: Event) => {
+                        this.cacheLineEnabled = (e.currentTarget as M3eFilterChipElement).selected;
+                      }}
+                    >
+                      <span slot="icon" class="line-swatch" aria-hidden="true"></span>
+                      Cache Hit %
+                    </m3e-filter-chip>
+                  </m3e-filter-chip-set>
                 </div>
               `
             : null}
