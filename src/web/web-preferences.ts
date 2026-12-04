@@ -1,3 +1,6 @@
+import type { OverviewScopeMode, TimeRangeOption } from '../shared/analytics';
+import type { TimelineMetricMode, TimelineStackMode } from './ui/charts/types';
+
 export type WebTab = 'overview' | 'requests' | 'sessions' | 'preferences';
 export type DefaultLandingTab = 'last' | 'overview' | 'requests' | 'sessions';
 export type DefaultOverviewRange = 'session' | 'today' | 'last-7-days' | 'last-30-days' | 'all-time';
@@ -12,8 +15,23 @@ export interface WebPreferences {
   snapshotMaxRequests: SnapshotMaxRequests;
 }
 
+export interface PersistedOverviewState {
+  range?: TimeRangeOption;
+  customStart?: string;
+  customEnd?: string;
+  projectScope?: OverviewScopeMode;
+  accountScope?: OverviewScopeMode;
+  timelineMetric?: TimelineMetricMode;
+  timelineStack?: TimelineStackMode;
+  accountViewMode?: 'donut' | 'heatmap';
+  showAllTools?: boolean;
+  showAllProjects?: boolean;
+}
+
 export const WEB_PREFS_STORAGE_KEY = 'aura.web.prefs.v1';
 export const WEB_STORAGE_PREFIX = 'aura.web.';
+export const WEB_TAB_SESSION_KEY = 'aura.web.tab.session.v1';
+export const OVERVIEW_STATE_SESSION_KEY = 'aura.web.ovState.v1';
 
 export const VIEW_STATE_LOCAL_KEYS = [
   'aura.web.tab',
@@ -24,7 +42,11 @@ export const VIEW_STATE_LOCAL_KEYS = [
   'aura.web.sessState.v1'
 ] as const;
 
-export const VIEW_STATE_SESSION_KEYS = ['aura.web.reqState.v1'] as const;
+export const VIEW_STATE_SESSION_KEYS = [
+  WEB_TAB_SESSION_KEY,
+  OVERVIEW_STATE_SESSION_KEY,
+  'aura.web.reqState.v1'
+] as const;
 
 export const DEFAULT_WEB_PREFERENCES: WebPreferences = {
   defaultTab: 'last',
@@ -45,28 +67,40 @@ const VALID_RANGES = new Set<DefaultOverviewRange>([
 ]);
 const VALID_POLL_INTERVALS = new Set<PollIntervalMs>([1500, 2500, 5000, 10000]);
 const VALID_SNAPSHOT_LIMITS = new Set<SnapshotMaxRequests>([2500, 10000, 25000, 50000]);
+const VALID_TIME_RANGES = new Set<TimeRangeOption>([
+  'session',
+  'today',
+  'yesterday',
+  'this-week',
+  'this-month',
+  'last-7-days',
+  'last-30-days',
+  'all-time',
+  'custom'
+]);
+const VALID_OVERVIEW_SCOPES = new Set<OverviewScopeMode>(['follow', 'all-time']);
+const VALID_TIMELINE_METRICS = new Set<TimelineMetricMode>(['tokens', 'cost', 'requests']);
+const VALID_TIMELINE_STACKS = new Set<TimelineStackMode>(['mix', 'models', 'accounts']);
+const VALID_ACCOUNT_VIEW_MODES = new Set<'donut' | 'heatmap'>(['donut', 'heatmap']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isValidWebTab(value: unknown): value is WebTab {
   return typeof value === 'string' && VALID_WEB_TABS.has(value as WebTab);
 }
 
 /**
- * Resolves the initial Web Console tab from user preferences, persisted last tab,
- * and one-time URL deep-link parameters (`?conversationId=...` / `#<tab>`).
+ * Resolves the initial Web Console tab from one-time URL deep links,
+ * active browser-tab session state (for refreshes), and startup landing preferences.
  */
 export function resolveInitialWebTab(
   prefs: WebPreferences,
   opts?: {
+    sessionTab?: string | null;
     savedTab?: string | null;
     search?: string;
     hash?: string;
   }
 ): { activeTab: WebTab; deepLinkSessionId: string | null; hasUrlDeepLink: boolean } {
-  let activeTab: WebTab = prefs.defaultTab !== 'last' ? prefs.defaultTab : 'overview';
-  if (prefs.defaultTab === 'last' && isValidWebTab(opts?.savedTab)) {
-    activeTab = opts.savedTab;
-  }
-
   const hashTab = (opts?.hash || '').replace(/^#/, '').trim();
   const hasHashTab = isValidWebTab(hashTab);
   const deepConvId = opts?.search
@@ -87,6 +121,19 @@ export function resolveInitialWebTab(
       deepLinkSessionId: null,
       hasUrlDeepLink: true
     };
+  }
+
+  if (isValidWebTab(opts?.sessionTab)) {
+    return {
+      activeTab: opts.sessionTab,
+      deepLinkSessionId: null,
+      hasUrlDeepLink: false
+    };
+  }
+
+  let activeTab: WebTab = prefs.defaultTab !== 'last' ? prefs.defaultTab : 'overview';
+  if (prefs.defaultTab === 'last' && isValidWebTab(opts?.savedTab)) {
+    activeTab = opts.savedTab;
   }
 
   return {
@@ -193,6 +240,79 @@ export function saveWebPreferences(
     } catch {}
   }
   return next;
+}
+
+export function normalizeOverviewSessionState(raw: unknown): PersistedOverviewState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const out: PersistedOverviewState = {};
+
+  if (VALID_TIME_RANGES.has(obj.range as TimeRangeOption)) {
+    out.range = obj.range as TimeRangeOption;
+  }
+  if (typeof obj.customStart === 'string' && ISO_DATE_RE.test(obj.customStart)) {
+    out.customStart = obj.customStart;
+  }
+  if (typeof obj.customEnd === 'string' && ISO_DATE_RE.test(obj.customEnd)) {
+    out.customEnd = obj.customEnd;
+  }
+  if (VALID_OVERVIEW_SCOPES.has(obj.projectScope as OverviewScopeMode)) {
+    out.projectScope = obj.projectScope as OverviewScopeMode;
+  }
+  if (VALID_OVERVIEW_SCOPES.has(obj.accountScope as OverviewScopeMode)) {
+    out.accountScope = obj.accountScope as OverviewScopeMode;
+  }
+  if (VALID_TIMELINE_METRICS.has(obj.timelineMetric as TimelineMetricMode)) {
+    out.timelineMetric = obj.timelineMetric as TimelineMetricMode;
+  }
+  if (VALID_TIMELINE_STACKS.has(obj.timelineStack as TimelineStackMode)) {
+    out.timelineStack = obj.timelineStack as TimelineStackMode;
+  }
+  if (VALID_ACCOUNT_VIEW_MODES.has(obj.accountViewMode as 'donut' | 'heatmap')) {
+    out.accountViewMode = obj.accountViewMode as 'donut' | 'heatmap';
+  }
+  if (typeof obj.showAllTools === 'boolean') {
+    out.showAllTools = obj.showAllTools;
+  }
+  if (typeof obj.showAllProjects === 'boolean') {
+    out.showAllProjects = obj.showAllProjects;
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+export function loadOverviewSessionState(
+  storage: Pick<Storage, 'getItem'> | null = getSafeSessionStorage()
+): PersistedOverviewState | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(OVERVIEW_STATE_SESSION_KEY);
+    if (!raw) return null;
+    return normalizeOverviewSessionState(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+export function saveOverviewSessionState(
+  patch: Partial<PersistedOverviewState>,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null = getSafeSessionStorage()
+): PersistedOverviewState | null {
+  const prev = loadOverviewSessionState(storage) ?? {};
+  const next = normalizeOverviewSessionState({ ...prev, ...patch });
+  if (storage && next) {
+    try {
+      storage.setItem(OVERVIEW_STATE_SESSION_KEY, JSON.stringify(next));
+    } catch {}
+  }
+  return next;
+}
+
+export function resolveInitialOverviewRange(
+  prefs: Pick<WebPreferences, 'defaultRange'>,
+  sessionState?: PersistedOverviewState | null
+): TimeRangeOption {
+  return sessionState?.range ?? prefs.defaultRange;
 }
 
 function listPrefixedKeys(storage: Pick<Storage, 'length' | 'key'> | null): string[] {

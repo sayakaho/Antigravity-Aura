@@ -38,7 +38,12 @@ import type {
 import type { TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
-import { loadWebPreferences } from '../web-preferences';
+import {
+  loadOverviewSessionState,
+  loadWebPreferences,
+  resolveInitialOverviewRange,
+  saveOverviewSessionState
+} from '../web-preferences';
 
 const RANGE_OPTIONS: Array<{ val: TimeRangeOption; label: string }> = [
   { val: 'session', label: 'Session' },
@@ -666,22 +671,28 @@ export class AuraOverviewViewElement extends LitElement {
 
   constructor() {
     super();
+    const saved = loadOverviewSessionState();
     this.overview = null;
     this.sessionData = null;
     this.loading = false;
-    this.range = loadWebPreferences().defaultRange;
-    this.customStart = '';
-    this.customEnd = '';
-    this.projectScope = 'follow';
-    this.accountScope = 'follow';
+    this.range = resolveInitialOverviewRange(loadWebPreferences(), saved);
+    this.customStart = saved?.customStart ?? '';
+    this.customEnd = saved?.customEnd ?? '';
+    if (this.range === 'custom' && (!this.customStart || !this.customEnd)) {
+      const ctx = createTimeFilterContext('last-7-days');
+      this.customStart = ctx.startDate;
+      this.customEnd = ctx.endDate;
+    }
+    this.projectScope = saved?.projectScope ?? 'follow';
+    this.accountScope = saved?.accountScope ?? 'follow';
     this.sourceFilter = '';
     this.pinnedSessionId = '';
     this.pinnedSessionTitle = '';
-    this.timelineMetric = 'tokens';
-    this.timelineStack = 'mix';
-    this.accountViewMode = 'donut';
-    this.showAllTools = false;
-    this.showAllProjects = false;
+    this.timelineMetric = saved?.timelineMetric ?? 'tokens';
+    this.timelineStack = saved?.timelineStack ?? 'mix';
+    this.accountViewMode = saved?.accountViewMode ?? 'donut';
+    this.showAllTools = saved?.showAllTools ?? false;
+    this.showAllProjects = saved?.showAllProjects ?? false;
     this.pricingTipExpanded = false;
   }
 
@@ -830,6 +841,26 @@ export class AuraOverviewViewElement extends LitElement {
     this.segScrollObs.observe(last);
   }
 
+  private persistState(includeRange = true): void {
+    saveOverviewSessionState({
+      ...(includeRange ? { range: this.range } : {}),
+      ...(this.customStart ? { customStart: this.customStart } : {}),
+      ...(this.customEnd ? { customEnd: this.customEnd } : {}),
+      projectScope: this.projectScope,
+      accountScope: this.accountScope,
+      timelineMetric: this.timelineMetric,
+      timelineStack: this.timelineStack,
+      accountViewMode: this.accountViewMode,
+      showAllTools: this.showAllTools,
+      showAllProjects: this.showAllProjects
+    });
+  }
+
+  public applyDefaultRangeIfUnset(next: TimeRangeOption): void {
+    if (loadOverviewSessionState()?.range) return;
+    this.range = next;
+  }
+
   private onRangeSelect(next: TimeRangeOption, ev?: Event) {
     this.range = next;
     if (next === 'custom' && (!this.customStart || !this.customEnd)) {
@@ -837,6 +868,7 @@ export class AuraOverviewViewElement extends LitElement {
       this.customStart = ctx.startDate;
       this.customEnd = ctx.endDate;
     }
+    this.persistState(true);
     const target = ev?.currentTarget as HTMLElement | null;
     target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
@@ -865,6 +897,7 @@ export class AuraOverviewViewElement extends LitElement {
         this.customStart = value;
       }
     }
+    this.persistState(true);
   }
 
   private onCustomRangePickerChange(e: Event) {
@@ -879,6 +912,7 @@ export class AuraOverviewViewElement extends LitElement {
       this.customStart = endIso;
       this.customEnd = startIso;
     }
+    this.persistState(true);
   }
 
   private onSourceSelect(next: HarnessId) {
@@ -905,6 +939,7 @@ export class AuraOverviewViewElement extends LitElement {
 
   public openSessionOverview(): void {
     this.range = 'session';
+    this.persistState(true);
     void this.updateComplete.then(() => {
       const segBtn = this.renderRoot.querySelector(
         'm3e-button-segment[value="session"]'
@@ -1314,6 +1349,7 @@ export class AuraOverviewViewElement extends LitElement {
             @timeline-mode-change=${(e: CustomEvent<{ metricMode: TimelineMetricMode; stackMode: TimelineStackMode }>) => {
               this.timelineMetric = e.detail.metricMode;
               this.timelineStack = e.detail.stackMode;
+              this.persistState(false);
             }}
           ></aura-timeline-chart>
 
@@ -1341,7 +1377,10 @@ export class AuraOverviewViewElement extends LitElement {
               .tools=${vm.tools}
               .showAllTools=${this.showAllTools}
               heading="Token Mix & Tool Ecosystem"
-              @toggle-show-all=${() => (this.showAllTools = !this.showAllTools)}
+              @toggle-show-all=${() => {
+                this.showAllTools = !this.showAllTools;
+                this.persistState(false);
+              }}
             ></aura-mix-ecosystem-card>
           </div>
 
@@ -1354,10 +1393,14 @@ export class AuraOverviewViewElement extends LitElement {
               heading="Account Consumption"
               @account-select=${(e: CustomEvent<{ account: string }>) =>
                 this.filterRequests({ account: e.detail.account })}
-              @account-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) =>
-                (this.accountScope = e.detail.scope)}
-              @account-view-change=${(e: CustomEvent<{ viewMode: 'donut' | 'heatmap' }>) =>
-                (this.accountViewMode = e.detail.viewMode)}
+              @account-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) => {
+                this.accountScope = e.detail.scope;
+                this.persistState(false);
+              }}
+              @account-view-change=${(e: CustomEvent<{ viewMode: 'donut' | 'heatmap' }>) => {
+                this.accountViewMode = e.detail.viewMode;
+                this.persistState(false);
+              }}
             >
               ${this.accountScope === 'all-time' && this.accountViewMode === 'heatmap'
                 ? html`<aura-quota-heatmap slot="heatmap" .overview=${this.overview}></aura-quota-heatmap>`
@@ -1372,11 +1415,16 @@ export class AuraOverviewViewElement extends LitElement {
               heading="Workspace & Project Distribution"
               @project-select=${(e: CustomEvent<{ projectKey: string }>) =>
                 this.filterRequests({ projectKey: e.detail.projectKey })}
-              @project-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) =>
-                (this.projectScope = e.detail.scope)}
+              @project-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) => {
+                this.projectScope = e.detail.scope;
+                this.persistState(false);
+              }}
               @open-project-dir=${(e: CustomEvent<{ fullPath: string }>) =>
                 void this.openProjectDir(e.detail.fullPath)}
-              @toggle-show-all=${() => (this.showAllProjects = !this.showAllProjects)}
+              @toggle-show-all=${() => {
+                this.showAllProjects = !this.showAllProjects;
+                this.persistState(false);
+              }}
             ></aura-project-donut-card>
           </div>
 

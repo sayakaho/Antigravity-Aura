@@ -19,6 +19,8 @@ import {
   resolveInitialWebTab,
   saveWebPreferences,
   stripWebDeepLinkFromUrl,
+  WEB_TAB_SESSION_KEY,
+  type DefaultOverviewRange,
   type WebPreferences,
   type WebTab
 } from './web-preferences';
@@ -599,8 +601,10 @@ export class AuraWebAppElement extends LitElement {
     this.pinnedSessionId = '';
     this.pinnedSessionTitle = '';
     let savedTab: string | null = null;
+    let sessionTab: string | null = null;
     try {
       savedTab = localStorage.getItem('aura.web.tab');
+      sessionTab = sessionStorage.getItem(WEB_TAB_SESSION_KEY);
       const savedRail = localStorage.getItem('aura.web.railExpanded');
       if (savedRail === '1' || savedRail === 'true') {
         this.railExpanded = true;
@@ -615,6 +619,7 @@ export class AuraWebAppElement extends LitElement {
       if (savedSource) this.overviewSource = savedSource;
     } catch {}
     const resolved = resolveInitialWebTab(this.webPrefs, {
+      sessionTab,
       savedTab,
       search: typeof window !== 'undefined' ? window.location.search : '',
       hash: typeof window !== 'undefined' ? window.location.hash : ''
@@ -622,6 +627,9 @@ export class AuraWebAppElement extends LitElement {
     this.activeTab = resolved.activeTab;
     this.pendingDeepLinkSessionId = resolved.deepLinkSessionId;
     this.deepLinkTargetTab = resolved.hasUrlDeepLink ? resolved.activeTab : null;
+    try {
+      sessionStorage.setItem(WEB_TAB_SESSION_KEY, this.activeTab);
+    } catch {}
     if (resolved.hasUrlDeepLink) {
       if (this.webPrefs.defaultTab === 'last') {
         try {
@@ -853,6 +861,7 @@ export class AuraWebAppElement extends LitElement {
       });
     }
     try {
+      sessionStorage.setItem(WEB_TAB_SESSION_KEY, tab);
       localStorage.setItem('aura.web.tab', tab);
     } catch {}
   }
@@ -979,11 +988,9 @@ export class AuraWebAppElement extends LitElement {
     }
     if (patch.defaultRange) {
       const ovView = this.renderRoot.querySelector('aura-overview-view') as {
-        range?: string;
+        applyDefaultRangeIfUnset?: (range: DefaultOverviewRange) => void;
       } | null;
-      if (ovView) {
-        ovView.range = patch.defaultRange;
-      }
+      ovView?.applyDefaultRangeIfUnset?.(patch.defaultRange);
     }
   }
 

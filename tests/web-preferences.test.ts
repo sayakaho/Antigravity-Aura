@@ -3,12 +3,17 @@ import {
   clearAuraWebStorage,
   DEFAULT_WEB_PREFERENCES,
   inspectWebStorageUsage,
+  loadOverviewSessionState,
   loadWebPreferences,
   normalizeWebPreferences,
+  OVERVIEW_STATE_SESSION_KEY,
+  resolveInitialOverviewRange,
   resolveInitialWebTab,
+  saveOverviewSessionState,
   saveWebPreferences,
   stripWebDeepLinkFromUrl,
-  WEB_PREFS_STORAGE_KEY
+  WEB_PREFS_STORAGE_KEY,
+  WEB_TAB_SESSION_KEY
 } from '../src/web/web-preferences';
 
 class MemoryStorage implements Storage {
@@ -167,6 +172,68 @@ describe('Web Console Preferences & Local Storage State', () => {
       deepLinkSessionId: null,
       hasUrlDeepLink: true
     });
+
+    // Subsequent refreshes in the same browser tab keep sessionTab regardless of fixed defaultTab
+    expect(
+      resolveInitialWebTab(
+        { ...DEFAULT_WEB_PREFERENCES, defaultTab: 'overview' },
+        { sessionTab: 'preferences', savedTab: 'requests' }
+      )
+    ).toEqual({
+      activeTab: 'preferences',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: false
+    });
+
+    // Explicit URL deep links still override sessionTab
+    expect(
+      resolveInitialWebTab(
+        { ...DEFAULT_WEB_PREFERENCES, defaultTab: 'overview' },
+        { sessionTab: 'preferences', hash: '#requests' }
+      )
+    ).toEqual({
+      activeTab: 'requests',
+      deepLinkSessionId: null,
+      hasUrlDeepLink: true
+    });
+  });
+
+  test('overview session state persists across refreshes while defaultRange governs fresh opens', () => {
+    const session = new MemoryStorage();
+    const prefs = { ...DEFAULT_WEB_PREFERENCES, defaultRange: 'today' as const };
+
+    expect(loadOverviewSessionState(session)).toBeNull();
+    expect(resolveInitialOverviewRange(prefs, loadOverviewSessionState(session))).toBe('today');
+
+    // View toggles without picking a range preserve unset range so defaultRange still applies
+    saveOverviewSessionState({ timelineMetric: 'cost', accountViewMode: 'heatmap' }, session);
+    expect(resolveInitialOverviewRange(prefs, loadOverviewSessionState(session))).toBe('today');
+
+    // Explicit range selection overrides defaultRange on refresh in the same tab session
+    saveOverviewSessionState(
+      { range: 'custom', customStart: '2026-12-01', customEnd: '2026-12-04' },
+      session
+    );
+    const loaded = loadOverviewSessionState(session);
+    expect(loaded).toEqual({
+      range: 'custom',
+      customStart: '2026-12-01',
+      customEnd: '2026-12-04',
+      timelineMetric: 'cost',
+      accountViewMode: 'heatmap'
+    });
+    expect(resolveInitialOverviewRange(prefs, loaded)).toBe('custom');
+
+    // Invalid JSON or invalid fields fail safely
+    session.setItem(OVERVIEW_STATE_SESSION_KEY, '{bad-json');
+    expect(loadOverviewSessionState(session)).toBeNull();
+
+    // Clearing views removes both tab session state and overview session state
+    session.setItem(WEB_TAB_SESSION_KEY, 'requests');
+    session.setItem(OVERVIEW_STATE_SESSION_KEY, JSON.stringify({ range: 'all-time' }));
+    expect(clearAuraWebStorage('views', new MemoryStorage(), session)).toBe(2);
+    expect(session.getItem(WEB_TAB_SESSION_KEY)).toBeNull();
+    expect(session.getItem(OVERVIEW_STATE_SESSION_KEY)).toBeNull();
   });
 
   test('stripWebDeepLinkFromUrl clears conversationId and tab hash while preserving token and other hashes', () => {
