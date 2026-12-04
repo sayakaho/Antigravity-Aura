@@ -69,7 +69,7 @@ export const DEFAULT_SELECTORS: SelectorsConfig = {
     '#antigravity\\.agentSidePanelInputBox [data-testid="branch-pill-trigger"], [id="antigravity.agentSidePanelInputBox"] [data-testid="branch-pill-trigger"], #antigravity\\.agentSidePanelInputBox [aria-label*="Select project" i], [id="antigravity.agentSidePanelInputBox"] [aria-label*="Select project" i]',
   homeGreeting: '[data-testid="home-greeting"]',
   excludeI18n:
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-live-context-pill, #ag-live-metrics-tooltip, #ag-overview-context-section'
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel, #ag-live-metrics-tooltip, #ag-overview-context-section'
 };
 
 export function normalizeReleaseChannel(

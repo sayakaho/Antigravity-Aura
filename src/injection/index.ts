@@ -47,6 +47,10 @@ function uninstallRuntime(patchVersion: string): void {
   document.getElementById('antigravity-user-custom-style')?.remove();
   document.getElementById('ag-live-metrics-pill')?.remove();
   document.getElementById('ag-live-context-pill')?.remove();
+  document.getElementById('ag-context-pending-pill')?.remove();
+  document.getElementById('ag-native-context-pct')?.remove();
+  document.getElementById('ag-native-context-panel')?.remove();
+  document.querySelector('button[data-testid="context-usage-indicator"]')?.removeAttribute('data-ag-ctx-tone');
   document.getElementById('ag-live-metrics-tooltip')?.remove();
 
   if (agGlobal.__ag_i18n_observer) {

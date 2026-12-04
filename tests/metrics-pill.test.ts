@@ -81,6 +81,46 @@ class MockElement {
     return child;
   }
 
+  insertBefore(newNode: MockElement, refNode: MockElement | null): MockElement {
+    if (newNode.parentElement) {
+      const prevIdx = newNode.parentElement.children.indexOf(newNode);
+      if (prevIdx >= 0) newNode.parentElement.children.splice(prevIdx, 1);
+    }
+    newNode.parentElement = this;
+    if (!refNode) {
+      this.children.push(newNode);
+      return newNode;
+    }
+    const idx = this.children.indexOf(refNode);
+    if (idx >= 0) {
+      this.children.splice(idx, 0, newNode);
+    } else {
+      this.children.push(newNode);
+    }
+    return newNode;
+  }
+
+  before(node: MockElement): void {
+    this.parentElement?.insertBefore(node, this);
+  }
+
+  after(node: MockElement): void {
+    this.parentElement?.insertBefore(node, this.nextElementSibling);
+  }
+
+  remove(): void {
+    if (!this.parentElement) return;
+    const idx = this.parentElement.children.indexOf(this);
+    if (idx >= 0) this.parentElement.children.splice(idx, 1);
+    this.parentElement = null;
+  }
+
+  get nextElementSibling(): MockElement | null {
+    if (!this.parentElement) return null;
+    const idx = this.parentElement.children.indexOf(this);
+    return idx >= 0 ? (this.parentElement.children[idx + 1] ?? null) : null;
+  }
+
   getBoundingClientRect() {
     return (
       this.rect ?? {
@@ -95,11 +135,29 @@ class MockElement {
   }
 
   querySelector(selector: string): MockElement | null {
-    if (selector.startsWith('#')) {
-      const id = selector.slice(1);
-      return this.children.find((c) => c.id === id) ?? null;
-    }
-    return this.children.find((c) => c.matchesSingle(selector)) ?? null;
+    const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
+    const search = (nodes: MockElement[]): MockElement | null => {
+      for (const node of nodes) {
+        if (parts.some((p) => node.matchesSingle(p))) return node;
+        const found = search(node.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    return search(this.children);
+  }
+
+  querySelectorAll(selector: string): MockElement[] {
+    const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
+    const out: MockElement[] = [];
+    const walk = (nodes: MockElement[]) => {
+      for (const node of nodes) {
+        if (parts.some((p) => node.matchesSingle(p))) out.push(node);
+        walk(node.children);
+      }
+    };
+    walk(this.children);
+    return out;
   }
 
   hasAttribute(name: string): boolean {
@@ -134,6 +192,12 @@ class MockElement {
   matchesSingle(singleSelector: string): boolean {
     let rest = singleSelector.trim();
     if (!rest) return false;
+
+    const idMatch = rest.match(/#([a-zA-Z0-9_-]+)/);
+    if (idMatch) {
+      rest = rest.replace(/#([a-zA-Z0-9_-]+)/g, '');
+      if (this.id !== idMatch[1]) return false;
+    }
 
     const attrMatches: Array<{ name: string; op?: string; val?: string }> = [];
     rest = rest.replace(/\[([^\]=]+)(?:([*]?=)"([^"]*)")?\]/g, (_m, name: string, op?: string, val?: string) => {
@@ -177,9 +241,6 @@ class MockDocument {
     this.body.appendChild = (child: MockElement) => {
       child.parentElement = this.body;
       this.body.children.push(child);
-      if (!this.elements.includes(child)) {
-        this.elements.push(child);
-      }
       return child;
     };
   }
@@ -189,7 +250,15 @@ class MockDocument {
   }
 
   getElementById(id: string): MockElement | null {
-    return this.elements.find((el) => el.id === id) ?? null;
+    const findInTree = (nodes: MockElement[]): MockElement | null => {
+      for (const node of nodes) {
+        if (node.id === id) return node;
+        const found = findInTree(node.children);
+        if (found) return found;
+      }
+      return null;
+    };
+    return findInTree(this.elements) ?? findInTree(this.body.children);
   }
 
   addEventListener(type: string, listener: (evt: unknown) => void): void {
@@ -206,7 +275,20 @@ class MockDocument {
 
   querySelectorAll<T = MockElement>(selector: string): T[] {
     const parts = selector.split(',').map((s) => s.trim()).filter(Boolean);
-    return this.elements.filter((el) => parts.some((part) => el.matchesSingle(part))) as unknown as T[];
+    const seen = new Set<MockElement>();
+    const out: MockElement[] = [];
+    const walk = (nodes: MockElement[]) => {
+      for (const el of nodes) {
+        if (!seen.has(el) && parts.some((part) => el.matchesSingle(part))) {
+          seen.add(el);
+          out.push(el);
+        }
+        walk(el.children);
+      }
+    };
+    walk(this.elements);
+    walk(this.body.children);
+    return out as unknown as T[];
   }
 
   querySelector<T = MockElement>(selector: string): T | null {
@@ -551,10 +633,12 @@ describe('toggleAuraSidecar', () => {
       offsetWidth: 48,
       offsetHeight: 24
     });
-    mockDoc.elements.push(existingTooltip, existingPill, existingCtxPill, openContainer, auraTab);
+    mockDoc.body.appendChild(existingCtxPill);
+    mockDoc.elements.push(existingTooltip, existingPill, openContainer, auraTab);
 
     try {
       initMetricsCapsule(true, normalizeAuraConfig({}).selectors);
+      expect(mockDoc.getElementById('ag-live-context-pill')).toBeNull();
       // Stale open popover must be dismissed and rebound to role="dialog" on hot re-injection
       expect(existingTooltip.hasAttribute('data-visible')).toBe(false);
       expect(existingTooltip.getAttribute('role')).toBe('dialog');
@@ -863,11 +947,14 @@ describe('parseConversationMetrics localization & layout', () => {
       expect(enPayload?.contextTooltipHtml).toContain('128k / 512k');
       expect(enPayload?.contextTooltipHtml).toContain('(25%)');
       expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-bar');
+      expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-rows');
       expect(enPayload?.contextTooltipHtml).toContain('ag-ctx-meta');
-      expect(enPayload?.contextTooltipHtml).toContain('Free 384k');
+      expect(enPayload?.contextTooltipHtml).toContain('Used');
+      expect(enPayload?.contextTooltipHtml).toContain('Free');
+      expect(enPayload?.contextTooltipHtml).toContain('384k');
       expect(enPayload?.contextTooltipHtml).toContain('+108k');
       expect(enPayload?.contextTooltipHtml).toContain('Cache');
-      expect(enPayload?.contextTooltipHtml).toContain('data-ag-tt-action="open-web"');
+      expect(enPayload?.contextTooltipHtml).not.toContain('data-ag-tt-action="open-web"');
       expect(enPayload?.contextTooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
       expect(enPayload?.contextTooltipHtml).not.toContain('ag-ctx-panel');
       expect(enPayload?.contextTooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
@@ -883,7 +970,8 @@ describe('parseConversationMetrics localization & layout', () => {
       expect(zhPayload?.tooltipHtml).toContain('前往 Web 端查看会话');
       expect(zhPayload?.tooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
       expect(zhPayload?.contextTooltipHtml).toContain('上下文窗口');
-      expect(zhPayload?.contextTooltipHtml).toContain('余 384k');
+      expect(zhPayload?.contextTooltipHtml).toContain('剩余');
+      expect(zhPayload?.contextTooltipHtml).toContain('384k');
       expect(zhPayload?.contextTooltipHtml).toContain('data-ag-tt-action="toggle-overview"');
 
       // Same DB signature, user switches active model in UI (even with trailing New badge): must recalculate percentage and ring class
@@ -910,7 +998,7 @@ describe('parseConversationMetrics localization & layout', () => {
     }
   });
 
-  test('renders independent left telemetry and right context cards on click switch and dismisses cleanly', async () => {
+  test('renders left telemetry card and merges context pct + custom popover panel into native indicator', async () => {
     const { normalizeAuraConfig } = await import('../src/shared/config-schema');
     const { initMetricsCapsule } = await import('../src/injection/metrics-pill');
     const { agGlobal } = await import('../src/injection/types');
@@ -933,13 +1021,43 @@ describe('parseConversationMetrics localization & layout', () => {
     });
     metricsTrigger.appendChild(new MockElement({ id: 'ag-live-metrics-text' }));
 
-    const contextTrigger = new MockElement({
-      id: 'ag-live-context-pill',
-      offsetWidth: 48,
-      offsetHeight: 24,
-      rect: { left: 530, right: 578, top: 520, bottom: 544, width: 48, height: 24 }
+    let nativeBtnClicks = 0;
+    const nativeContextBtn = new MockElement({
+      tagName: 'BUTTON',
+      attrs: {
+        'data-testid': 'context-usage-indicator',
+        'aria-label': 'Context window 5% full',
+        'aria-expanded': 'true'
+      },
+      offsetWidth: 28,
+      offsetHeight: 28,
+      onClick: () => {
+        nativeBtnClicks += 1;
+        nativeContextBtn.setAttribute('aria-expanded', 'false');
+      }
     });
-    contextTrigger.appendChild(new MockElement({ id: 'ag-live-context-text' }));
+    const nativeSvg = new MockElement({ tagName: 'SVG' });
+    nativeContextBtn.appendChild(nativeSvg);
+
+    let overviewClicks = 0;
+    const overviewToggleBtn = new MockElement({
+      tagName: 'BUTTON',
+      offsetWidth: 28,
+      offsetHeight: 28,
+      attrs: { 'data-testid': 'toggle-overview-panel', 'aria-label': 'Toggle Overview Panel' },
+      onClick: () => {
+        overviewClicks += 1;
+      }
+    });
+
+    const popoverScroll = new MockElement({ tagName: 'DIV' });
+    const nativeContextPanel = new MockElement({
+      tagName: 'DIV',
+      attrs: { 'data-testid': 'context-usage-panel' }
+    });
+    const nativeQuotaSection = new MockElement({ tagName: 'DIV' });
+    popoverScroll.appendChild(nativeContextPanel);
+    popoverScroll.appendChild(nativeQuotaSection);
 
     const doc = new MockDocument([
       new MockElement({
@@ -951,7 +1069,8 @@ describe('parseConversationMetrics localization & layout', () => {
         }
       }),
       metricsTrigger,
-      contextTrigger
+      overviewToggleBtn,
+      popoverScroll
     ]);
     const inputBox = new MockElement({ id: 'antigravity.agentSidePanelInputBox' });
     const footerRow = new MockElement({
@@ -959,9 +1078,12 @@ describe('parseConversationMetrics localization & layout', () => {
       classes: ['flex', 'w-full', 'items-center', 'justify-between']
     });
     const leftGroup = new MockElement({ tagName: 'DIV' });
+    const rightGroup = new MockElement({ tagName: 'DIV' });
     const sendBtn = new MockElement({ attrs: { 'data-testid': 'send-button' } });
+    rightGroup.appendChild(nativeContextBtn);
+    rightGroup.appendChild(sendBtn);
     footerRow.appendChild(leftGroup);
-    footerRow.appendChild(sendBtn);
+    footerRow.appendChild(rightGroup);
     inputBox.appendChild(footerRow);
     (inputBox as unknown as { querySelectorAll: (s: string) => MockElement[] }).querySelectorAll = (sel: string) =>
       sel.includes('justify-between') ? [footerRow] : [];
@@ -985,22 +1107,51 @@ describe('parseConversationMetrics localization & layout', () => {
 
     try {
       initMetricsCapsule(true, normalizeAuraConfig({}).selectors, 'default');
+      // Fallback reads percentage from native aria-label before telemetry payload arrives
+      const fallbackPctEl = doc.getElementById('ag-native-context-pct');
+      expect(fallbackPctEl?.textContent).toBe('5%');
+      expect(nativeContextBtn.getAttribute('data-ag-ctx-tone')).toBe('ok');
+
       agGlobal.__ag_render_metrics?.({
         cascadeId: '33333333-3333-3333-3333-333333333333',
         hasData: true,
+        ctxPct: 82,
         inlineHtml: '<span>METRICS</span>',
         tooltipHtml: '<div>TELEMETRY CARD</div>',
-        contextInlineHtml: '<span>25%</span>',
-        contextTooltipHtml: '<div>CONTEXT CARD</div>'
+        contextTooltipHtml: '<div class="ag-ctx-head"><button data-ag-tt-action="toggle-overview">Overview</button></div>'
       });
 
       expect(metricsTrigger.parentElement).toBe(leftGroup);
-      expect(contextTrigger.parentElement).toBe(leftGroup);
       expect(metricsTrigger.style.display).toBe('inline-flex');
-      expect(contextTrigger.style.display).toBe('inline-flex');
-      // Hovering no longer auto-opens the card
       expect(metricsTrigger.onmouseenter).toBeNull();
-      expect(contextTrigger.onmouseenter).toBeNull();
+      expect(doc.getElementById('ag-live-context-pill')).toBeNull();
+
+      // Native button updated with telemetry ctxPct & tone
+      const pctEl = doc.getElementById('ag-native-context-pct');
+      expect(pctEl?.parentElement).toBe(nativeContextBtn);
+      expect(pctEl?.textContent).toBe('82%');
+      expect(nativeContextBtn.getAttribute('data-ag-ctx-tone')).toBe('warn');
+
+      // Native popover's Context Window section gets custom panel mounted right before [data-testid="context-usage-panel"]
+      const customPanel = doc.getElementById('ag-native-context-panel');
+      expect(customPanel).not.toBeNull();
+      expect(customPanel?.parentElement).toBe(popoverScroll);
+      expect(customPanel?.nextElementSibling).toBe(nativeContextPanel);
+      expect(customPanel?.innerHTML).toContain('data-ag-tt-action="toggle-overview"');
+
+      // Clicking toggle-overview inside custom panel closes native popover & toggles Overview panel
+      const toggleBtnAction = new MockElement({
+        tagName: 'BUTTON',
+        attrs: { 'data-ag-tt-action': 'toggle-overview' }
+      });
+      (toggleBtnAction as unknown as { closest: (s: string) => MockElement | null }).closest = (s: string) =>
+        s === '[data-ag-tt-action]' ? toggleBtnAction : null;
+      customPanel?.onclick?.({
+        target: toggleBtnAction as unknown as EventTarget,
+        stopPropagation: () => {}
+      } as unknown as MouseEvent);
+      expect(nativeBtnClicks).toBe(1);
+      expect(overviewClicks).toBe(1);
 
       // Click left trigger opens Telemetry card
       metricsTrigger.click();
@@ -1012,24 +1163,7 @@ describe('parseConversationMetrics localization & layout', () => {
       expect(tt?.style.left).toBe('16px');
       expect(metricsTrigger.getAttribute('data-ag-open')).toBe('true');
 
-      // Click right trigger switches to Context card aligned right
-      contextTrigger.click();
-      expect(tt?.getAttribute('data-visible')).toBe('1');
-      expect(tt?.getAttribute('data-ag-card')).toBe('context');
-      expect(tt?.getAttribute('data-align')).toBe('right');
-      expect(tt?.innerHTML).toBe('<div>CONTEXT CARD</div>');
-      expect(tt?.style.left).toBe('258px');
-      expect(metricsTrigger.hasAttribute('data-ag-open')).toBe(false);
-      expect(contextTrigger.getAttribute('data-ag-open')).toBe('true');
-
-      // Clicking active trigger again closes card
-      contextTrigger.click();
-      expect(tt?.hasAttribute('data-visible')).toBe(false);
-      expect(contextTrigger.hasAttribute('data-ag-open')).toBe(false);
-
-      // Pointerdown outside card & triggers dismisses an open card
-      metricsTrigger.click();
-      expect(tt?.getAttribute('data-visible')).toBe('1');
+      // Pointerdown outside card & triggers dismisses open telemetry card
       const outsideTarget = new MockElement({ tagName: 'MAIN' });
       (outsideTarget as unknown as { closest: () => null }).closest = () => null;
       doc.dispatchEvent('pointerdown', { target: outsideTarget });
@@ -1205,6 +1339,10 @@ describe('parseConversationMetrics localization & layout', () => {
       expect(beforeCompact?.ctxTok).toBe(500000);
       expect(beforeCompact?.ctxPct).toBe(98);
       expect(beforeCompact?.contextInlineHtml).toContain('98%');
+      expect(beforeCompact?.contextTooltipHtml).toContain('Instructions &amp; rules');
+      expect(beforeCompact?.contextTooltipHtml).toContain('Conversation');
+      expect(beforeCompact?.contextTooltipHtml).toContain('Free');
+      expect(beforeCompact?.contextTooltipHtml).not.toContain('System prompt');
 
       // User runs /compact: step_type 14 (/compact) + step_type 23 (compaction checkpoint), no new gen_metadata yet
       const compactMeta = encodeFieldBytes(9, encodeFieldVarint(3, 4200));
@@ -1286,12 +1424,16 @@ describe('parseConversationMetrics localization & layout', () => {
     });
     metricsTrigger.appendChild(new MockElement({ id: 'ag-live-metrics-text' }));
 
-    const contextTrigger = new MockElement({
-      id: 'ag-live-context-pill',
-      offsetWidth: 44,
-      offsetHeight: 24
+    const permBtn = new MockElement({
+      tagName: 'BUTTON',
+      attrs: { 'data-testid': 'permissions-selector-trigger' }
     });
-    contextTrigger.appendChild(new MockElement({ id: 'ag-live-context-text' }));
+    const nativeContextBtn = new MockElement({
+      tagName: 'BUTTON',
+      attrs: { 'data-testid': 'context-usage-indicator', 'aria-label': 'Context window 4% full' },
+      offsetWidth: 28,
+      offsetHeight: 28
+    });
 
     const row = new MockElement({
       tagName: 'DIV',
@@ -1301,16 +1443,19 @@ describe('parseConversationMetrics localization & layout', () => {
         'data-cascade-id': '55555555-5555-5555-5555-555555555555'
       }
     });
-    const doc = new MockDocument([row, metricsTrigger, contextTrigger]);
+    const doc = new MockDocument([row, metricsTrigger]);
     const inputBox = new MockElement({ id: 'antigravity.agentSidePanelInputBox' });
     const footerRow = new MockElement({
       tagName: 'DIV',
       classes: ['flex', 'w-full', 'items-center', 'justify-between']
     });
     const leftGroup = new MockElement({ tagName: 'DIV' });
+    const rightGroup = new MockElement({ tagName: 'DIV' });
     const sendBtn = new MockElement({ attrs: { 'data-testid': 'send-button' } });
+    rightGroup.appendChild(permBtn);
+    rightGroup.appendChild(sendBtn);
     footerRow.appendChild(leftGroup);
-    footerRow.appendChild(sendBtn);
+    footerRow.appendChild(rightGroup);
     inputBox.appendChild(footerRow);
     (inputBox as unknown as { querySelectorAll: (s: string) => MockElement[] }).querySelectorAll = (sel: string) =>
       sel.includes('justify-between') ? [footerRow] : [];
@@ -1334,35 +1479,44 @@ describe('parseConversationMetrics localization & layout', () => {
 
     try {
       initMetricsCapsule(true, normalizeAuraConfig({}).selectors, 'default');
-      // Immediately visible in pending state without waiting for first gen_metadata
+      // Immediately visible in pending state on both left telemetry and right context slot before native indicator mounts
       expect(metricsTrigger.style.display).toBe('inline-flex');
       expect(metricsTrigger.getAttribute('data-ag-state')).toBe('pending');
-      expect(contextTrigger.style.display).toBe('inline-flex');
-      expect(contextTrigger.getAttribute('data-ag-state')).toBe('pending');
+      const pendingCtxPill = doc.getElementById('ag-context-pending-pill');
+      expect(pendingCtxPill).not.toBeNull();
+      expect(pendingCtxPill?.parentElement).toBe(rightGroup);
+      expect(pendingCtxPill?.getAttribute('data-ag-state')).toBe('pending');
+      expect(pendingCtxPill?.innerHTML).toContain('0%');
 
       // Clicking pending trigger must not pop up an empty tooltip
       metricsTrigger.click();
       const tt = doc.getElementById('ag-live-metrics-tooltip');
       expect(tt?.hasAttribute('data-visible')).toBe(false);
 
+      // Once native context indicator mounts, hand off seamlessly from pending placeholder to native button
+      rightGroup.insertBefore(nativeContextBtn, sendBtn);
+      agGlobal.__ag_check_route_fn?.();
+      expect(doc.getElementById('ag-context-pending-pill')).toBeNull();
+      expect(doc.getElementById('ag-native-context-pct')?.textContent).toBe('4%');
+
       // Once live data arrives, smoothly transitions to ready
       agGlobal.__ag_render_metrics?.({
         cascadeId: '55555555-5555-5555-5555-555555555555',
         hasData: true,
+        ctxPct: 12,
         inlineHtml: '<span>95 t/s</span>',
         tooltipHtml: '<div>READY</div>',
-        contextInlineHtml: '<span>12%</span>',
         contextTooltipHtml: '<div>CTX</div>'
       });
       expect(metricsTrigger.getAttribute('data-ag-state')).toBe('ready');
-      expect(contextTrigger.getAttribute('data-ag-state')).toBe('ready');
+      expect(doc.getElementById('ag-native-context-pct')?.textContent).toBe('12%');
 
       // Leaving conversation hides pills cleanly
       row.setAttribute('data-selected', 'false');
       (globals.window as { location: { pathname: string } }).location.pathname = '/';
       agGlobal.__ag_check_route_fn?.();
       expect(metricsTrigger.style.display).toBe('none');
-      expect(contextTrigger.style.display).toBe('none');
+      expect(doc.getElementById('ag-context-pending-pill')).toBeNull();
     } finally {
       agGlobal.__ag_last_metrics = origLastMetrics;
       agGlobal.__ag_history_hook_installed = origHookInstalled;

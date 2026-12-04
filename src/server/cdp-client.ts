@@ -277,11 +277,16 @@ export class CdpManager {
       if (typeof window.__ag_sync_color_scheme_fn === 'function') {
         window.__ag_sync_color_scheme_fn();
       }
-      for (const id of ['ag-live-metrics-pill', 'ag-live-context-pill']) {
-        const el = document.getElementById(id);
-        if (el && !${telemetryEnabled}) {
-          el.style.display = 'none';
-        }
+      const pill = document.getElementById('ag-live-metrics-pill');
+      if (pill && !${telemetryEnabled}) {
+        pill.style.display = 'none';
+      }
+      document.getElementById('ag-live-context-pill')?.remove();
+      if (!${telemetryEnabled}) {
+        document.getElementById('ag-context-pending-pill')?.remove();
+        document.getElementById('ag-native-context-pct')?.remove();
+        document.getElementById('ag-native-context-panel')?.remove();
+        document.querySelector('button[data-testid="context-usage-indicator"]')?.removeAttribute('data-ag-ctx-tone');
       }
       const ovCtx = document.getElementById('ag-overview-context-section');
       if (ovCtx && !${telemetryEnabled}) {

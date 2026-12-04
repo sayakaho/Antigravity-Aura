@@ -28,24 +28,30 @@ function extractActiveModelLabel(): string {
   }
 }
 
-type TooltipTriggerKind = 'metrics' | 'context';
-
 const METRICS_PILL_ID = 'ag-live-metrics-pill';
-const CONTEXT_PILL_ID = 'ag-live-context-pill';
+const LEGACY_CONTEXT_PILL_ID = 'ag-live-context-pill';
+const NATIVE_CONTEXT_BTN_SELECTOR = 'button[data-testid="context-usage-indicator"]';
+const NATIVE_CONTEXT_PANEL_SELECTOR = '[data-testid="context-usage-panel"]';
+const NATIVE_CONTEXT_PCT_ID = 'ag-native-context-pct';
+const NATIVE_CONTEXT_PANEL_ID = 'ag-native-context-panel';
+const CONTEXT_PENDING_PILL_ID = 'ag-context-pending-pill';
 const TOOLTIP_ID = 'ag-live-metrics-tooltip';
 const MAX_SESSION_CACHE_SIZE = 20;
 
 const PENDING_ACTIVITY_SVG =
   '<svg class="ag-pill-ico ag-pill-ico-main" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
 const PENDING_METRICS_HTML = `${PENDING_ACTIVITY_SVG}<span class="ag-pill-seg ag-pill-seg-speed"><span class="ag-pill-val">--</span><span class="ag-pill-unit">t/s</span></span>`;
-const PENDING_CONTEXT_HTML =
-  '<span class="ag-ctx-pill-inner ag-ctx-ok"><svg class="ag-pill-ring ag-ctx-ok" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ring-track" cx="8" cy="8" r="5.5" fill="none" stroke-width="2.2"/><circle class="ag-ring-fill" cx="8" cy="8" r="5.5" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="0.00 34.56" transform="rotate(-90 8 8)"/></svg><span class="ag-pill-val">0%</span></span>';
 
-let activeTooltipKind: TooltipTriggerKind = 'metrics';
-const cachedTooltipHtml: Record<TooltipTriggerKind, string> = {
-  metrics: '',
-  context: ''
-};
+function buildPendingContextHtml(pct = 0): string {
+  const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+  const tone = clamped >= 90 ? 'ag-ctx-crit' : clamped >= 75 ? 'ag-ctx-warn' : 'ag-ctx-ok';
+  const radius = 5.5;
+  const circ = 2 * Math.PI * radius;
+  const filled = ((clamped / 100) * circ).toFixed(2);
+  return `<span class="ag-ctx-pill-inner ${tone}"><svg class="ag-pill-ring ${tone}" width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle class="ag-ring-track" cx="8" cy="8" r="${radius}" fill="none" stroke-width="2.2"/><circle class="ag-ring-fill" cx="8" cy="8" r="${radius}" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="${filled} ${circ.toFixed(2)}" transform="rotate(-90 8 8)"/></svg><span class="ag-pill-val">${clamped}%</span></span>`;
+}
+
+let cachedTooltipHtml = '';
 const sessionMetricsCache = new Map<string, LiveMetricsPayload>();
 
 function cacheSessionMetrics(payload: LiveMetricsPayload): void {
@@ -88,47 +94,35 @@ export function openWebSessionFromCapsule(explicitCid?: string): void {
   } catch {}
 }
 
-function syncOpenTriggerState(openKind: TooltipTriggerKind | null): void {
-  const pairs: Array<[string, TooltipTriggerKind]> = [
-    [METRICS_PILL_ID, 'metrics'],
-    [CONTEXT_PILL_ID, 'context']
-  ];
-  for (const [id, kind] of pairs) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    const isOpen = openKind === kind;
-    el.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    if (isOpen) {
-      el.setAttribute('data-ag-open', 'true');
-    } else {
-      el.removeAttribute('data-ag-open');
-    }
+function syncOpenTriggerState(isOpen: boolean): void {
+  const el = document.getElementById(METRICS_PILL_ID);
+  if (!el) return;
+  el.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  if (isOpen) {
+    el.setAttribute('data-ag-open', 'true');
+  } else {
+    el.removeAttribute('data-ag-open');
   }
 }
 
-function resolveCardHtml(kind: TooltipTriggerKind): string {
-  if (cachedTooltipHtml[kind]) return cachedTooltipHtml[kind];
+function resolveCardHtml(): string {
+  if (cachedTooltipHtml) return cachedTooltipHtml;
   const last = agGlobal.__ag_last_metrics;
   if (!last || !last.hasData) return '';
-  return kind === 'context' ? (last.contextTooltipHtml || '') : (last.tooltipHtml || '');
+  return last.tooltipHtml || '';
 }
 
 function hideMetricsTooltipNow(restoreFocus = false): void {
   const tt = document.getElementById(TOOLTIP_ID);
   const wasVisible = tt?.getAttribute('data-visible') === '1';
   tt?.removeAttribute('data-visible');
-  syncOpenTriggerState(null);
+  syncOpenTriggerState(false);
   if (restoreFocus && wasVisible) {
-    const triggerId = activeTooltipKind === 'context' ? CONTEXT_PILL_ID : METRICS_PILL_ID;
-    document.getElementById(triggerId)?.focus?.();
+    document.getElementById(METRICS_PILL_ID)?.focus?.();
   }
 }
 
-function positionTriggerTooltip(
-  trigger: HTMLElement,
-  tt: HTMLElement,
-  kind: TooltipTriggerKind
-): void {
+function positionTriggerTooltip(trigger: HTMLElement, tt: HTMLElement): void {
   const r = trigger.getBoundingClientRect?.();
   if (!r) return;
   const vw = window.innerWidth || 800;
@@ -137,8 +131,7 @@ function positionTriggerTooltip(
   const ttWidth = Math.min(340, Math.max(300, rect?.width || tt.offsetWidth || 320));
   const ttHeight = rect?.height || tt.offsetHeight || 260;
 
-  const preferredLeft = kind === 'context' ? r.right - ttWidth : r.left;
-  const left = Math.max(10, Math.min(preferredLeft, vw - ttWidth - 10));
+  const left = Math.max(10, Math.min(r.left, vw - ttWidth - 10));
   const preferTop = r.top - ttHeight - 10;
   const flippedDown = preferTop < 10 && vh - r.bottom > ttHeight + 18;
   const top = flippedDown
@@ -149,30 +142,29 @@ function positionTriggerTooltip(
   tt.style.top = `${Math.round(top)}px`;
   tt.style.bottom = 'auto';
   tt.setAttribute('data-placement', flippedDown ? 'bottom' : 'top');
-  tt.setAttribute('data-align', kind === 'context' ? 'right' : 'left');
-  tt.setAttribute('data-ag-card', kind);
+  tt.setAttribute('data-align', 'left');
+  tt.setAttribute('data-ag-card', 'metrics');
 }
 
-function showTriggerTooltipNow(trigger: HTMLElement, kind: TooltipTriggerKind): void {
+function showTriggerTooltipNow(trigger: HTMLElement): void {
   const tt = ensureMetricsTooltip();
-  const html = resolveCardHtml(kind);
+  const html = resolveCardHtml();
   if (!tt || !html) return;
-  activeTooltipKind = kind;
   if (tt.innerHTML !== html) {
     tt.innerHTML = html;
   }
-  positionTriggerTooltip(trigger, tt, kind);
+  positionTriggerTooltip(trigger, tt);
   tt.setAttribute('data-visible', '1');
-  syncOpenTriggerState(kind);
+  syncOpenTriggerState(true);
 }
 
-function toggleTriggerTooltip(trigger: HTMLElement, kind: TooltipTriggerKind): void {
+function toggleTriggerTooltip(trigger: HTMLElement): void {
   const tt = ensureMetricsTooltip();
-  if (tt?.getAttribute('data-visible') === '1' && activeTooltipKind === kind) {
+  if (tt?.getAttribute('data-visible') === '1') {
     hideMetricsTooltipNow();
     return;
   }
-  showTriggerTooltipNow(trigger, kind);
+  showTriggerTooltipNow(trigger);
 }
 
 function bindTooltipInteractions(tt: HTMLElement): void {
@@ -498,22 +490,8 @@ export function toggleOverviewPanel(): void {
   }
 }
 
-const CONTEXT_ARIA_LABELS: Record<string, string> = {
-  'zh-CN': '左键打开上下文窗口卡片，右键打开 Aura 偏好设置',
-  'ja-JP': 'クリックでコンテキストカードを開く（右クリックで設定）',
-  'ko-KR': '클릭하여 컨텍스트 카드 열기 (우클릭으로 환경설정)',
-  default: 'Click to inspect context window card; right-click for Preferences'
-};
-
-function getTriggerAriaLabel(
-  kind: TooltipTriggerKind,
-  localeOrPkg?: LocalePackage | string | null
-): string {
+function getTriggerAriaLabel(localeOrPkg?: LocalePackage | string | null): string {
   const pkg = typeof localeOrPkg === 'string' ? getLocalePackage(localeOrPkg) : (localeOrPkg ?? null);
-  if (kind === 'context') {
-    const code = typeof localeOrPkg === 'string' ? localeOrPkg : pkg?.code;
-    return (code && CONTEXT_ARIA_LABELS[code]) || CONTEXT_ARIA_LABELS.default;
-  }
   return (
     pkg?.messages?.metricsPillAriaLabel ??
     'Click to inspect live telemetry card; right-click for Aura Preferences'
@@ -522,7 +500,6 @@ function getTriggerAriaLabel(
 
 function syncTriggerAccessibility(
   trigger: HTMLElement,
-  kind: TooltipTriggerKind,
   localeOrPkg?: LocalePackage | string | null
 ): void {
   trigger.removeAttribute('title');
@@ -533,10 +510,10 @@ function syncTriggerAccessibility(
   if (!trigger.hasAttribute('aria-expanded')) {
     trigger.setAttribute('aria-expanded', 'false');
   }
-  trigger.setAttribute('aria-label', getTriggerAriaLabel(kind, localeOrPkg));
+  trigger.setAttribute('aria-label', getTriggerAriaLabel(localeOrPkg));
 }
 
-function bindTriggerHandlers(trigger: HTMLElement, kind: TooltipTriggerKind): void {
+function bindTriggerHandlers(trigger: HTMLElement): void {
   trigger.onmouseenter = null;
   trigger.onmouseleave = null;
   trigger.onfocus = null;
@@ -544,7 +521,7 @@ function bindTriggerHandlers(trigger: HTMLElement, kind: TooltipTriggerKind): vo
 
   trigger.onclick = (e: MouseEvent) => {
     e?.stopPropagation?.();
-    toggleTriggerTooltip(trigger, kind);
+    toggleTriggerTooltip(trigger);
   };
 
   trigger.oncontextmenu = (e: MouseEvent) => {
@@ -558,7 +535,7 @@ function bindTriggerHandlers(trigger: HTMLElement, kind: TooltipTriggerKind): vo
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       e.stopPropagation();
-      toggleTriggerTooltip(trigger, kind);
+      toggleTriggerTooltip(trigger);
     } else if (e.key === 'Escape') {
       hideMetricsTooltipNow(true);
     }
@@ -568,7 +545,6 @@ function bindTriggerHandlers(trigger: HTMLElement, kind: TooltipTriggerKind): vo
 function createTriggerElement(
   id: string,
   textId: string,
-  kind: TooltipTriggerKind,
   localeOrPkg?: LocalePackage | string | null
 ): HTMLElement {
   const el = document.createElement('div');
@@ -576,19 +552,266 @@ function createTriggerElement(
   el.setAttribute('data-v', '6');
   el.setAttribute('data-ag-row-mode', 'middle');
   el.setAttribute('data-ag-no-i18n', 'true');
-  syncTriggerAccessibility(el, kind, localeOrPkg);
+  syncTriggerAccessibility(el, localeOrPkg);
   el.innerHTML = `<span id="${textId}"></span>`;
-  bindTriggerHandlers(el, kind);
+  bindTriggerHandlers(el);
   return el;
 }
 
 function setPillsDisplay(display: 'none' | 'inline-flex'): void {
-  for (const id of [METRICS_PILL_ID, CONTEXT_PILL_ID]) {
-    const el = document.getElementById(id);
-    if (el && el.style.display !== display) {
-      el.style.display = display;
+  const el = document.getElementById(METRICS_PILL_ID);
+  if (el && el.style.display !== display) {
+    el.style.display = display;
+  }
+}
+
+function findNativeContextButton(): HTMLElement | null {
+  const inputBoxId = agGlobal.__ag_metrics_config?.selectors?.inputBoxId;
+  const box = inputBoxId ? document.getElementById(inputBoxId) : null;
+  const scoped = box?.querySelector?.(NATIVE_CONTEXT_BTN_SELECTOR) as HTMLElement | null;
+  if (scoped) return scoped;
+  const candidates = document.querySelectorAll<HTMLElement>(NATIVE_CONTEXT_BTN_SELECTOR);
+  for (let i = 0; i < candidates.length; i++) {
+    if (!isInLeftSidebar(candidates[i])) return candidates[i];
+  }
+  return null;
+}
+
+function findNativeContextPanel(): HTMLElement | null {
+  const panels = document.querySelectorAll<HTMLElement>(NATIVE_CONTEXT_PANEL_SELECTOR);
+  for (let i = 0; i < panels.length; i++) {
+    if (!isInLeftSidebar(panels[i])) return panels[i];
+  }
+  return null;
+}
+
+function parseNativeContextPct(btn: Element): number | null {
+  const aria =
+    btn.getAttribute?.('data-ag-orig-aria-label') ||
+    btn.getAttribute?.('aria-label') ||
+    '';
+  const m = aria.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (m) {
+    const val = Number(m[1]);
+    if (Number.isFinite(val)) {
+      return Math.max(0, Math.min(100, Math.round(val)));
     }
   }
+  const circles = btn.querySelectorAll?.('circle');
+  if (circles) {
+    for (let i = circles.length - 1; i >= 0; i--) {
+      const c = circles[i];
+      const dashArray = Number.parseFloat(c.getAttribute?.('stroke-dasharray') || '');
+      const dashOffset = Number.parseFloat(c.getAttribute?.('stroke-dashoffset') || '');
+      if (Number.isFinite(dashArray) && dashArray > 0 && Number.isFinite(dashOffset)) {
+        const ratio = (dashArray - dashOffset) / dashArray;
+        return Math.max(0, Math.min(100, Math.round(ratio * 100)));
+      }
+    }
+  }
+  return null;
+}
+
+function resolveActivePayload(
+  explicitPayload?: LiveMetricsPayload | null,
+  currentId?: string
+): LiveMetricsPayload | null {
+  const cid = currentId ?? extractCascadeId();
+  if (explicitPayload && explicitPayload.hasData && (!cid || explicitPayload.cascadeId === cid)) {
+    return explicitPayload;
+  }
+  if (cid) {
+    const cached = sessionMetricsCache.get(cid);
+    if (cached?.hasData) return cached;
+  }
+  const last = agGlobal.__ag_last_metrics;
+  if (last && last.hasData && (!cid || last.cascadeId === cid)) {
+    return last;
+  }
+  return null;
+}
+
+function clearNativeContextEnhancements(): void {
+  document.getElementById(CONTEXT_PENDING_PILL_ID)?.remove();
+  document.getElementById(NATIVE_CONTEXT_PCT_ID)?.remove();
+  document.getElementById(NATIVE_CONTEXT_PANEL_ID)?.remove();
+  const btn = findNativeContextButton();
+  btn?.querySelector?.(`#${NATIVE_CONTEXT_PCT_ID}`)?.remove?.();
+  btn?.removeAttribute?.('data-ag-ctx-tone');
+}
+
+function mountContextPendingPill(
+  activePayload: LiveMetricsPayload | null,
+  currentId: string
+): void {
+  if (!currentId) {
+    document.getElementById(CONTEXT_PENDING_PILL_ID)?.remove();
+    return;
+  }
+
+  const inputBoxId = agGlobal.__ag_metrics_config?.selectors?.inputBoxId;
+  const box = inputBoxId ? document.getElementById(inputBoxId) : null;
+  if (!box) return;
+
+  const permBtn = box.querySelector?.('button[data-testid="permissions-selector-trigger"]') as HTMLElement | null;
+  const fallbackLeft = findFooterRow(box)?.children[0] as HTMLElement | undefined;
+  const hostParent = permBtn?.parentElement ?? fallbackLeft ?? null;
+  if (!hostParent) return;
+
+  let pendingEl = document.getElementById(CONTEXT_PENDING_PILL_ID) as HTMLElement | null;
+  if (!pendingEl) {
+    pendingEl = document.createElement('div');
+    pendingEl.id = CONTEXT_PENDING_PILL_ID;
+    pendingEl.setAttribute('data-ag-no-i18n', 'true');
+    pendingEl.setAttribute('aria-hidden', 'true');
+  }
+
+  const hasReadyPct = Boolean(activePayload && typeof activePayload.ctxPct === 'number');
+  const targetState = hasReadyPct ? 'ready' : 'pending';
+  if (pendingEl.getAttribute('data-ag-state') !== targetState) {
+    pendingEl.setAttribute('data-ag-state', targetState);
+  }
+
+  const pct = hasReadyPct ? Math.max(0, Math.round(activePayload!.ctxPct!)) : 0;
+  const html = buildPendingContextHtml(pct);
+  if (pendingEl.innerHTML !== html) {
+    pendingEl.innerHTML = html;
+  }
+
+  if (permBtn && permBtn.parentElement === hostParent) {
+    if (pendingEl.parentElement !== hostParent || permBtn.nextElementSibling !== pendingEl) {
+      if (typeof permBtn.after === 'function') {
+        permBtn.after(pendingEl);
+      } else if (typeof hostParent.insertBefore === 'function') {
+        hostParent.insertBefore(pendingEl, permBtn.nextElementSibling);
+      } else {
+        hostParent.appendChild(pendingEl);
+      }
+    }
+  } else if (pendingEl.parentElement !== hostParent) {
+    hostParent.appendChild(pendingEl);
+  }
+}
+
+function syncNativeContextButton(
+  activePayload: LiveMetricsPayload | null,
+  enabled: boolean,
+  currentId: string
+): void {
+  const btn = findNativeContextButton();
+  if (!enabled) {
+    document.getElementById(CONTEXT_PENDING_PILL_ID)?.remove();
+    btn?.querySelector?.(`#${NATIVE_CONTEXT_PCT_ID}`)?.remove?.();
+    btn?.removeAttribute?.('data-ag-ctx-tone');
+    return;
+  }
+
+  if (!btn) {
+    mountContextPendingPill(activePayload, currentId);
+    return;
+  }
+
+  document.getElementById(CONTEXT_PENDING_PILL_ID)?.remove();
+
+  const resolvedPct =
+    activePayload && typeof activePayload.ctxPct === 'number'
+      ? Math.max(0, Math.round(activePayload.ctxPct))
+      : parseNativeContextPct(btn);
+
+  if (resolvedPct === null && !currentId) {
+    btn.querySelector?.(`#${NATIVE_CONTEXT_PCT_ID}`)?.remove?.();
+    btn.removeAttribute?.('data-ag-ctx-tone');
+    return;
+  }
+
+  const pct = resolvedPct ?? 0;
+  const tone = pct >= 90 ? 'crit' : pct >= 75 ? 'warn' : 'ok';
+  if (btn.getAttribute('data-ag-ctx-tone') !== tone) {
+    btn.setAttribute('data-ag-ctx-tone', tone);
+  }
+
+  let pctEl = btn.querySelector?.(`#${NATIVE_CONTEXT_PCT_ID}`) as HTMLElement | null;
+  if (!pctEl) {
+    pctEl = document.createElement('span');
+    pctEl.id = NATIVE_CONTEXT_PCT_ID;
+    pctEl.className = 'ag-native-ctx-pct ag-pill-val';
+    pctEl.setAttribute('data-ag-no-i18n', 'true');
+    pctEl.setAttribute('aria-hidden', 'true');
+    btn.appendChild(pctEl);
+  }
+  const nextText = `${pct}%`;
+  if (pctEl.textContent !== nextText) {
+    pctEl.textContent = nextText;
+  }
+}
+
+function bindNativeContextPanelInteractions(panel: HTMLElement): void {
+  panel.onclick = (e: MouseEvent) => {
+    const rawTarget = e?.target as Element | null;
+    const target = rawTarget?.closest?.('[data-ag-tt-action]') as HTMLElement | null;
+    if (!target) return;
+    e?.stopPropagation?.();
+    const action = target.getAttribute('data-ag-tt-action');
+    if (action === 'toggle-overview') {
+      const triggerBtn = findNativeContextButton();
+      if (triggerBtn?.getAttribute?.('aria-expanded') === 'true') {
+        triggerBtn.click();
+      }
+      toggleOverviewPanel();
+    }
+  };
+}
+
+function syncNativeContextPopover(
+  activePayload: LiveMetricsPayload | null,
+  enabled: boolean
+): void {
+  const nativePanel = findNativeContextPanel();
+  const html = activePayload?.contextTooltipHtml || '';
+
+  if (!enabled || !nativePanel || !html) {
+    document.getElementById(NATIVE_CONTEXT_PANEL_ID)?.remove();
+    return;
+  }
+
+  const parent = nativePanel.parentElement;
+  if (!parent) return;
+
+  let customPanel = document.getElementById(NATIVE_CONTEXT_PANEL_ID) as HTMLElement | null;
+  if (!customPanel) {
+    customPanel = document.createElement('div');
+    customPanel.id = NATIVE_CONTEXT_PANEL_ID;
+    customPanel.className = 'ag-native-ctx-panel';
+    customPanel.setAttribute('data-ag-no-i18n', 'true');
+  }
+
+  bindNativeContextPanelInteractions(customPanel);
+
+  if (customPanel.parentElement !== parent || customPanel.nextElementSibling !== nativePanel) {
+    if (typeof nativePanel.before === 'function') {
+      nativePanel.before(customPanel);
+    } else if (typeof parent.insertBefore === 'function') {
+      parent.insertBefore(customPanel, nativePanel);
+    } else {
+      parent.appendChild(customPanel);
+    }
+  }
+
+  if (customPanel.innerHTML !== html) {
+    customPanel.innerHTML = html;
+  }
+}
+
+function syncNativeContextUi(
+  explicitPayload?: LiveMetricsPayload | null,
+  currentId?: string
+): void {
+  const cfg = agGlobal.__ag_metrics_config;
+  const enabled = Boolean(cfg?.enabled);
+  const resolvedId = currentId ?? extractCascadeId();
+  const activePayload = enabled ? resolveActivePayload(explicitPayload, resolvedId) : null;
+  syncNativeContextButton(activePayload, enabled, resolvedId);
+  syncNativeContextPopover(activePayload, enabled);
 }
 
 export function initMetricsCapsule(
@@ -601,6 +824,8 @@ export function initMetricsCapsule(
   agGlobal.__ag_metrics_config = { enabled, selectors, language };
   agGlobal.__ag_hide_metrics_tooltip_fn = hideMetricsTooltipNow;
 
+  document.getElementById(LEGACY_CONTEXT_PILL_ID)?.remove();
+
   const existingTooltip = document.getElementById(TOOLTIP_ID);
   if (existingTooltip) {
     bindTooltipInteractions(existingTooltip);
@@ -609,13 +834,8 @@ export function initMetricsCapsule(
 
   const existingPill = document.getElementById(METRICS_PILL_ID);
   if (existingPill) {
-    syncTriggerAccessibility(existingPill, 'metrics', pkg);
-    bindTriggerHandlers(existingPill, 'metrics');
-  }
-  const existingCtxPill = document.getElementById(CONTEXT_PILL_ID);
-  if (existingCtxPill) {
-    syncTriggerAccessibility(existingCtxPill, 'context', pkg);
-    bindTriggerHandlers(existingCtxPill, 'context');
+    syncTriggerAccessibility(existingPill, pkg);
+    bindTriggerHandlers(existingPill);
   }
 
   if (agGlobal.__ag_pill_resize_observer) {
@@ -641,19 +861,18 @@ export function initMetricsCapsule(
     leftGroup: HTMLElement,
     id: string,
     textId: string,
-    kind: TooltipTriggerKind,
     lang: AuraConfig['language'],
     forceLayout: boolean
   ): HTMLElement => {
     let el = document.getElementById(id);
     if (!el) {
-      el = createTriggerElement(id, textId, kind, lang);
+      el = createTriggerElement(id, textId, lang);
       leftGroup.appendChild(el);
       return el;
     }
     if (el.dataset?.agBoundLang !== lang) {
-      syncTriggerAccessibility(el, kind, lang);
-      bindTriggerHandlers(el, kind);
+      syncTriggerAccessibility(el, lang);
+      bindTriggerHandlers(el);
       if (el.dataset) el.dataset.agBoundLang = lang;
     }
     el.setAttribute('data-ag-row-mode', 'middle');
@@ -669,6 +888,7 @@ export function initMetricsCapsule(
     const cfg = agGlobal.__ag_metrics_config;
     if (!cfg || !cfg.enabled) {
       setPillsDisplay('none');
+      clearNativeContextEnhancements();
       hideMetricsTooltipNow();
       return null;
     }
@@ -683,23 +903,13 @@ export function initMetricsCapsule(
       bottomRow.setAttribute('data-ag-row-mode', 'middle');
     }
 
-    const metricsPill = ensureFooterTrigger(
+    return ensureFooterTrigger(
       leftGroup,
       METRICS_PILL_ID,
       'ag-live-metrics-text',
-      'metrics',
       cfg.language ?? 'default',
       forceLayout
     );
-    ensureFooterTrigger(
-      leftGroup,
-      CONTEXT_PILL_ID,
-      'ag-live-context-text',
-      'context',
-      cfg.language ?? 'default',
-      forceLayout
-    );
-    return metricsPill;
   };
 
   agGlobal.__ag_ensure_metrics_pill_fn = ensureMetricsPill;
@@ -707,24 +917,26 @@ export function initMetricsCapsule(
   agGlobal.__ag_render_metrics = (payload: LiveMetricsPayload | null) => {
     try {
       const cfg = agGlobal.__ag_metrics_config;
-      if (!cfg?.enabled) return;
+      if (!cfg?.enabled) {
+        clearNativeContextEnhancements();
+        return;
+      }
       agGlobal.__ag_last_metrics = payload;
       if (payload?.hasData) {
         cacheSessionMetrics(payload);
       }
       renderOverviewContextSection(payload);
       const currentId = extractCascadeId();
+      syncNativeContextUi(payload, currentId);
+
       const pill = ensureMetricsPill(false);
-      const ctxPill = document.getElementById(CONTEXT_PILL_ID);
       const ttEl = ensureMetricsTooltip();
       if (!pill) return;
 
       if (!currentId) {
         setPillsDisplay('none');
         pill.removeAttribute('data-ag-state');
-        ctxPill?.removeAttribute('data-ag-state');
-        cachedTooltipHtml.metrics = '';
-        cachedTooltipHtml.context = '';
+        cachedTooltipHtml = '';
         hideMetricsTooltipNow();
         return;
       }
@@ -736,25 +948,12 @@ export function initMetricsCapsule(
           textEl.innerHTML = PENDING_METRICS_HTML;
           changedPending = true;
         }
-        const ctxTextEl = ctxPill?.querySelector('#ag-live-context-text');
-        if (ctxTextEl && ctxTextEl.innerHTML !== PENDING_CONTEXT_HTML) {
-          ctxTextEl.innerHTML = PENDING_CONTEXT_HTML;
-          changedPending = true;
-        }
         pill.setAttribute('data-ag-state', 'pending');
         if (pill.style.display !== 'inline-flex') {
           pill.style.display = 'inline-flex';
           changedPending = true;
         }
-        if (ctxPill) {
-          ctxPill.setAttribute('data-ag-state', 'pending');
-          if (ctxPill.style.display !== 'inline-flex') {
-            ctxPill.style.display = 'inline-flex';
-            changedPending = true;
-          }
-        }
-        cachedTooltipHtml.metrics = '';
-        cachedTooltipHtml.context = '';
+        cachedTooltipHtml = '';
         hideMetricsTooltipNow();
         if (changedPending) {
           ensureMetricsPill(true);
@@ -763,7 +962,6 @@ export function initMetricsCapsule(
       }
 
       pill.setAttribute('data-ag-state', 'ready');
-      ctxPill?.setAttribute('data-ag-state', 'ready');
 
       const textEl = pill.querySelector('#ag-live-metrics-text');
       let changed = false;
@@ -772,43 +970,22 @@ export function initMetricsCapsule(
         changed = true;
       }
 
-      const ctxTextEl = ctxPill?.querySelector('#ag-live-context-text');
-      if (
-        ctxTextEl &&
-        typeof payload.contextInlineHtml === 'string' &&
-        ctxTextEl.innerHTML !== payload.contextInlineHtml
-      ) {
-        ctxTextEl.innerHTML = payload.contextInlineHtml;
-        changed = true;
-      }
-
-      cachedTooltipHtml.metrics = typeof payload.tooltipHtml === 'string' ? payload.tooltipHtml : '';
-      cachedTooltipHtml.context =
-        typeof payload.contextTooltipHtml === 'string' ? payload.contextTooltipHtml : '';
+      cachedTooltipHtml = typeof payload.tooltipHtml === 'string' ? payload.tooltipHtml : '';
 
       if (ttEl && ttEl.getAttribute('data-visible') === '1') {
-        const activeHtml = cachedTooltipHtml[activeTooltipKind];
-        const activeTrigger = activeTooltipKind === 'context' ? (ctxPill ?? pill) : pill;
-        if (!activeHtml) {
+        if (!cachedTooltipHtml) {
           hideMetricsTooltipNow();
         } else {
-          if (ttEl.innerHTML !== activeHtml) {
-            ttEl.innerHTML = activeHtml;
+          if (ttEl.innerHTML !== cachedTooltipHtml) {
+            ttEl.innerHTML = cachedTooltipHtml;
           }
-          positionTriggerTooltip(activeTrigger, ttEl, activeTooltipKind);
+          positionTriggerTooltip(pill, ttEl);
         }
       }
 
       if (pill.style.display !== 'inline-flex') {
         pill.style.display = 'inline-flex';
         changed = true;
-      }
-      if (ctxPill) {
-        const targetCtxDisplay = payload.contextInlineHtml ? 'inline-flex' : 'none';
-        if (ctxPill.style.display !== targetCtxDisplay) {
-          ctxPill.style.display = targetCtxDisplay;
-          changed = true;
-        }
       }
       if (changed) {
         ensureMetricsPill(true);
@@ -839,6 +1016,7 @@ export function initMetricsCapsule(
 
       if (!cfg.enabled) {
         setPillsDisplay('none');
+        clearNativeContextEnhancements();
         return;
       }
 
@@ -848,9 +1026,9 @@ export function initMetricsCapsule(
         agGlobal.__ag_watched_cascade_id = '';
         agGlobal.__ag_watched_model_label = '';
         setPillsDisplay('none');
-        cachedTooltipHtml.metrics = '';
-        cachedTooltipHtml.context = '';
+        cachedTooltipHtml = '';
         hideMetricsTooltipNow();
+        syncNativeContextUi(null, '');
         return;
       }
 
@@ -882,6 +1060,8 @@ export function initMetricsCapsule(
         const pill = ensureMetricsPill(false);
         if (pill && pill.style.display !== 'inline-flex') {
           agGlobal.__ag_render_metrics?.(cachedForCid ?? { cascadeId: cid, hasData: false });
+        } else {
+          syncNativeContextUi(cachedForCid ?? agGlobal.__ag_last_metrics ?? null, cid);
         }
       }
     } catch {
@@ -942,7 +1122,7 @@ export function initMetricsCapsule(
       const tt = document.getElementById(TOOLTIP_ID);
       if (!tt || tt.getAttribute('data-visible') !== '1') return;
       const target = e.target as Element | null;
-      if (target?.closest?.(`#${TOOLTIP_ID}, #${METRICS_PILL_ID}, #${CONTEXT_PILL_ID}`)) {
+      if (target?.closest?.(`#${TOOLTIP_ID}, #${METRICS_PILL_ID}`)) {
         return;
       }
       agGlobal.__ag_hide_metrics_tooltip_fn?.();
@@ -1030,7 +1210,10 @@ export function initMetricsCapsule(
         const id = (node as Element | null)?.id;
         return (
           id === METRICS_PILL_ID ||
-          id === CONTEXT_PILL_ID ||
+          id === LEGACY_CONTEXT_PILL_ID ||
+          id === CONTEXT_PENDING_PILL_ID ||
+          id === NATIVE_CONTEXT_PCT_ID ||
+          id === NATIVE_CONTEXT_PANEL_ID ||
           id === TOOLTIP_ID ||
           id === 'ag-overview-context-section'
         );
@@ -1042,7 +1225,7 @@ export function initMetricsCapsule(
           const target = m.target as Element | null;
           if (
             target?.closest?.(
-              `#${METRICS_PILL_ID}, #${CONTEXT_PILL_ID}, #${TOOLTIP_ID}, #ag-overview-context-section, .prose, .markdown, [contenteditable="true"]`
+              `#${METRICS_PILL_ID}, #${CONTEXT_PENDING_PILL_ID}, #${NATIVE_CONTEXT_PCT_ID}, #${NATIVE_CONTEXT_PANEL_ID}, #${TOOLTIP_ID}, #ag-overview-context-section, .prose, .markdown, [contenteditable="true"]`
             )
           ) {
             continue;
@@ -1051,6 +1234,7 @@ export function initMetricsCapsule(
             Array.from(m.addedNodes).every(isOwnNode) &&
             Array.from(m.removedNodes).every(isOwnNode);
           if (onlyOwnChanges) continue;
+          syncNativeContextUi();
           scheduleImmediateMountCheck();
           return;
         }

@@ -858,7 +858,7 @@ export function initOverviewContext(
         const m = mutations[i];
         if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
         const target = m.target as Element | null;
-        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-live-context-pill`)) {
+        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel`)) {
           continue;
         }
         if (

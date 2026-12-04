@@ -123,9 +123,9 @@ html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox > div:fir
 }
 
 html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox [class*="text-secondary-foreground"]:not([class*="opacity-"]):not(.opacity-70),
-html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]),
-html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox span:not([data-testid="voice-live-pill"]):not([data-testid="voice-live-pill"] *):not([class*="opacity-"]):not(.opacity-70),
-html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox svg:not([data-testid="voice-live-pill"] *):not([data-testid="send-button"] *) {
+html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox button:not([data-testid="send-button"]):not([data-testid="voice-start-button"]):not([data-testid="context-usage-indicator"][data-ag-ctx-tone]),
+html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox span:not([data-testid="voice-live-pill"]):not([data-testid="voice-live-pill"] *):not(#ag-context-pending-pill *):not(#ag-native-context-pct):not([class*="opacity-"]):not(.opacity-70),
+html[data-ag-color-scheme="dark"] #antigravity\.agentSidePanelInputBox svg:not([data-testid="voice-live-pill"] *):not([data-testid="send-button"] *):not(#ag-context-pending-pill *):not([data-testid="context-usage-indicator"][data-ag-ctx-tone] svg) {
   color: #ECE6D8 !important;
   opacity: 1 !important;
 }

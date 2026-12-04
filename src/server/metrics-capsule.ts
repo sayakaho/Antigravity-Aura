@@ -2,14 +2,12 @@ import path from 'node:path';
 import { summarizeCacheHealth } from '../shared/cache-health';
 import {
   applyLiveContextTotals,
-  CONTEXT_CATEGORY_COLORS,
-  CONTEXT_CATEGORY_ORDER,
-  getContextCategoryLabels
+  CONTEXT_CATEGORY_COLORS
 } from '../shared/context-meta';
 import { escapeHtml, formatCompactNumber, formatFullNumber } from '../shared/format';
 import { computeStepCostUsd, ModelPricingRegistry } from '../shared/pricing';
 import { computeStepTps } from '../shared/tps';
-import type { AuraConfig, ContextBreakdownData, LiveMetricsPayload } from '../types';
+import type { AuraConfig, ContextBreakdownData, ContextCategoryKey, LiveMetricsPayload } from '../types';
 import {
   extractCompactionStepTokens,
   extractContextBreakdown,
@@ -51,6 +49,10 @@ interface MetricsTooltipLocale {
   ttftLabel: string;
   streamShort: string;
   totalDurShort: string;
+  coarseInstructions: string;
+  coarseTools: string;
+  coarseConversation: string;
+  coarseUsed: string;
   freeShort: string;
   stepInput: string;
   stepOutput: string;
@@ -115,6 +117,10 @@ const METRICS_I18N: Record<AuraConfig['language'], MetricsTooltipLocale> = {
     ttftLabel: 'TTFT',
     streamShort: 'Gen',
     totalDurShort: 'Total',
+    coarseInstructions: 'Instructions & rules',
+    coarseTools: 'Tools & extensions',
+    coarseConversation: 'Conversation',
+    coarseUsed: 'Used',
     freeShort: 'Free',
     stepInput: 'Step Input',
     stepOutput: 'Step Output',
@@ -140,7 +146,11 @@ const METRICS_I18N: Record<AuraConfig['language'], MetricsTooltipLocale> = {
     ttftLabel: '首字',
     streamShort: '生成',
     totalDurShort: '总计',
-    freeShort: '余',
+    coarseInstructions: '指令与规则',
+    coarseTools: '工具与扩展',
+    coarseConversation: '对话消息',
+    coarseUsed: '已使用',
+    freeShort: '剩余',
     stepInput: '本步输入',
     stepOutput: '本步输出',
     newShort: '新增',
@@ -164,7 +174,11 @@ const METRICS_I18N: Record<AuraConfig['language'], MetricsTooltipLocale> = {
     ttftLabel: 'TTFT',
     streamShort: '生成',
     totalDurShort: '合計',
-    freeShort: '残り',
+    coarseInstructions: '指示・ルール',
+    coarseTools: 'ツール・拡張',
+    coarseConversation: '会話',
+    coarseUsed: '使用済み',
+    freeShort: '空き',
     stepInput: 'ステップ入力',
     stepOutput: 'ステップ出力',
     newShort: '新規',
@@ -188,6 +202,10 @@ const METRICS_I18N: Record<AuraConfig['language'], MetricsTooltipLocale> = {
     ttftLabel: 'TTFT',
     streamShort: '생성',
     totalDurShort: '총',
+    coarseInstructions: '지침 및 규칙',
+    coarseTools: '도구 및 확장',
+    coarseConversation: '대화',
+    coarseUsed: '사용됨',
     freeShort: '여유',
     stepInput: '단계 입력',
     stepOutput: '단계 출력',
@@ -316,9 +334,30 @@ function buildTelemetryCardHtml(opts: {
   ].join('');
 }
 
+const COARSE_CONTEXT_GROUPS: Array<{
+  key: 'instructions' | 'tools' | 'conversation';
+  color: string;
+  members: Set<ContextCategoryKey>;
+}> = [
+  {
+    key: 'instructions',
+    color: CONTEXT_CATEGORY_COLORS.system_prompt,
+    members: new Set<ContextCategoryKey>(['system_prompt', 'memory_files', 'other'])
+  },
+  {
+    key: 'tools',
+    color: CONTEXT_CATEGORY_COLORS.mcp_tools,
+    members: new Set<ContextCategoryKey>(['system_tools', 'mcp_tools', 'skills', 'custom_agents', 'plugins'])
+  },
+  {
+    key: 'conversation',
+    color: CONTEXT_CATEGORY_COLORS.chat_messages,
+    members: new Set<ContextCategoryKey>(['chat_messages'])
+  }
+];
+
 function buildContextCardHtml(opts: {
   t: MetricsTooltipLocale;
-  language: AuraConfig['language'];
   ctxTok: number;
   ctxDelta: number | null;
   contextLimitTokens: number;
@@ -330,11 +369,9 @@ function buildContextCardHtml(opts: {
   latestIsBreak: boolean;
   contextBreakdown?: ContextBreakdownData;
   icoChevronRight: string;
-  footerHtml: string;
 }): string {
   const {
     t,
-    language,
     ctxTok,
     ctxDelta,
     contextLimitTokens,
@@ -345,31 +382,67 @@ function buildContextCardHtml(opts: {
     lastCacheRate,
     latestIsBreak,
     contextBreakdown,
-    icoChevronRight,
-    footerHtml
+    icoChevronRight
   } = opts;
-  const catLabels = getContextCategoryLabels(language);
-  const orderedCats = [...(contextBreakdown?.categories ?? [])]
-    .filter((c) => c.tokens > 0)
-    .sort((a, b) => CONTEXT_CATEGORY_ORDER.indexOf(a.key) - CONTEXT_CATEGORY_ORDER.indexOf(b.key));
+  const cats = (contextBreakdown?.categories ?? []).filter((c) => c.tokens > 0);
   const limitForRatio = contextBreakdown?.limitTokens ?? contextLimitTokens;
 
+  const coarseLabelByKey: Record<'instructions' | 'tools' | 'conversation', string> = {
+    instructions: t.coarseInstructions,
+    tools: t.coarseTools,
+    conversation: t.coarseConversation
+  };
+
+  const rawCoarseItems = COARSE_CONTEXT_GROUPS.map((group) => {
+    const tokens = cats
+      .filter((c) => group.members.has(c.key))
+      .reduce((sum, c) => sum + c.tokens, 0);
+    return {
+      key: group.key,
+      label: coarseLabelByKey[group.key],
+      color: group.color,
+      tokens
+    };
+  }).filter((item) => item.tokens > 0);
+
+  const rawCoarseSum = rawCoarseItems.reduce((sum, item) => sum + item.tokens, 0);
+  const scale = ctxTok > 0 && rawCoarseSum > 0 ? ctxTok / rawCoarseSum : 1;
+  const coarseItems = rawCoarseItems.map((item) => {
+    const tokens = scale === 1 ? item.tokens : Math.max(1, Math.round(item.tokens * scale));
+    const pct = limitForRatio > 0 ? (tokens / limitForRatio) * 100 : 0;
+    return {
+      ...item,
+      tokens,
+      pct
+    };
+  });
+
   const barHtml =
-    orderedCats.length > 0
-      ? `<div class="ag-ctx-bar" role="img" aria-label="${ctxPct}%">${orderedCats
-          .map((cat) => {
-            const widthPct = Math.max(0.8, Math.min(100, cat.pct));
-            const color = CONTEXT_CATEGORY_COLORS[cat.key];
-            const label = catLabels[cat.key] || cat.label;
-            return `<span class="ag-ctx-seg" style="width:${widthPct}%;background-color:${color}" title="${escapeHtml(label)}: ${formatCompactNumber(cat.tokens, 2)} (${formatRatioPct(cat.tokens, limitForRatio)})"></span>`;
+    coarseItems.length > 0
+      ? `<div class="ag-ctx-bar" role="img" aria-label="${ctxPct}%">${coarseItems
+          .map((item) => {
+            const widthPct = Math.max(0.8, Math.min(100, item.pct));
+            return `<span class="ag-ctx-seg" style="width:${widthPct}%;background-color:${item.color}" title="${escapeHtml(item.label)}: ${formatCompactNumber(item.tokens, 2)} (${formatRatioPct(item.tokens, limitForRatio)})"></span>`;
           })
           .join('')}</div>`
       : `<div class="ag-ctx-bar" role="img" aria-label="${ctxPct}%"><span class="ag-ctx-seg ag-ctx-seg-single ${ctxClass}" style="width:${clampedCtxPct}%"></span></div>`;
 
   const freeTok = Math.max(0, limitForRatio - ctxTok);
+  const usedFallbackRow =
+    coarseItems.length === 0 && ctxTok > 0
+      ? `<div class="ag-ctx-row"><span class="ag-ctx-dot ag-ctx-dot-single ${ctxClass}"></span><span class="ag-ctx-lbl">${escapeHtml(t.coarseUsed)}</span><span class="ag-ctx-tok">${formatCompactNumber(ctxTok, 2)}</span></div>`
+      : '';
+  const coarseRowsHtml = coarseItems
+    .map(
+      (item) =>
+        `<div class="ag-ctx-row"><span class="ag-ctx-dot" style="background-color:${item.color}"></span><span class="ag-ctx-lbl">${escapeHtml(item.label)}</span><span class="ag-ctx-tok">${formatCompactNumber(item.tokens, 2)}</span></div>`
+    )
+    .join('');
+  const freeRowHtml = `<div class="ag-ctx-row ag-ctx-free"><span class="ag-ctx-dot ag-ctx-dot-free"></span><span class="ag-ctx-lbl">${escapeHtml(t.freeShort)}</span><span class="ag-ctx-tok">${formatCompactNumber(freeTok, 2)}</span></div>`;
+
   const deltaPart =
     ctxDelta !== null && ctxDelta !== 0
-      ? `<span class="ag-ctx-meta-dot" aria-hidden="true">·</span><span class="ag-ctx-delta ${ctxDelta > 0 ? 'is-up' : 'is-down'}">${ctxDelta > 0 ? '+' : '-'}${formatCompactNumber(Math.abs(ctxDelta), 1)}</span>`
+      ? `<span class="ag-ctx-delta ${ctxDelta > 0 ? 'is-up' : 'is-down'}">${ctxDelta > 0 ? '+' : '-'}${formatCompactNumber(Math.abs(ctxDelta), 1)}</span>`
       : '';
   const cachePart = latestIsBreak
     ? `<span class="ag-ctx-meta-break">${t.cacheBreakTag} ${lastCacheRate}%</span>`
@@ -384,11 +457,11 @@ function buildContextCardHtml(opts: {
     `</span>`,
     `</div>`,
     barHtml,
+    `<div class="ag-ctx-rows">${coarseRowsHtml || usedFallbackRow}${freeRowHtml}</div>`,
     `<div class="ag-ctx-meta">`,
-    `<span class="ag-ctx-meta-left"><span>${t.freeShort} ${formatCompactNumber(freeTok, 2)}</span>${deltaPart}</span>`,
+    `<span class="ag-ctx-meta-left">${deltaPart}</span>`,
     cachePart,
-    `</div>`,
-    footerHtml
+    `</div>`
   ].join('');
 }
 
@@ -787,7 +860,7 @@ export function parseConversationMetrics(
       `</span>`
     ].join('');
 
-    // Right inline context ring trigger (independent hovercard)
+    // Inline context ring html kept for backwards-compatible payload consumers
     const contextInlineHtml = `<span class="ag-ctx-pill-inner ${ctxClass}">${renderContextRingSvg(clampedCtxPct, ctxClass, 13)}<span class="ag-pill-val">${ctxPct}%</span></span>`;
 
     const speedSub = tps.usedStream ? t.speedSubStream(tps.e2eTps.toFixed(1)) : t.speedSubE2e;
@@ -828,7 +901,6 @@ export function parseConversationMetrics(
 
     const contextTooltipHtml = buildContextCardHtml({
       t,
-      language,
       ctxTok: effectiveCtxTok,
       ctxDelta,
       contextLimitTokens,
@@ -839,8 +911,7 @@ export function parseConversationMetrics(
       lastCacheRate,
       latestIsBreak,
       contextBreakdown,
-      icoChevronRight,
-      footerHtml
+      icoChevronRight
     });
 
     const payload: LiveMetricsPayload = {
