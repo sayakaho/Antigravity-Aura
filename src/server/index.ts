@@ -420,10 +420,15 @@ app.api(
     try {
       const force = isForceRefreshQuery(data);
       const registry = ModelPricingRegistry.getInstance();
-      await Promise.allSettled([
-        registry.fetchAvailableModels(),
-        registry.fetchOnlinePricing(force)
-      ]);
+      if (force) {
+        await Promise.allSettled([
+          registry.fetchAvailableModels(),
+          registry.fetchOnlinePricing(true)
+        ]);
+      } else {
+        void registry.fetchAvailableModels();
+        void registry.fetchOnlinePricing(false);
+      }
       const overview = analyticsEngine.getGlobalOverview(false);
       const extraKeys = (overview.modelDistribution || []).flatMap((m) => [
         m.modelId,

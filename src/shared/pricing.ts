@@ -333,6 +333,8 @@ export class ModelPricingRegistry {
   private inFlightModelsFetch: Promise<void> | null = null;
   private modelsLoaded = false;
   private lastModelsFetchAttemptMs = 0;
+  private diskCacheOnlineFresh = false;
+  private lastOnlineFetchFailureMs = 0;
   private storagePath?: string;
   private availableModelIds: string[] = OFFICIAL_AVAILABLE_MODEL_IDS;
   private availableModelNames = new Map<string, string>();
@@ -484,10 +486,10 @@ export class ModelPricingRegistry {
       typeof process !== 'undefined' ? process.env.ANTIGRAVITY_CSRF_TOKEN || '' : '';
 
     this.inFlightModelsFetch = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2000);
       try {
         const url = `http://${lsAddress}/exa.language_server_pb.LanguageServerService/GetAvailableModels`;
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 2000);
         const res = await fetch(url, {
           method: 'POST',
           headers: {
@@ -497,7 +499,6 @@ export class ModelPricingRegistry {
           body: '{}',
           signal: controller.signal
         });
-        clearTimeout(timer);
 
         if (res.ok) {
           const data = await res.json();
@@ -508,6 +509,7 @@ export class ModelPricingRegistry {
       } catch {
         // Degrades gracefully when Language Server is unavailable
       } finally {
+        clearTimeout(timer);
         this.inFlightModelsFetch = null;
       }
     })();
@@ -546,6 +548,7 @@ export class ModelPricingRegistry {
             this.metadata.source = 'cache';
             this.metadata.lastUpdated = parsed.lastUpdated || Date.now();
             this.metadata.modelCount = this.pricingCache.size;
+            this.diskCacheOnlineFresh = parsed.source === 'online' && Number(parsed.lastUpdated) > 0;
             this.pricingVersion++;
           }
         }
@@ -635,9 +638,14 @@ export class ModelPricingRegistry {
 
   public async fetchOnlinePricing(force = false): Promise<boolean> {
     const now = Date.now();
-    // Cache for 24 hours
-    if (!force && this.metadata.source === 'online' && now - this.metadata.lastUpdated < 86400 * 1000) {
+    const hasFreshOnlineData =
+      (this.metadata.source === 'online' || this.diskCacheOnlineFresh) &&
+      now - this.metadata.lastUpdated < 86400 * 1000;
+    if (!force && hasFreshOnlineData) {
       return true;
+    }
+    if (!force && this.lastOnlineFetchFailureMs > 0 && now - this.lastOnlineFetchFailureMs < 5 * 60 * 1000) {
+      return false;
     }
     if (this.inFlightFetch) {
       return this.inFlightFetch;
@@ -649,12 +657,19 @@ export class ModelPricingRegistry {
           this.metadata.source = 'online';
           this.metadata.lastUpdated = Date.now();
           this.metadata.modelCount = this.pricingCache.size;
+          this.diskCacheOnlineFresh = true;
+          this.lastOnlineFetchFailureMs = 0;
           this.pricingVersion++;
           this.saveToCache();
+        } else {
+          this.lastOnlineFetchFailureMs = Date.now();
         }
         return success;
       })
-      .catch(() => false)
+      .catch(() => {
+        this.lastOnlineFetchFailureMs = Date.now();
+        return false;
+      })
       .finally(() => {
         this.inFlightFetch = null;
       });
@@ -663,13 +678,12 @@ export class ModelPricingRegistry {
   }
 
   private async fetchLiteLlmEntries(): Promise<Array<[string, ModelPricingRates]>> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
       const url =
         'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timer);
 
       if (!res.ok) return [];
       const data = (await res.json()) as Record<string, any>;
@@ -702,16 +716,17 @@ export class ModelPricingRegistry {
       return entries.length > 50 ? entries : [];
     } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
     }
   }
 
   private async fetchOpenRouterEntries(): Promise<Array<[string, ModelPricingRates]>> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
     try {
       const url = 'https://openrouter.ai/api/v1/models';
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timer);
 
       if (!res.ok) return [];
       const data = (await res.json()) as { data?: Array<{ id: string; pricing?: any }> };
@@ -743,6 +758,8 @@ export class ModelPricingRegistry {
       return entries.length > 20 ? entries : [];
     } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
     }
   }
 

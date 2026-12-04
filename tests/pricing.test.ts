@@ -217,4 +217,37 @@ describe('ModelPricingRegistry & Dynamic Online Rates', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  test('skips network fetch when fresh online disk cache is loaded', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aura-pricing-fresh-cache-'));
+    const origFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, 'model_pricing_cache.json'),
+        JSON.stringify({
+          cacheVersion: 2,
+          source: 'online',
+          lastUpdated: Date.now(),
+          rates: {
+            'custom/cached-model': { inputRate: 1.2, outputRate: 3.4, cacheRate: 0.12 }
+          }
+        }),
+        'utf8'
+      );
+
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        throw new Error('should not fetch when disk cache is fresh');
+      }) as unknown as typeof fetch;
+
+      const registry = new ModelPricingRegistry(tmpDir, { skipBackgroundFetch: true });
+      const ok = await registry.fetchOnlinePricing(false);
+      expect(ok).toBe(true);
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = origFetch;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -118,7 +118,6 @@ export class AuraWebDataClient {
         this.mode = 'live';
         this.standalone = Boolean(status.standalone);
         this.harnesses = Array.isArray(status.harnesses) ? status.harnesses : [];
-        void this.refreshWebInfo();
         return 'live';
       }
     } catch {}

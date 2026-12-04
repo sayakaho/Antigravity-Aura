@@ -463,4 +463,17 @@ describe('RequestIndexStore & Request Analytics API', () => {
       registry.ingestSnapshot(prevSnapshot);
     }
   });
+
+  test('skips unchanged sessions even on forced sync and serves cached identical queries until mutation', () => {
+    const first = engine.queryRequests({ page: 1, pageSize: 10 });
+    expect(first.totalCount).toBe(4);
+
+    // Forced sync with no underlying file changes should not mutate or rebuild index
+    const mutated = engine.syncRequestIndex(true);
+    expect(mutated).toBe(false);
+
+    // Query cache returns identical cached response reference when data is unchanged
+    const second = engine.queryRequests({ page: 1, pageSize: 10 }, true);
+    expect(second).toBe(first);
+  });
 });

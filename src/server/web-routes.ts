@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -103,6 +104,25 @@ export function parseRequestsQueryParams(data?: Record<string, unknown>): Reques
     page: parseOptionalInt(data?.page),
     pageSize: parseOptionalInt(data?.pageSize)
   };
+}
+
+const webAssetEtagCache = new Map<string, { len: number; head: string; tail: string; etag: string }>();
+
+function getWebAssetEtag(key: string, content: string | Uint8Array): string {
+  const len = content.length;
+  const head = typeof content === 'string' ? content.slice(0, 64) : Buffer.from(content.subarray(0, 64)).toString('hex');
+  const tail =
+    typeof content === 'string'
+      ? content.slice(Math.max(0, len - 64))
+      : Buffer.from(content.subarray(Math.max(0, len - 64))).toString('hex');
+  const cached = webAssetEtagCache.get(key);
+  if (cached && cached.len === len && cached.head === head && cached.tail === tail) {
+    return cached.etag;
+  }
+  const digest = crypto.createHash('sha1').update(content).digest('base64url').slice(0, 16);
+  const etag = `"${digest}"`;
+  webAssetEtagCache.set(key, { len, head, tail, etag });
+  return etag;
 }
 
 export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css'): string {
@@ -358,27 +378,40 @@ export function registerWebAndRequestRoutes(
       }
       return new ResponseCtor(html, {
         contentType: 'text/html; charset=utf-8',
-        headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
+        headers: {
+          'Cache-Control': 'no-cache',
+          ETag: getWebAssetEtag('index.html', html)
+        }
       });
     });
 
     app.api(
       '/web/web.js',
-      () =>
-        new ResponseCtor(readWebAssetText('web.js'), {
+      () => {
+        const js = readWebAssetText('web.js');
+        return new ResponseCtor(js, {
           contentType: 'application/javascript; charset=utf-8',
-          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-        }),
+          headers: {
+            'Cache-Control': 'no-cache',
+            ETag: getWebAssetEtag('web.js', js)
+          }
+        });
+      },
       'GET'
     );
 
     app.api(
       '/web/web.css',
-      () =>
-        new ResponseCtor(readWebAssetText('web.css'), {
+      () => {
+        const css = readWebAssetText('web.css');
+        return new ResponseCtor(css, {
           contentType: 'text/css; charset=utf-8',
-          headers: { 'Cache-Control': 'no-cache, no-store, must-revalidate' }
-        }),
+          headers: {
+            'Cache-Control': 'no-cache',
+            ETag: getWebAssetEtag('web.css', css)
+          }
+        });
+      },
       'GET'
     );
 
@@ -389,7 +422,14 @@ export function registerWebAndRequestRoutes(
         if (!logoPath) {
           return new ResponseCtor(new Uint8Array(), { contentType: 'image/webp', status: 404 });
         }
-        return new ResponseCtor(fs.readFileSync(logoPath), { contentType: 'image/webp' });
+        const bytes = fs.readFileSync(logoPath);
+        return new ResponseCtor(bytes, {
+          contentType: 'image/webp',
+          headers: {
+            'Cache-Control': 'public, max-age=86400',
+            ETag: getWebAssetEtag('logo.webp', bytes)
+          }
+        });
       },
       'GET'
     );

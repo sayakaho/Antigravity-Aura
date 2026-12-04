@@ -556,6 +556,7 @@ export class AuraWebAppElement extends LitElement {
 
   private readonly client = new AuraWebDataClient();
   private readonly visitedTabs = new Set<WebTab>();
+  private readonly staleTabs = new Set<WebTab>();
   private mediaQuery: MediaQueryList | null = null;
   private onMediaChange = () => this.syncRootThemeSurface();
   private lastThemeSyncKey = '';
@@ -852,12 +853,30 @@ export class AuraWebAppElement extends LitElement {
     this.clearDeepLinkFromUrl();
     this.autoRefresh?.onTabChange(tab === 'overview');
     this.syncDocumentTitle();
-    if (tab === 'preferences') {
+    const shouldRefreshStale = this.staleTabs.delete(tab);
+    if (tab === 'preferences' || shouldRefreshStale) {
       void this.updateComplete.then(() => {
-        const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
-          refreshStorageStats?: () => void;
-        } | null;
-        prefView?.refreshStorageStats?.();
+        if (tab === 'requests' && shouldRefreshStale) {
+          const reqView = this.renderRoot.querySelector('aura-requests-view') as {
+            fetchRequests?: (f?: boolean) => Promise<void>;
+          } | null;
+          void reqView?.fetchRequests?.(false);
+        } else if (tab === 'sessions' && shouldRefreshStale) {
+          const sessView = this.renderRoot.querySelector('aura-sessions-view') as {
+            fetchSessions?: (f?: boolean) => Promise<void>;
+          } | null;
+          void sessView?.fetchSessions?.(false);
+        } else if (tab === 'preferences') {
+          const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
+            refreshStorageStats?: () => void;
+            loadAll?: () => Promise<void>;
+          } | null;
+          if (shouldRefreshStale) {
+            void prefView?.loadAll?.();
+          } else {
+            prefView?.refreshStorageStats?.();
+          }
+        }
       });
     }
     try {
@@ -889,31 +908,55 @@ export class AuraWebAppElement extends LitElement {
   private async refreshCurrent(force = true) {
     this.loading = true;
     try {
-      this.mode = await this.client.detectMode();
+      if (this.mode === 'offline') {
+        this.mode = await this.client.detectMode();
+      }
       const targetSessionId = this.pinnedSessionId || undefined;
-      const [overview, sessionData] = await Promise.all([
-        this.client.getOverview(force, this.overviewSource || undefined),
-        this.client.getSessionDetails(targetSessionId, force),
-        this.client.getPricing(force)
-      ]);
-      this.overview = overview;
-      this.sessionData = sessionData;
+      const activeTasks: Array<Promise<unknown>> = [
+        this.client.getOverview(force, this.overviewSource || undefined).then((overview) => {
+          this.overview = overview;
+          return overview;
+        }),
+        this.client.getSessionDetails(targetSessionId, force).then((sessionData) => {
+          this.sessionData = sessionData;
+          return sessionData;
+        }),
+        this.client.getPricing(false)
+      ];
 
-      const reqView = this.renderRoot.querySelector('aura-requests-view') as {
-        fetchRequests?: (f?: boolean) => Promise<void>;
-      } | null;
-      const sessView = this.renderRoot.querySelector('aura-sessions-view') as {
-        fetchSessions?: (f?: boolean) => Promise<void>;
-      } | null;
-      const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
-        loadAll?: () => Promise<void>;
-      } | null;
+      for (const tab of this.visitedTabs) {
+        if (tab !== this.activeTab && tab !== 'overview') {
+          this.staleTabs.add(tab);
+        }
+      }
 
-      await Promise.allSettled([
-        reqView?.fetchRequests?.(force),
-        sessView?.fetchSessions?.(force),
-        prefView?.loadAll?.()
-      ]);
+      if (this.activeTab === 'requests') {
+        this.staleTabs.delete('requests');
+        const reqView = this.renderRoot.querySelector('aura-requests-view') as {
+          fetchRequests?: (f?: boolean) => Promise<void>;
+        } | null;
+        if (reqView?.fetchRequests) {
+          activeTasks.push(reqView.fetchRequests(force));
+        }
+      } else if (this.activeTab === 'sessions') {
+        this.staleTabs.delete('sessions');
+        const sessView = this.renderRoot.querySelector('aura-sessions-view') as {
+          fetchSessions?: (f?: boolean) => Promise<void>;
+        } | null;
+        if (sessView?.fetchSessions) {
+          activeTasks.push(sessView.fetchSessions(force));
+        }
+      } else if (this.activeTab === 'preferences') {
+        this.staleTabs.delete('preferences');
+        const prefView = this.renderRoot.querySelector('aura-preferences-view') as {
+          loadAll?: () => Promise<void>;
+        } | null;
+        if (prefView?.loadAll) {
+          activeTasks.push(prefView.loadAll());
+        }
+      }
+
+      await Promise.allSettled(activeTasks);
       M3eSnackbar.open(
         this.mode === 'live' ? 'Telemetry refreshed from SQLite.' : 'Offline snapshot reloaded.'
       );

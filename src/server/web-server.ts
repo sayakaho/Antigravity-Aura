@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { ClaudeCodeHarnessAdapter } from '../harness/adapters/claude-code';
 import type { HarnessAdapter } from '../harness/types';
 import { toPanelConfigDTO } from '../shared/config-schema';
@@ -31,6 +32,21 @@ import {
 
 export const DEFAULT_AURA_WEB_PORT = 51980;
 export const DEFAULT_AURA_WEB_HOST = '127.0.0.1';
+
+const staticGzipCache = new Map<string, Buffer>();
+
+function getCachedGzip(etag: string | undefined, buf: Buffer): Buffer {
+  if (!etag) return zlib.gzipSync(buf);
+  const cached = staticGzipCache.get(etag);
+  if (cached) return cached;
+  const gz = zlib.gzipSync(buf);
+  if (staticGzipCache.size >= 16) {
+    const oldest = staticGzipCache.keys().next().value;
+    if (oldest !== undefined) staticGzipCache.delete(oldest);
+  }
+  staticGzipCache.set(etag, gz);
+  return gz;
+}
 
 export class StandaloneResponse {
   body: string | Uint8Array;
@@ -215,7 +231,17 @@ export async function startStandaloneWebServer(
   getHandlers.set('/api/pricing', async (data) => {
     const force = data?.force === true || data?.force === '1' || data?.force === 'true';
     const registry = ModelPricingRegistry.getInstance();
-    await Promise.allSettled([registry.fetchAvailableModels(), registry.fetchOnlinePricing(force)]);
+    if (force) {
+      await Promise.allSettled([
+        ...(process.env.ANTIGRAVITY_LS_ADDRESS ? [registry.fetchAvailableModels()] : []),
+        registry.fetchOnlinePricing(true)
+      ]);
+    } else {
+      if (process.env.ANTIGRAVITY_LS_ADDRESS) {
+        void registry.fetchAvailableModels();
+      }
+      void registry.fetchOnlinePricing(false);
+    }
     const overview = analyticsEngine.getGlobalOverview(false);
     const extraKeys = (overview.modelDistribution || []).flatMap((m) => [m.modelId, m.modelName]);
     return { ok: true, data: registry.exportSnapshot(extraKeys) };
@@ -287,18 +313,56 @@ export async function startStandaloneWebServer(
         if (body) {
           Object.assign(data, JSON.parse(body));
         }
+        const acceptEncoding = String(req.headers['accept-encoding'] || '');
+        const supportsGzip = /\bgzip\b/i.test(acceptEncoding);
+        const sendPayload = (
+          status: number,
+          headers: Record<string, string>,
+          payload: string | Uint8Array,
+          contentType: string
+        ) => {
+          const buf = typeof payload === 'string' ? Buffer.from(payload, 'utf8') : Buffer.from(payload);
+          const compressible =
+            supportsGzip &&
+            buf.byteLength >= 2048 &&
+            /^(?:text\/|application\/(?:javascript|json))/i.test(contentType);
+          if (compressible) {
+            const gz = getCachedGzip(headers.ETag || headers.etag, buf);
+            res.writeHead(status, {
+              ...corsHeaders,
+              'Content-Type': contentType,
+              ...headers,
+              'Content-Encoding': 'gzip',
+              Vary: 'Accept-Encoding'
+            });
+            res.end(gz);
+            return;
+          }
+          res.writeHead(status, {
+            ...corsHeaders,
+            'Content-Type': contentType,
+            ...headers
+          });
+          res.end(buf);
+        };
+
         const result = await handler(data);
         if (result instanceof StandaloneResponse) {
-          res.writeHead(result.status, {
-            ...corsHeaders,
-            'Content-Type': result.contentType,
-            ...result.headers
-          });
-          res.end(typeof result.body === 'string' ? result.body : Buffer.from(result.body));
+          const respHeaders = result.headers || {};
+          const etag = respHeaders.ETag || respHeaders.etag;
+          const ifNoneMatch = req.headers['if-none-match'];
+          if (etag && typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+            res.writeHead(304, {
+              ...corsHeaders,
+              ...respHeaders
+            });
+            res.end();
+            return;
+          }
+          sendPayload(result.status, respHeaders, result.body, result.contentType);
           return;
         }
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders });
-        res.end(JSON.stringify(result));
+        sendPayload(200, {}, JSON.stringify(result), 'application/json; charset=utf-8');
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json', ...corsHeaders });
         res.end(

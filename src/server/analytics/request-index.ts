@@ -253,6 +253,31 @@ export class RequestIndexStore {
   private db: WritableSqliteDatabase | null = null;
   private lastSyncKey: string | null = null;
   private lastRepricedPricingVersion = -1;
+  private mutationVersion = 0;
+  private readonly queryCache = new Map<string, unknown>();
+
+  private getCachedQuery<T>(key: string): T | undefined {
+    if (!this.queryCache.has(key)) return undefined;
+    const val = this.queryCache.get(key) as T;
+    this.queryCache.delete(key);
+    this.queryCache.set(key, val);
+    return val;
+  }
+
+  private setCachedQuery(key: string, val: unknown): void {
+    if (this.queryCache.has(key)) {
+      this.queryCache.delete(key);
+    } else if (this.queryCache.size >= 24) {
+      const oldest = this.queryCache.keys().next().value;
+      if (oldest !== undefined) this.queryCache.delete(oldest);
+    }
+    this.queryCache.set(key, val);
+  }
+
+  private bumpMutationVersion(): void {
+    this.mutationVersion += 1;
+    this.queryCache.clear();
+  }
 
   constructor(baseDir: string) {
     this.dbPath = path.join(baseDir, INDEX_DB_FILENAME);
@@ -476,6 +501,7 @@ export class RequestIndexStore {
     if (!force && this.lastSyncKey === input.syncKey) {
       const repriced = this.repriceZeroCostRequests(currentPricingVersion);
       if (repriced > 0 && this.db) {
+        this.bumpMutationVersion();
         this.db.flushToDisk?.();
         try {
           this.db.exec('PRAGMA wal_checkpoint(PASSIVE)');
@@ -543,7 +569,7 @@ export class RequestIndexStore {
       if (!sig) continue;
 
       const prev = syncedMap.get(convId);
-      if (!force && prev && prev.sig === sig && prev.source === source) {
+      if (prev && prev.sig === sig && prev.source === source) {
         continue;
       }
 
@@ -781,6 +807,7 @@ export class RequestIndexStore {
     }
 
     if (anyMutated) {
+      this.bumpMutationVersion();
       db.flushToDisk?.();
       try {
         db.exec('PRAGMA wal_checkpoint(PASSIVE)');
@@ -827,6 +854,27 @@ export class RequestIndexStore {
     const sortCol = SORT_COLUMN_MAP[sortBy];
     const sortDir: RequestSortDir = params.sortDir === 'asc' ? 'ASC' as any : 'DESC' as any;
     const sqlDir = params.sortDir === 'asc' ? 'ASC' : 'DESC';
+
+    const cacheKey = `req:${this.mutationVersion}:${JSON.stringify([
+      params.startTs || 0,
+      params.endTs || 0,
+      params.modelId || '',
+      params.account || '',
+      params.projectKey || '',
+      params.conversationId || '',
+      params.source || '',
+      params.cacheTier || '',
+      params.minTtft || 0,
+      params.minTotDur || 0,
+      params.search || '',
+      sortBy,
+      sqlDir,
+      params.cursor || '',
+      page,
+      pageSize
+    ])}`;
+    const cachedRes = this.getCachedQuery<RequestsQueryResponse>(cacheKey);
+    if (cachedRes) return cachedRes;
 
     const baseFilter = buildWhereClause(params);
     const sumRow = db
@@ -1044,7 +1092,7 @@ export class RequestIndexStore {
 
     void sortDir;
 
-    return {
+    const reqResponse: RequestsQueryResponse = {
       items,
       totalCount,
       page,
@@ -1055,6 +1103,8 @@ export class RequestIndexStore {
       chartSeries,
       facets
     };
+    this.setCachedQuery(cacheKey, reqResponse);
+    return reqResponse;
   }
 
   public getRequestDetail(
@@ -1257,6 +1307,16 @@ export class RequestIndexStore {
 
     const pageSize = Math.min(100, Math.max(1, Math.floor(Number(params.pageSize) || 30)));
     const page = Math.max(1, Math.floor(Number(params.page) || 1));
+    const sessCacheKey = `sess:${this.mutationVersion}:${this.lastSyncKey || ''}:${JSON.stringify([
+      params.search || '',
+      params.projectKey || '',
+      params.source || '',
+      Boolean(params.includeSubagents),
+      page,
+      pageSize
+    ])}`;
+    const cachedSess = this.getCachedQuery<SessionsQueryResponse>(sessCacheKey);
+    if (cachedSess) return cachedSess;
 
     const clauses: string[] = [];
     const values: unknown[] = [];
@@ -1399,7 +1459,7 @@ export class RequestIndexStore {
       };
     });
 
-    return {
+    const sessResponse: SessionsQueryResponse = {
       items,
       totalCount,
       page,
@@ -1407,6 +1467,8 @@ export class RequestIndexStore {
       hasMore,
       sources
     };
+    this.setCachedQuery(sessCacheKey, sessResponse);
+    return sessResponse;
   }
 
   public exportOfflineSnapshots(
