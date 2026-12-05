@@ -83,17 +83,16 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     const flagsObj = JSON.parse(flagsRaw!);
     expect(envObj).toEqual({ enabled: true, userCohort: 'google' });
     expect(flagsObj['enable-developer-mode']).toBe(true);
-    expect(flagsObj['enable-context-usage-indicator']).toBe(true);
-    expect(flagsObj['labs-autonomous-mode']).toBe(true);
-    expect(flagsObj['labs-inline-actions']).toBe(true);
+    expect(flagsObj['enable-sidebar-inbox-mode']).toBe(true);
+    expect(flagsObj['enable-plugin-themes']).toBe(true);
+    expect(flagsObj['enable-per-conversation-telemetry-toggle']).toBe(true);
     expect(flagsObj['configure-artifact-width']).toBe(true);
     expect(flagsObj['enable-bottom-terminal-panel']).toBe(true);
     expect(flagsObj['enable-file-explorer-tab']).toBe(true);
-    expect(flagsObj['enable-pane-selection-actions']).toBe(true);
+    expect(flagsObj['enable-browser-site-data-controls']).toBe(true);
     expect(flagsObj['enable-conversation-groups']).toBe(true);
-    expect(flagsObj['enable-conversation-forking']).toBe(true);
-    expect(flagsObj['enable-browser-subagent-webview']).toBe(true);
-    expect(flagsObj['enable-battle-mode']).toBe(true);
+    expect(flagsObj['enable-browser-subagent-webmcp']).toBe(true);
+    expect(flagsObj['enable-enhanced-file-viewer']).toBe(true);
     expect(flagsObj['labs-concierge-agent']).toBeUndefined();
     expect(flagsObj['context-window-selector']).toBeUndefined();
 

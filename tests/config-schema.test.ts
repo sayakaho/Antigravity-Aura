@@ -128,7 +128,7 @@ describe('AuraConfig schema normalization & patch validation', () => {
     expect(merged.advanced.experimentalFlags['enable-split-view']).toBe(false);
     expect(merged.advanced.experimentalFlags['enable-bottom-terminal-panel']).toBe(true);
     expect(merged.advanced.experimentalFlags['enable-conversation-groups']).toBe(true);
-    expect(merged.advanced.experimentalFlags['enable-browser-subagent-webview']).toBe(true);
+    expect(merged.advanced.experimentalFlags['enable-browser-subagent-webmcp']).toBe(true);
     expect(merged.advanced.releaseChannel).toBe('stable');
     expect(merged.advanced.isByoa).toBe(false);
     expect(merged.advanced.cde).toBe(false);
