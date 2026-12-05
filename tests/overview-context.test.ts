@@ -141,7 +141,7 @@ describe('overview context card', () => {
     expect(unified.freeTokens).toBe(346_000);
 
     const html = buildOverviewContextHtml(unified, 'default', false, new Set());
-    expect(html).toContain('>32%<');
+    expect(html).not.toContain('>32%<');
     expect(html).toContain('32% used');
     expect(html).toContain('166K / 512K');
     expect(html).toContain('346K');
@@ -203,7 +203,7 @@ describe('overview cache hit block', () => {
     expect(summarizeCacheHealth([])).toBeNull();
   });
 
-  test('card renders cache sparkline, strip and break badge', () => {
+  test('card renders minimal smooth cache curve, inline dots and break badge without title', () => {
     const cache = {
       health: { hits: [90, 95, 10, 92], tiers: ['healthy', 'healthy', 'break', 'healthy'] as const, turnCount: 4, breakCount: 1 },
       lastHitPct: 92,
@@ -213,20 +213,18 @@ describe('overview cache hit block', () => {
       ...cache,
       health: { ...cache.health, tiers: [...cache.health.tiers] }
     });
-    expect(html).toContain('Cache hit');
-    expect(html).toContain('92.0%');
+    expect(html).not.toContain('Cache hit');
+    expect(html).not.toContain('ag-ov-ctx-cache-title');
+    expect(html).not.toContain('ag-ov-ctx-strip');
+    expect(html).not.toContain('ag-ov-ctx-spark-guide');
+    expect(html).toContain('Cache 92% · Avg 71%');
     expect(html).toContain('1 break');
     expect(html).toContain('ag-ov-ctx-spark');
-    expect(html).toContain('ag-ov-ctx-strip');
+    expect(html).toContain('ag-ov-ctx-cache-dot is-break');
+    expect(html).toContain('ag-ov-ctx-cache-dot is-latest');
     expect(html).toContain('data-ag-cache-hits="90,95,10,92"');
-    expect(html).toContain('Session 71.3%');
     expect(html).toContain('ag-ov-ctx-cache-head');
-    expect(html).toContain('ag-ov-ctx-cache-sub');
     expect(html).toContain('ag-ov-ctx-cache-readout');
-    expect(html).not.toContain('ag-ov-ctx-cache-val');
-    expect(html.indexOf('ag-ov-ctx-cache-title')).toBeLessThan(
-      html.indexOf('ag-ov-ctx-cache-sub')
-    );
     expect(html.indexOf('ag-ov-ctx-cache-readout')).toBeLessThan(
       html.indexOf('ag-ov-ctx-cache-break')
     );

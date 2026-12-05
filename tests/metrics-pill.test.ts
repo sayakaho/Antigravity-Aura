@@ -903,11 +903,13 @@ describe('parseConversationMetrics localization & layout', () => {
       const enCfg = normalizeAuraConfig({ language: 'default' });
       const enPayload = parseConversationMetrics(cascadeId, tmpDir, enCfg, { registry });
       expect(enPayload?.hasData).toBe(true);
+      expect(enPayload?.displayTps).toBe(200);
       expect(enPayload?.ctxPct).toBe(25);
-      // Left inline telemetry has single activity icon + compact English labels without middot/dot/ring
+      // Left inline telemetry uses E2E TPS + single activity icon + compact English labels
       expect(enPayload?.inlineHtml).toContain('ag-pill-seg');
       expect(enPayload?.inlineHtml).toContain('ag-pill-ico-main');
       expect((enPayload?.inlineHtml?.match(/<svg /g) ?? []).length).toBe(1);
+      expect(enPayload?.inlineHtml).toContain('>200<');
       expect(enPayload?.inlineHtml).toContain('TTFT');
       expect(enPayload?.inlineHtml).toContain('Out');
       expect(enPayload?.inlineHtml).not.toContain('·');
@@ -916,25 +918,32 @@ describe('parseConversationMetrics localization & layout', () => {
       // Right context trigger holds donut ring + %
       expect(enPayload?.contextInlineHtml).toContain('ag-pill-ring');
       expect(enPayload?.contextInlineHtml).toContain('25%');
-      // Distinct Streamlined Telemetry Popover Card
-      expect(enPayload?.tooltipHtml).toContain('ag-pop-kpi');
-      expect(enPayload?.tooltipHtml).toContain('ag-pop-kpi-e2e');
-      expect(enPayload?.tooltipHtml).toContain('E2E 200.0');
-      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-hero');
-      expect(enPayload?.tooltipHtml).not.toContain('ag-flow-turn');
-      expect(enPayload?.tooltipHtml).toContain('ag-pop-flows');
-      expect(enPayload?.tooltipHtml).toContain('ag-flow-bar');
-      expect(enPayload?.tooltipHtml).toContain('Live Telemetry');
-      expect(enPayload?.tooltipHtml).toContain('Gen #2 · 2 steps');
+      // Unified-background Swiss E2E Telemetry Popover Card with SVG bar chart
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-hdr');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-speed');
+      expect(enPayload?.tooltipHtml).toContain('200.0');
+      expect(enPayload?.tooltipHtml).toContain('E2E t/s');
+      expect(enPayload?.tooltipHtml).toContain('Cache 95.3%');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-timeline');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-timebar');
       expect(enPayload?.tooltipHtml).toContain('TTFT');
       expect(enPayload?.tooltipHtml).toContain('Total');
+      expect(enPayload?.tooltipHtml).toContain('Last 2 · Out');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-svg-chart');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-svg-col');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-svg-hit');
+      expect(enPayload?.tooltipHtml).toContain('ag-pop-svg-bar');
+      expect(enPayload?.tooltipHtml).toContain('#2 &lt;b&gt;1.2k&lt;/b&gt; · 95%');
       expect(enPayload?.tooltipHtml).toContain('1 turn · 2 calls');
       expect(enPayload?.tooltipHtml).toContain('ag-pop-cost');
-      expect(enPayload?.tooltipHtml).toContain('Est. $');
+      expect(enPayload?.tooltipHtml).toContain('$');
       expect(enPayload?.tooltipHtml).toContain('data-ag-tt-action="open-web"');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-flows');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-flow-bar');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-footer');
+      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-sep');
+      expect(enPayload?.tooltipHtml).not.toContain('<line');
       expect(enPayload?.tooltipHtml).not.toContain('data-ag-tt-action="open-settings"');
-      expect(enPayload?.tooltipHtml).not.toContain('ag-pop-btn-pref');
-      expect(enPayload?.tooltipHtml).toContain('Open Session in Web');
       expect(enPayload?.tooltipHtml).not.toContain('ag-ctx-bar');
       expect(enPayload?.tooltipHtml).not.toMatch(/[\u4e00-\u9fa5]/);
       // Distinct Compact Context Popover Card (Claude Code Desktop style)
@@ -964,8 +973,10 @@ describe('parseConversationMetrics localization & layout', () => {
       const zhPayload = parseConversationMetrics(cascadeId, tmpDir, zhCfg, { registry });
       expect(zhPayload?.inlineHtml).toContain('TTFT');
       expect(zhPayload?.inlineHtml).toContain('Out');
-      expect(zhPayload?.tooltipHtml).toContain('实时遥测');
-      expect(zhPayload?.tooltipHtml).toContain('Gen #2 · 2 步');
+      expect(zhPayload?.tooltipHtml).toContain('Cache 95.3%');
+      expect(zhPayload?.tooltipHtml).toContain('首字');
+      expect(zhPayload?.tooltipHtml).toContain('总计');
+      expect(zhPayload?.tooltipHtml).toContain('近 2 步 · 输出');
       expect(zhPayload?.tooltipHtml).toContain('1 轮 · 2 调用');
       expect(zhPayload?.tooltipHtml).toContain('前往 Web 端查看会话');
       expect(zhPayload?.tooltipHtml).not.toContain('data-ag-tt-action="open-settings"');

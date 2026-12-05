@@ -132,8 +132,8 @@ function positionTriggerTooltip(trigger: HTMLElement, tt: HTMLElement): void {
   const vw = window.innerWidth || 800;
   const vh = window.innerHeight || 600;
   const rect = tt.getBoundingClientRect?.();
-  const ttWidth = Math.min(340, Math.max(300, rect?.width || tt.offsetWidth || 320));
-  const ttHeight = rect?.height || tt.offsetHeight || 260;
+  const ttWidth = Math.min(304, Math.max(268, rect?.width || tt.offsetWidth || 284));
+  const ttHeight = rect?.height || tt.offsetHeight || 190;
 
   const left = Math.max(10, Math.min(r.left, vw - ttWidth - 10));
   const preferTop = r.top - ttHeight - 10;
@@ -175,6 +175,28 @@ function bindTooltipInteractions(tt: HTMLElement): void {
   tt.setAttribute('role', 'dialog');
   tt.setAttribute('aria-modal', 'false');
   tt.setAttribute('data-ag-bound', '1');
+
+  tt.onmouseover = (e: MouseEvent) => {
+    const bar = (e?.target as Element | null)?.closest?.('[data-ag-bar-readout]') as Element | null;
+    const readout = tt.querySelector?.('.ag-pop-chart-readout') as HTMLElement | null;
+    if (!bar || !readout) return;
+    const nextHtml = bar.getAttribute?.('data-ag-bar-readout');
+    if (nextHtml) {
+      readout.innerHTML = nextHtml;
+    }
+  };
+
+  tt.onmouseout = (e: MouseEvent) => {
+    const bar = (e?.target as Element | null)?.closest?.('[data-ag-bar-readout]') as Element | null;
+    if (!bar) return;
+    const related = (e?.relatedTarget as Element | null)?.closest?.('[data-ag-bar-readout]') as Element | null;
+    if (related) return;
+    const readout = tt.querySelector?.('.ag-pop-chart-readout') as HTMLElement | null;
+    const fallback = readout?.getAttribute?.('data-ag-default');
+    if (readout && typeof fallback === 'string') {
+      readout.innerHTML = fallback;
+    }
+  };
 
   tt.onclick = (e: MouseEvent) => {
     const rawTarget = e?.target as Element | null;

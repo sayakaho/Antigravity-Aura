@@ -1,10 +1,15 @@
 import path from 'node:path';
-import { summarizeCacheHealth } from '../shared/cache-health';
+import {
+  buildSessionOverviewSeries,
+  classifyCacheHealthTiers,
+  summarizeCacheHealth,
+  type CacheHealthTier
+} from '../shared/cache-health';
 import {
   applyLiveContextTotals,
   CONTEXT_CATEGORY_COLORS
 } from '../shared/context-meta';
-import { escapeHtml, formatCompactNumber, formatFullNumber } from '../shared/format';
+import { escapeHtml, formatCompactNumber } from '../shared/format';
 import { computeStepCostUsd, ModelPricingRegistry } from '../shared/pricing';
 import { computeStepTps } from '../shared/tps';
 import type { AuraConfig, ContextBreakdownData, ContextCategoryKey, LiveMetricsPayload } from '../types';
@@ -41,28 +46,20 @@ interface MetricsCacheEntry {
 }
 
 interface MetricsTooltipLocale {
-  latestCall: string;
   contextWindow: string;
-  stepsBadge: (steps: number) => string;
-  speedSubStream: (e2e: string) => string;
-  speedSubE2e: string;
   ttftLabel: string;
-  streamShort: string;
   totalDurShort: string;
   coarseInstructions: string;
   coarseTools: string;
   coarseConversation: string;
   coarseUsed: string;
   freeShort: string;
-  stepInput: string;
-  stepOutput: string;
-  newShort: string;
-  cachedShort: string;
-  thinkShort: string;
-  respShort: string;
   sessionMeta: (turns: number, calls: number) => string;
   cacheLabel: string;
-  hitRate: (rate: string) => string;
+  cachePill: (rate: string) => string;
+  cacheBreakPill: (rate: string) => string;
+  chartTitle: (count: number) => string;
+  streamHint: (streamTps: string, streamSec: string) => string;
   totalOutputShort: string;
   openSessionWeb: string;
   toggleOverviewHint: string;
@@ -109,113 +106,81 @@ function formatUsdCompact(costUsd: number): string {
 
 const METRICS_I18N: Record<AuraConfig['language'], MetricsTooltipLocale> = {
   default: {
-    latestCall: 'Live Telemetry',
     contextWindow: 'Context window',
-    stepsBadge: (steps) => `${steps} steps`,
-    speedSubStream: (e2e) => `Stream · E2E ${e2e}`,
-    speedSubE2e: 'End-to-End',
     ttftLabel: 'TTFT',
-    streamShort: 'Gen',
     totalDurShort: 'Total',
     coarseInstructions: 'Instructions & rules',
     coarseTools: 'Tools & extensions',
     coarseConversation: 'Conversation',
     coarseUsed: 'Used',
     freeShort: 'Free',
-    stepInput: 'Step Input',
-    stepOutput: 'Step Output',
-    newShort: 'New',
-    cachedShort: 'Cached',
-    thinkShort: 'Think',
-    respShort: 'Resp',
     sessionMeta: (turns, calls) =>
       `${turns} ${turns === 1 ? 'turn' : 'turns'} · ${calls} ${calls === 1 ? 'call' : 'calls'}`,
     cacheLabel: 'Cache',
-    hitRate: (rate) => `${rate}% hit`,
+    cachePill: (rate) => `Cache ${rate}%`,
+    cacheBreakPill: (rate) => `Break · ${rate}%`,
+    chartTitle: (count) => `Last ${count} · Out`,
+    streamHint: (streamTps, streamSec) => `Stream ${streamTps} t/s · Gen ${streamSec}s`,
     totalOutputShort: 'Out',
     openSessionWeb: 'Open Session in Web',
     toggleOverviewHint: 'Toggle Overview context breakdown',
     cacheBreakTag: 'Break'
   },
   'zh-CN': {
-    latestCall: '实时遥测',
     contextWindow: '上下文窗口',
-    stepsBadge: (steps) => `${steps} 步`,
-    speedSubStream: (e2e) => `流式 · E2E ${e2e}`,
-    speedSubE2e: '端到端',
     ttftLabel: '首字',
-    streamShort: '生成',
     totalDurShort: '总计',
     coarseInstructions: '指令与规则',
     coarseTools: '工具与扩展',
     coarseConversation: '对话消息',
     coarseUsed: '已使用',
     freeShort: '剩余',
-    stepInput: '本步输入',
-    stepOutput: '本步输出',
-    newShort: '新增',
-    cachedShort: '缓存',
-    thinkShort: '思考',
-    respShort: '正文',
     sessionMeta: (turns, calls) => `${turns} 轮 · ${calls} 调用`,
     cacheLabel: '缓存',
-    hitRate: (rate) => `命中 ${rate}%`,
+    cachePill: (rate) => `Cache ${rate}%`,
+    cacheBreakPill: (rate) => `缓存失效 · ${rate}%`,
+    chartTitle: (count) => `近 ${count} 步 · 输出`,
+    streamHint: (streamTps, streamSec) => `流式 ${streamTps} t/s · 生成 ${streamSec}s`,
     totalOutputShort: '总出',
     openSessionWeb: '前往 Web 端查看会话',
     toggleOverviewHint: '展开或收起 Overview 面板',
     cacheBreakTag: '缓存失效'
   },
   'ja-JP': {
-    latestCall: 'リアルタイムテレメトリ',
     contextWindow: 'コンテキストウィンドウ',
-    stepsBadge: (steps) => `${steps} ステップ`,
-    speedSubStream: (e2e) => `生成 · E2E ${e2e}`,
-    speedSubE2e: 'エンドツーエンド',
     ttftLabel: 'TTFT',
-    streamShort: '生成',
     totalDurShort: '合計',
     coarseInstructions: '指示・ルール',
     coarseTools: 'ツール・拡張',
     coarseConversation: '会話',
     coarseUsed: '使用済み',
     freeShort: '空き',
-    stepInput: 'ステップ入力',
-    stepOutput: 'ステップ出力',
-    newShort: '新規',
-    cachedShort: 'キャッシュ',
-    thinkShort: '思考',
-    respShort: '本文',
     sessionMeta: (turns, calls) => `${turns} ターン · ${calls} 回`,
     cacheLabel: 'キャッシュ',
-    hitRate: (rate) => `ヒット ${rate}%`,
+    cachePill: (rate) => `Cache ${rate}%`,
+    cacheBreakPill: (rate) => `破棄 · ${rate}%`,
+    chartTitle: (count) => `直近 ${count} 歩 · 出力`,
+    streamHint: (streamTps, streamSec) => `生成 ${streamTps} t/s · ${streamSec}s`,
     totalOutputShort: '総出力',
     openSessionWeb: 'Web でセッションを開く',
     toggleOverviewHint: 'Overview パネルを開閉',
     cacheBreakTag: '破損'
   },
   'ko-KR': {
-    latestCall: '실시간 텔레메트리',
     contextWindow: '컨텍스트 창',
-    stepsBadge: (steps) => `${steps}단계`,
-    speedSubStream: (e2e) => `스트림 · E2E ${e2e}`,
-    speedSubE2e: '엔드투엔드',
     ttftLabel: 'TTFT',
-    streamShort: '생성',
     totalDurShort: '총',
     coarseInstructions: '지침 및 규칙',
     coarseTools: '도구 및 확장',
     coarseConversation: '대화',
     coarseUsed: '사용됨',
     freeShort: '여유',
-    stepInput: '단계 입력',
-    stepOutput: '단계 출력',
-    newShort: '신규',
-    cachedShort: '캐시',
-    thinkShort: '생각',
-    respShort: '응답',
     sessionMeta: (turns, calls) => `${turns}턴 · ${calls}회`,
     cacheLabel: '캐시',
-    hitRate: (rate) => `적중 ${rate}%`,
+    cachePill: (rate) => `Cache ${rate}%`,
+    cacheBreakPill: (rate) => `무효화 · ${rate}%`,
+    chartTitle: (count) => `최근 ${count}단계 · 출력`,
+    streamHint: (streamTps, streamSec) => `스트림 ${streamTps} t/s · ${streamSec}s`,
     totalOutputShort: '총출력',
     openSessionWeb: 'Web에서 세션 열기',
     toggleOverviewHint: 'Overview 패널 열기/닫기',
@@ -231,106 +196,132 @@ function formatRatioPct(part: number, total: number): string {
   return `${fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed}%`;
 }
 
-function renderCardFooterHtml(t: MetricsTooltipLocale, icoArrow: string): string {
-  return [
-    `<div class="ag-pop-footer">`,
-    `<button type="button" class="ag-pop-btn ag-pop-btn-web" data-ag-tt-action="open-web"><span>${t.openSessionWeb}</span>${icoArrow}</button>`,
-    `</div>`
-  ].join('');
+const MAX_TOOLTIP_BAR_SLOTS = 16;
+
+interface TelemetryBarSample {
+  stepNumber: number;
+  outTok: number;
+  e2eTps: number;
+  cacheHitPct: number | null;
+  tier: CacheHealthTier;
+  isLatest: boolean;
 }
 
-function buildFlowSegmentWidths(primary: number, secondary: number): [string, string] {
-  const sum = primary + secondary;
-  if (sum <= 0) return ['0', '0'];
-  const p = (primary / sum) * 100;
-  return [p.toFixed(1), (100 - p).toFixed(1)];
+function buildTimelineSegmentWidths(ttftSec: number, streamSec: number, totDur: number): [string, string] {
+  const wait = Math.max(0, ttftSec);
+  const gen = Math.max(0, streamSec);
+  const total = totDur > 0 ? totDur : wait + gen;
+  if (total <= 0) return ['0', '0'];
+  const waitPct = Math.min(100, Math.max(0, (wait / total) * 100));
+  const genPct = Math.min(100, Math.max(0, 100 - waitPct));
+  return [waitPct.toFixed(1), genPct.toFixed(1)];
+}
+
+function formatBarReadout(sample: TelemetryBarSample): string {
+  const hitPart = sample.cacheHitPct !== null ? ` · ${Math.round(sample.cacheHitPct)}%` : '';
+  return `#${sample.stepNumber} <b>${formatCompactNumber(sample.outTok, 1)}</b>${hitPart}`;
+}
+
+function buildRecentStepBarsSvg(samples: TelemetryBarSample[]): string {
+  const width = 252;
+  const height = 24;
+  const baselineY = 24;
+  const maxBarH = 22;
+  const gap = 3;
+  const barW = (width - gap * (MAX_TOOLTIP_BAR_SLOTS - 1)) / MAX_TOOLTIP_BAR_SLOTS;
+  const maxOut = Math.max(...samples.map((s) => s.outTok), 1);
+
+  const barsHtml = samples
+    .map((sample, idx) => {
+      const h = sample.outTok > 0 ? Math.max(3, Math.round((sample.outTok / maxOut) * maxBarH)) : 2;
+      const x = idx * (barW + gap);
+      const y = baselineY - h;
+      const hitLeft = idx === 0 ? 0 : x - gap / 2;
+      const hitRight = Math.min(width, x + barW + gap / 2);
+      const hitW = Math.max(barW, hitRight - hitLeft);
+      const hitTitle = sample.cacheHitPct !== null ? ` · Cache ${sample.cacheHitPct.toFixed(1)}%` : '';
+      const titleText = `#${sample.stepNumber} · Out ${formatCompactNumber(sample.outTok, 1)} · E2E ${sample.e2eTps.toFixed(1)} t/s${hitTitle}`;
+      const cls = `ag-pop-svg-bar is-${sample.tier}${sample.isLatest ? ' is-latest' : ''}`;
+      return [
+        `<g class="ag-pop-svg-col" data-ag-bar-readout="${escapeHtml(formatBarReadout(sample))}">`,
+        `<title>${escapeHtml(titleText)}</title>`,
+        `<rect class="ag-pop-svg-hit" x="${hitLeft.toFixed(2)}" y="0" width="${hitW.toFixed(2)}" height="${height}" rx="2"/>`,
+        `<rect class="${cls}" x="${x.toFixed(2)}" y="${y}" width="${barW.toFixed(2)}" height="${h}" rx="1.75"/>`,
+        `</g>`
+      ].join('');
+    })
+    .join('');
+
+  return [
+    `<svg class="ag-pop-svg-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="Output tokens &amp; Cache">`,
+    barsHtml,
+    `</svg>`
+  ].join('');
 }
 
 function buildTelemetryCardHtml(opts: {
   t: MetricsTooltipLocale;
-  genIndex: number;
-  turnSteps: number;
-  displayTps: number;
   e2eTps: number;
-  usedStream: boolean;
-  speedSub: string;
+  streamTps: number;
   totDur: number;
   ttftSec: number;
   streamSec: number;
-  inTok: number;
-  cacheRead: number;
-  outTok: number;
-  thinkTok: number;
-  respTok: number;
   userStepsCount: number;
   totalCalls: number;
   totalOut: number;
   totalCostUsd: number;
   lastCacheRate: string;
   latestIsBreak: boolean;
-  footerHtml: string;
+  barSamples: TelemetryBarSample[];
+  icoArrow: string;
 }): string {
   const {
     t,
-    genIndex,
-    turnSteps,
-    displayTps,
     e2eTps,
-    usedStream,
-    speedSub,
+    streamTps,
     totDur,
     ttftSec,
     streamSec,
-    inTok,
-    cacheRead,
-    outTok,
-    thinkTok,
-    respTok,
     userStepsCount,
     totalCalls,
     totalOut,
     totalCostUsd,
     lastCacheRate,
     latestIsBreak,
-    footerHtml
+    barSamples,
+    icoArrow
   } = opts;
 
-  const latestBadge =
-    turnSteps > 1 ? `Gen #${genIndex} · ${t.stepsBadge(turnSteps)}` : `Gen #${genIndex}`;
   const cachePillHtml = latestIsBreak
-    ? `<span class="ag-pop-status is-crit">${t.cacheBreakTag} · ${lastCacheRate}%</span>`
-    : `<span class="ag-pop-status is-ok">${t.hitRate(lastCacheRate)}</span>`;
-  const e2eHtml = usedStream
-    ? `<span class="ag-pop-kpi-e2e">E2E ${e2eTps.toFixed(1)}</span>`
-    : '';
+    ? `<span class="ag-pop-status is-crit"><i class="ag-pop-dot"></i><span>${t.cacheBreakPill(lastCacheRate)}</span></span>`
+    : `<span class="ag-pop-status is-ok"><i class="ag-pop-dot"></i><span>${t.cachePill(lastCacheRate)}</span></span>`;
 
-  const [cachePctW, newPctW] = buildFlowSegmentWidths(cacheRead, inTok);
-  const [thinkPctW, respPctW] = buildFlowSegmentWidths(thinkTok, respTok);
+  const speedHint =
+    streamTps > 0 ? t.streamHint(streamTps.toFixed(1), streamSec.toFixed(2)) : '';
+  const speedTitleAttr = speedHint ? ` title="${escapeHtml(speedHint)}"` : '';
+  const [waitPctW, genPctW] = buildTimelineSegmentWidths(ttftSec, streamSec, totDur);
+
+  const latestSample = barSamples[barSamples.length - 1];
+  const defaultReadout = latestSample ? formatBarReadout(latestSample) : '';
+  const chartSvgHtml = barSamples.length > 0 ? buildRecentStepBarsSvg(barSamples) : '';
 
   return [
     `<div class="ag-pop-hdr">`,
-    `<span class="ag-pop-title-group"><span class="ag-pop-title">${t.latestCall}</span><span class="ag-pop-gen">${latestBadge}</span></span>`,
-    cachePillHtml,
+    `<span class="ag-pop-speed"${speedTitleAttr}><span class="ag-pop-stat-val">${e2eTps.toFixed(1)}</span><span class="ag-pop-stat-unit">E2E t/s</span></span>`,
+    `<span class="ag-pop-hdr-right">${cachePillHtml}<button type="button" class="ag-pop-web-btn" data-ag-tt-action="open-web" title="${escapeHtml(t.openSessionWeb)}" aria-label="${escapeHtml(t.openSessionWeb)}">${icoArrow}</button></span>`,
     `</div>`,
-    `<div class="ag-pop-kpi">`,
-    `<div class="ag-pop-kpi-top"><span class="ag-pop-kpi-speed" title="${escapeHtml(speedSub)}"><span class="ag-pop-stat-val">${displayTps.toFixed(1)}</span><span class="ag-pop-stat-unit">t/s</span></span>${e2eHtml}</div>`,
-    `<div class="ag-pop-kpi-lat">${t.ttftLabel} <b>${ttftSec.toFixed(2)}s</b> · ${t.streamShort} <b>${streamSec.toFixed(2)}s</b> · ${t.totalDurShort} <b>${totDur.toFixed(2)}s</b></div>`,
+    `<div class="ag-pop-timeline">`,
+    `<div class="ag-pop-timebar"><span class="ag-pop-wait" style="width:${waitPctW}%"></span><span class="ag-pop-genbar" style="width:${genPctW}%"></span></div>`,
+    `<div class="ag-pop-times"><span>${t.ttftLabel} <b>${ttftSec.toFixed(2)}s</b></span><span>${t.totalDurShort} <b>${totDur.toFixed(2)}s</b></span></div>`,
     `</div>`,
-    `<div class="ag-pop-flows">`,
-    `<div class="ag-flow-item">`,
-    `<div class="ag-flow-top"><span class="ag-flow-lbl">${t.stepInput}</span><span class="ag-flow-legend"><span class="ag-flow-total">${formatFullNumber(cacheRead + inTok)}</span><span class="ag-flow-pair"><i class="ag-flow-dot is-cached"></i>${t.cachedShort} <b>${formatFullNumber(cacheRead)}</b></span><span class="ag-flow-pair"><i class="ag-flow-dot is-new"></i>${t.newShort} <b>${formatFullNumber(inTok)}</b></span></span></div>`,
-    `<div class="ag-flow-bar"><span class="ag-flow-fill is-cached" style="width:${cachePctW}%"></span><span class="ag-flow-fill is-new" style="width:${newPctW}%"></span></div>`,
-    `</div>`,
-    `<div class="ag-flow-item">`,
-    `<div class="ag-flow-top"><span class="ag-flow-lbl">${t.stepOutput}</span><span class="ag-flow-legend"><span class="ag-flow-total">${formatFullNumber(outTok)}</span><span class="ag-flow-pair"><i class="ag-flow-dot is-think"></i>${t.thinkShort} <b>${formatFullNumber(thinkTok)}</b></span><span class="ag-flow-pair"><i class="ag-flow-dot is-resp"></i>${t.respShort} <b>${formatFullNumber(respTok)}</b></span></span></div>`,
-    `<div class="ag-flow-bar"><span class="ag-flow-fill is-think" style="width:${thinkPctW}%"></span><span class="ag-flow-fill is-resp" style="width:${respPctW}%"></span></div>`,
-    `</div>`,
-    `</div>`,
+    `<div class="ag-pop-foot">`,
+    `<div class="ag-pop-chart-head"><span class="ag-pop-chart-title">${t.chartTitle(barSamples.length)}</span><span class="ag-pop-chart-readout" data-ag-default="${escapeHtml(defaultReadout)}">${defaultReadout}</span></div>`,
+    chartSvgHtml,
     `<div class="ag-pop-session">`,
     `<span class="ag-pop-session-meta">${t.sessionMeta(userStepsCount, totalCalls)} · ${t.totalOutputShort} ${formatCompactNumber(totalOut, 2)}</span>`,
-    `<span class="ag-pop-cost">Est. ${formatUsdCompact(totalCostUsd)}</span>`,
+    `<span class="ag-pop-cost">${formatUsdCompact(totalCostUsd)}</span>`,
     `</div>`,
-    footerHtml
+    `</div>`
   ].join('');
 }
 
@@ -679,14 +670,9 @@ export function parseConversationMetrics(
     }
 
     const userStat = db
-      .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(idx), -1) AS lastIdx FROM steps WHERE step_type = 14')
+      .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 14')
       .get();
-    const lastUserStepIdx = Number(userStat?.lastIdx ?? -1);
     const userStepsCount = Number(userStat?.cnt ?? 0);
-    const turnStat = db
-      .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 15 AND idx > ?')
-      .get(lastUserStepIdx);
-    const rawTurnSteps = Number(turnStat?.cnt ?? 0);
 
     let latestCompaction: {
       idx: number;
@@ -722,8 +708,6 @@ export function parseConversationMetrics(
     let totalIn = 0;
     let totalCache = 0;
     let totalOut = 0;
-    let totalThink = 0;
-    let totalResp = 0;
     let totalCostUsd = 0;
 
     const validSteps: ParsedMetricRow[] = [];
@@ -731,8 +715,6 @@ export function parseConversationMetrics(
       totalIn += parsed.inTok;
       totalCache += parsed.cacheRead;
       totalOut += parsed.outTok;
-      totalThink += parsed.thinkTok;
-      totalResp += parsed.respTok;
       if (parsed.ctx > 0 || parsed.outTok > 0) {
         validSteps.push(parsed);
         const stepRates = registry.getModelPricingRates(
@@ -765,8 +747,6 @@ export function parseConversationMetrics(
       });
       return emptyPayload;
     }
-
-    const turnSteps = rawTurnSteps > 0 ? Math.min(rawTurnSteps, validSteps.length) : 0;
 
     const last = validSteps[validSteps.length - 1];
     const contextLimitTokens = resolveDynamicContextLimit(
@@ -824,30 +804,46 @@ export function parseConversationMetrics(
     const limitKStr = `${Math.round(contextLimitTokens / 1000)}k`;
     const t = METRICS_I18N[language];
 
-    const cacheHealth =
-      summarizeCacheHealth(
-        validSteps.map((s) => ({
-          idx: s.idx,
-          inTok: s.inTok,
-          outTok: s.outTok,
-          cacheRead: s.cacheRead,
-          ctx: s.ctx,
-          thinkTok: s.thinkTok,
-          respTok: s.respTok,
-          ttft: s.ttftSec,
-          stream: s.streamSec,
-          totDur: s.totDur
-        }))
-      ) ?? undefined;
+    const stepMetricSeries = validSteps.map((s) => ({
+      idx: s.idx,
+      inTok: s.inTok,
+      outTok: s.outTok,
+      cacheRead: s.cacheRead,
+      ctx: s.ctx,
+      thinkTok: s.thinkTok,
+      respTok: s.respTok,
+      ttft: s.ttftSec,
+      stream: s.streamSec,
+      totDur: s.totDur
+    }));
+    const overviewSeries = buildSessionOverviewSeries(stepMetricSeries).filter((s) => !s.isActionTurn);
+    const overviewTiers = classifyCacheHealthTiers(overviewSeries);
+    const cacheHealth = summarizeCacheHealth(stepMetricSeries) ?? undefined;
     const latestIsBreak = cacheHealth?.tiers[cacheHealth.tiers.length - 1] === 'break';
 
-    // Left inline telemetry segments (single activity icon + compact English labels, space-separated)
+    const barSliceStart = Math.max(0, overviewSeries.length - MAX_TOOLTIP_BAR_SLOTS);
+    const barSamples: TelemetryBarSample[] = overviewSeries
+      .slice(barSliceStart)
+      .map((step, offset, arr) => {
+        const globalIdx = barSliceStart + offset;
+        const stepTps = computeStepTps(step.outTok, step.ttft, step.stream, step.totDur);
+        return {
+          stepNumber: step.idx + 1,
+          outTok: step.outTok,
+          e2eTps: stepTps.e2eTps,
+          cacheHitPct: step.cacheHitRate,
+          tier: overviewTiers[globalIdx] ?? 'neutral',
+          isLatest: offset === arr.length - 1
+        };
+      });
+
+    // Left inline telemetry segments (single activity icon + compact E2E TPS / TTFT / Out)
     const icoActivity = renderMicroIcon('activity', { className: 'ag-pill-ico ag-pill-ico-main', size: 12 });
 
     const inlineHtml = [
       icoActivity,
       `<span class="ag-pill-seg ag-pill-seg-speed">`,
-      `<span class="ag-pill-val">${Math.round(tps.displayTps)}</span>`,
+      `<span class="ag-pill-val">${Math.round(tps.e2eTps)}</span>`,
       `<span class="ag-pill-unit">t/s</span>`,
       `</span>`,
       `<span class="ag-pill-seg ag-pill-seg-ttft">`,
@@ -863,8 +859,7 @@ export function parseConversationMetrics(
     // Inline context ring html kept for backwards-compatible payload consumers
     const contextInlineHtml = `<span class="ag-ctx-pill-inner ${ctxClass}">${renderContextRingSvg(clampedCtxPct, ctxClass, 13)}<span class="ag-pill-val">${ctxPct}%</span></span>`;
 
-    const speedSub = tps.usedStream ? t.speedSubStream(tps.e2eTps.toFixed(1)) : t.speedSubE2e;
-    const icoArrow = renderMicroIcon('arrowUpRight', { className: 'ag-pop-btn-ico', size: 12 });
+    const icoArrow = renderMicroIcon('arrowUpRight', { className: 'ag-pop-web-ico', size: 13 });
     const icoChevronRight = renderMicroIcon('chevronRight', { className: 'ag-ctx-expand-ico', size: 13 });
     const ctxDelta = postCompaction
       ? postCompaction.ctxDelta
@@ -872,31 +867,21 @@ export function parseConversationMetrics(
         ? last.ctx - validSteps[validSteps.length - 2].ctx
         : null;
 
-    const footerHtml = renderCardFooterHtml(t, icoArrow);
-
     const tooltipHtml = buildTelemetryCardHtml({
       t,
-      genIndex: last.idx + 1,
-      turnSteps,
-      displayTps: tps.displayTps,
       e2eTps: tps.e2eTps,
-      usedStream: tps.usedStream,
-      speedSub,
+      streamTps: tps.streamTps,
       totDur: last.totDur,
       ttftSec: last.ttftSec,
       streamSec: last.streamSec,
-      inTok: last.inTok,
-      cacheRead: last.cacheRead,
-      outTok: last.outTok,
-      thinkTok: last.thinkTok,
-      respTok: last.respTok,
       userStepsCount,
       totalCalls: validSteps.length,
       totalOut,
       totalCostUsd,
       lastCacheRate,
       latestIsBreak,
-      footerHtml
+      barSamples,
+      icoArrow
     });
 
     const contextTooltipHtml = buildContextCardHtml({
@@ -918,7 +903,7 @@ export function parseConversationMetrics(
       cascadeId,
       hasData: true,
       sig,
-      displayTps: Math.round(tps.displayTps),
+      displayTps: Math.round(tps.e2eTps),
       ttft: last.ttftSec,
       ctxTok: effectiveCtxTok,
       ctxPct,

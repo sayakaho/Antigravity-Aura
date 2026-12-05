@@ -26,9 +26,7 @@ interface OverviewContextLocale {
   drawerMcp: string;
   drawerSkills: string;
   drawerAgents: string;
-  cacheTitle: string;
-  cacheNow: string;
-  cacheSession: string;
+  cacheInline: (nowPct: string, avgPct: string) => string;
   cacheBreaks: (n: number) => string;
   cacheTurn: (n: number) => string;
   categories: Record<ContextCategoryKey, string>;
@@ -45,9 +43,7 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP servers',
     drawerSkills: 'Skills',
     drawerAgents: 'Custom agents',
-    cacheTitle: 'Cache hit',
-    cacheNow: 'Latest',
-    cacheSession: 'Session',
+    cacheInline: (nowPct, avgPct) => `Cache ${nowPct}% · Avg ${avgPct}%`,
     cacheBreaks: (n) => `${n} ${n === 1 ? 'break' : 'breaks'}`,
     cacheTurn: (n) => `Turn ${n}`,
     categories: getContextCategoryLabels('default')
@@ -62,10 +58,8 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP 服务',
     drawerSkills: '已装载技能',
     drawerAgents: '子代理',
-    cacheTitle: '缓存命中',
-    cacheNow: '最近一次',
-    cacheSession: '会话累计',
-    cacheBreaks: (n) => `${n} 次缓存失效`,
+    cacheInline: (nowPct, avgPct) => `缓存 ${nowPct}% · 均 ${avgPct}%`,
+    cacheBreaks: (n) => `${n} 次失效`,
     cacheTurn: (n) => `第 ${n} 步`,
     categories: getContextCategoryLabels('zh-CN')
   },
@@ -79,10 +73,8 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP サーバー',
     drawerSkills: 'スキル',
     drawerAgents: 'カスタムエージェント',
-    cacheTitle: 'キャッシュヒット',
-    cacheNow: '直近',
-    cacheSession: 'セッション累計',
-    cacheBreaks: (n) => `${n} 回キャッシュ破棄`,
+    cacheInline: (nowPct, avgPct) => `キャッシュ ${nowPct}% · 平均 ${avgPct}%`,
+    cacheBreaks: (n) => `${n} 回破棄`,
     cacheTurn: (n) => `ステップ ${n}`,
     categories: getContextCategoryLabels('ja-JP')
   },
@@ -96,10 +88,8 @@ const OVERVIEW_CTX_I18N: Record<AuraConfig['language'], OverviewContextLocale> =
     drawerMcp: 'MCP 서버',
     drawerSkills: '스킬',
     drawerAgents: '커스텀 에이전트',
-    cacheTitle: '캐시 적중',
-    cacheNow: '최근',
-    cacheSession: '세션 누적',
-    cacheBreaks: (n) => `캐시 무효화 ${n}회`,
+    cacheInline: (nowPct, avgPct) => `캐시 ${nowPct}% · 평균 ${avgPct}%`,
+    cacheBreaks: (n) => `무효화 ${n}회`,
     cacheTurn: (n) => `${n}단계`,
     categories: getContextCategoryLabels('ko-KR')
   }
@@ -302,14 +292,8 @@ export interface CacheCardInput {
   sessionHitPct: number;
 }
 
-const TIER_FILL: Record<CacheHealthSummary['tiers'][number], { color: string; opacity: number }> = {
-  neutral: { color: '#8A847C', opacity: 0.28 },
-  healthy: { color: '#00A67E', opacity: 0.5 },
-  degraded: { color: '#F59E0B', opacity: 0.85 },
-  break: { color: '#EF4444', opacity: 0.95 }
-};
-
-const SPARK_H = 30;
+const SPARK_H = 32;
+const SPARK_PAD_Y = 4;
 
 function hitToneClass(pct: number): string {
   if (pct >= 75) return 'is-good';
@@ -317,49 +301,90 @@ function hitToneClass(pct: number): string {
   return 'is-bad';
 }
 
-function buildSparklineSvg(hits: number[]): string {
+function sparkXAt(i: number, n: number): number {
+  return n === 1 ? 50 : (i / (n - 1)) * 100;
+}
+
+function sparkYAt(v: number): number {
+  const clamped = Math.max(0, Math.min(100, v));
+  return SPARK_PAD_Y + ((100 - clamped) / 100) * (SPARK_H - SPARK_PAD_Y * 2);
+}
+
+function buildSmoothCurvePaths(hits: number[]): { linePath: string; areaPath: string } {
   const n = hits.length;
-  const xAt = (i: number) => (n === 1 ? 50 : (i / (n - 1)) * 100);
-  const yAt = (v: number) => SPARK_H - 1.5 - (Math.max(0, Math.min(100, v)) / 100) * (SPARK_H - 3);
-  const pts = hits.map((v, i) => `${xAt(i).toFixed(2)},${yAt(v).toFixed(2)}`);
-  const line = n === 1 ? `0,${yAt(hits[0]).toFixed(2)} 100,${yAt(hits[0]).toFixed(2)}` : pts.join(' ');
-  const areaStart = n === 1 ? 0 : xAt(0);
-  const areaEnd = n === 1 ? 100 : xAt(n - 1);
-  const area = `${areaStart.toFixed(2)},${SPARK_H} ${line} ${areaEnd.toFixed(2)},${SPARK_H}`;
-  const guideY = yAt(75).toFixed(2);
+  const pts = hits.map((v, i) => ({ x: sparkXAt(i, n), y: sparkYAt(v) }));
+  if (pts.length === 1) {
+    const y = pts[0].y.toFixed(2);
+    return {
+      linePath: `M0,${y} L100,${y}`,
+      areaPath: `M0,${SPARK_H} L0,${y} L100,${y} L100,${SPARK_H} Z`
+    };
+  }
+
+  const lineParts = [`M${pts[0].x.toFixed(2)},${pts[0].y.toFixed(2)}`];
+  for (let i = 1; i < pts.length; i++) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const mx = ((prev.x + curr.x) / 2).toFixed(2);
+    lineParts.push(
+      `C${mx},${prev.y.toFixed(2)} ${mx},${curr.y.toFixed(2)} ${curr.x.toFixed(2)},${curr.y.toFixed(2)}`
+    );
+  }
+
+  const linePath = lineParts.join(' ');
+  const firstX = pts[0].x.toFixed(2);
+  const lastX = pts[pts.length - 1].x.toFixed(2);
+  const areaPath = `${linePath} L${lastX},${SPARK_H} L${firstX},${SPARK_H} Z`;
+  return { linePath, areaPath };
+}
+
+function buildSparklineSvg(hits: number[]): string {
+  const { linePath, areaPath } = buildSmoothCurvePaths(hits);
   return [
     `<svg class="ag-ov-ctx-spark" viewBox="0 0 100 ${SPARK_H}" preserveAspectRatio="none" aria-hidden="true">`,
-    `<line x1="0" y1="${guideY}" x2="100" y2="${guideY}" class="ag-ov-ctx-spark-guide" vector-effect="non-scaling-stroke"/>`,
-    `<polygon points="${area}" class="ag-ov-ctx-spark-area"/>`,
-    `<polyline points="${line}" class="ag-ov-ctx-spark-line" vector-effect="non-scaling-stroke"/>`,
+    `<defs><linearGradient id="ag-ov-cache-grad" x1="0" y1="0" x2="0" y2="1">`,
+    `<stop offset="0%" stop-color="currentColor" stop-opacity="0.22"/>`,
+    `<stop offset="100%" stop-color="currentColor" stop-opacity="0"/>`,
+    `</linearGradient></defs>`,
+    `<path d="${areaPath}" fill="url(#ag-ov-cache-grad)"/>`,
+    `<path d="${linePath}" class="ag-ov-ctx-spark-line" vector-effect="non-scaling-stroke"/>`,
     `</svg>`
   ].join('');
 }
 
-function buildHealthStripSvg(tiers: CacheHealthSummary['tiers']): string {
-  const n = tiers.length;
-  const w = 100 / n;
-  const rects: string[] = [];
-  let runStart = 0;
-  for (let i = 1; i <= n; i++) {
-    if (i === n || tiers[i] !== tiers[runStart]) {
-      const { color, opacity } = TIER_FILL[tiers[runStart]];
-      const x = runStart * w;
-      const width = Math.max(0.6, (i - runStart) * w);
-      rects.push(
-        `<rect x="${x.toFixed(2)}" y="0" width="${width.toFixed(2)}" height="4" fill="${color}" opacity="${opacity}"/>`
-      );
-      runStart = i;
-    }
+function buildCurveDotsHtml(hits: number[], tiers: CacheHealthSummary['tiers']): string {
+  const n = hits.length;
+  const dots: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const tier = tiers[i];
+    const isLast = i === n - 1;
+    if (tier !== 'break' && tier !== 'degraded' && !isLast) continue;
+    const xPct = sparkXAt(i, n).toFixed(2);
+    const yPct = ((sparkYAt(hits[i]) / SPARK_H) * 100).toFixed(2);
+    const cls =
+      tier === 'break'
+        ? 'is-break'
+        : tier === 'degraded'
+          ? 'is-degraded'
+          : 'is-latest';
+    dots.push(`<span class="ag-ov-ctx-cache-dot ${cls}" style="left:${xPct}%;top:${yPct}%"></span>`);
   }
-  return `<svg class="ag-ov-ctx-strip" viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">${rects.join('')}</svg>`;
+  return dots.join('');
+}
+
+function formatCompactCachePct(pct: number): string {
+  const rounded = Math.round(pct);
+  return String(Math.max(0, Math.min(100, rounded)));
 }
 
 export function buildCacheHtml(cache: CacheCardInput, t: OverviewContextLocale): string {
   const { health } = cache;
   if (health.hits.length === 0) return '';
   const sessionTone = hitToneClass(cache.sessionHitPct);
-  const defaultReadout = `${t.cacheNow} ${cache.lastHitPct.toFixed(1)}% · ${t.cacheSession} ${cache.sessionHitPct.toFixed(1)}%`;
+  const defaultReadout = t.cacheInline(
+    formatCompactCachePct(cache.lastHitPct),
+    formatCompactCachePct(cache.sessionHitPct)
+  );
   const breaksBadge =
     health.breakCount > 0
       ? `<span class="ag-ov-ctx-cache-break">${escapeHtml(t.cacheBreaks(health.breakCount))}</span>`
@@ -368,16 +393,14 @@ export function buildCacheHtml(cache: CacheCardInput, t: OverviewContextLocale):
   return [
     `<div class="ag-ov-ctx-cache">`,
     `<div class="ag-ov-ctx-cache-head">`,
-    `<span class="ag-ov-ctx-cache-title">${escapeHtml(t.cacheTitle)}</span>`,
-    `<div class="ag-ov-ctx-cache-sub">`,
     `<span class="ag-ov-ctx-cache-readout" data-ag-default="${escapeHtml(defaultReadout)}" data-ag-default-tone="${sessionTone}"><span class="${sessionTone}">${escapeHtml(defaultReadout)}</span></span>`,
     breaksBadge,
     `</div>`,
-    `</div>`,
     `<div class="ag-ov-ctx-cache-chart" data-ag-cache-hits="${health.hits.join(',')}" data-ag-cache-tiers="${health.tiers.join(',')}" data-ag-cache-turns="${health.turnCount}">`,
     buildSparklineSvg(health.hits),
-    buildHealthStripSvg(health.tiers),
+    buildCurveDotsHtml(health.hits, health.tiers),
     `<span class="ag-ov-ctx-cache-cursor"></span>`,
+    `<span class="ag-ov-ctx-cache-dot is-active"></span>`,
     `</div>`,
     `</div>`
   ].join('');
@@ -405,14 +428,10 @@ export function buildOverviewContextHtml(
   cache?: CacheCardInput | null
 ): string {
   const t = getLocaleStrings(language);
-  const usedPctBadge = data ? formatPctLabel(data.usedPct) : '';
 
   const headerHtml = [
     `<button type="button" class="ag-ov-ctx-header flex w-full items-center gap-1.5 rounded-lg border-none text-left outline-none focus-visible:ring-1 focus-visible:ring-ring bg-transparent py-1 pl-2 pr-1.5 group cursor-pointer" data-ag-ctx-action="toggle-collapse" aria-expanded="${!collapsed}">`,
     `<span class="agy-hover-label text-sm opacity-50 font-medium select-none group-hover:opacity-100 transition-opacity">${escapeHtml(t.title)}</span>`,
-    usedPctBadge
-      ? `<span class="text-[10px] font-medium opacity-50 bg-border rounded-full px-1.5 py-0.5 leading-none group-hover:opacity-100 transition-opacity">${escapeHtml(usedPctBadge)}</span>`
-      : '',
     `<svg class="ag-ov-ctx-chevron${collapsed ? ' is-collapsed' : ''}" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`,
     `</button>`
   ].join('');
@@ -777,6 +796,7 @@ function bindSectionInteractions(): void {
     if (!chart) return;
     const readout = chart.parentElement?.querySelector<HTMLElement>('.ag-ov-ctx-cache-readout');
     const cursor = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-cursor');
+    const activeDot = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-dot.is-active');
     const hits = (chart.getAttribute('data-ag-cache-hits') || '').split(',').map(Number);
     const tiers = (chart.getAttribute('data-ag-cache-tiers') || '').split(',');
     if (!readout || hits.length === 0) return;
@@ -786,10 +806,19 @@ function bindSectionInteractions(): void {
     const turns = Number(chart.getAttribute('data-ag-cache-turns')) || hits.length;
     const turnNo = Math.min(turns, Math.round(((idx + 0.5) / hits.length) * turns));
     const t = getLocaleStrings(getOrCreateState().language);
-    readout.innerHTML = `<span class="${hitToneClass(hits[idx])}">${escapeHtml(t.cacheTurn(Math.max(1, turnNo)))} · ${hits[idx].toFixed(1)}%${tiers[idx] === 'break' ? ' ⚠' : ''}</span>`;
+    const tone = hitToneClass(hits[idx]);
+    readout.innerHTML = `<span class="${tone}">${escapeHtml(t.cacheTurn(Math.max(1, turnNo)))} · ${hits[idx].toFixed(1)}%${tiers[idx] === 'break' ? ' ⚠' : ''}</span>`;
+    const xPct = sparkXAt(idx, hits.length);
+    const yPct = (sparkYAt(hits[idx]) / SPARK_H) * 100;
     if (cursor) {
-      cursor.style.left = `${ratio * 100}%`;
+      cursor.style.left = `${xPct.toFixed(2)}%`;
       cursor.style.opacity = '1';
+    }
+    if (activeDot) {
+      activeDot.style.left = `${xPct.toFixed(2)}%`;
+      activeDot.style.top = `${yPct.toFixed(2)}%`;
+      activeDot.className = `ag-ov-ctx-cache-dot is-active ${tone}`;
+      activeDot.style.opacity = '1';
     }
   };
 
@@ -802,6 +831,7 @@ function bindSectionInteractions(): void {
     if (related && chart.contains(related)) return;
     const readout = chart.parentElement?.querySelector<HTMLElement>('.ag-ov-ctx-cache-readout');
     const cursor = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-cursor');
+    const activeDot = chart.querySelector<HTMLElement>('.ag-ov-ctx-cache-dot.is-active');
     if (readout) {
       const defaultText = readout.getAttribute('data-ag-default') || '';
       const defaultTone = readout.getAttribute('data-ag-default-tone') || '';
@@ -810,6 +840,7 @@ function bindSectionInteractions(): void {
         : escapeHtml(defaultText);
     }
     if (cursor) cursor.style.opacity = '0';
+    if (activeDot) activeDot.style.opacity = '0';
   };
 
   document.addEventListener('click', onClick, true);
