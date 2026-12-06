@@ -18,6 +18,7 @@
     "stop:server": "bun run scripts/reload.ts --stop",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
+    "audit:theme": "bun run scripts/theme-audit.ts",
     "bump": "bun run scripts/version.ts",
     "link:plugin": "bun run scripts/link.ts",
     "unlink:plugin": "bun run scripts/unlink.ts"

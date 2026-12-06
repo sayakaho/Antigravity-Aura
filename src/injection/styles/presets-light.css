@@ -1,103 +1,115 @@
 /* ============================================================================
- * 浅色通道预设体系 (Light Channel Presets)
- * ============================================================================ */
+ * 浅色通道预设体系 (Light Channel Palettes)
+ * ============================================================================
+ * 仅定义各浅色预设的 --ag-* 语义色板及浅色通道独有的墨感/对比度精调，
+ * 宿主原生变量映射由 token-mapping.css 统一收口。
+ */
 
 /* 1. Claude Desktop 净白 (claude-desktop-purewhite) */
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"],
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"] body.theme-light {
-  --ag-theme-sidebar: #F7F8FA !important;
-  --background: #FFFFFF !important;
-  --foreground: #111110 !important;
-  --sidebar: #F7F8FA !important;
-  --sidebar-secondary: #EEF0F3 !important;
-  --sidebar-muted: #F2F4F7 !important;
-  --sidebar-border: #E5E7EB !important;
-  --border: rgba(0, 0, 0, 0.12) !important;
-  --vscode-sideBar-background: #F7F8FA !important;
-  --card: #FFFFFF !important;
-  --card-border: rgba(0, 0, 0, 0.12) !important;
-}
+  --ag-bg-base: #FFFFFF;
+  --ag-bg-content: #FFFFFF;
+  --ag-bg-shell: #F7F8FA;
+  --ag-bg-sidebar: #F7F8FA;
+  --ag-bg-sidebar-secondary: #EEF0F3;
+  --ag-bg-sidebar-muted: #F2F4F7;
+  --ag-bg-card: #FFFFFF;
+  --ag-bg-popover: #FFFFFF;
+  --ag-bg-secondary: rgba(17, 17, 16, 0.055);
+  --ag-bg-muted: rgba(17, 17, 16, 0.036);
+  --ag-bg-hover: rgba(17, 17, 16, 0.045);
+  --ag-bg-active: rgba(17, 17, 16, 0.075);
+  --ag-bg-onyx-frame: #F4F5F7;
+  --ag-bg-onyx-well: rgba(17, 17, 16, 0.05);
+  --ag-bg-onyx-raised: #FFFFFF;
+  --ag-bg-onyx-selected: color-mix(in srgb, #111110 6.5%, #F7F8FA);
+  --ag-bg-onyx-key: #FFFFFF;
+  --ag-bg-glass: rgba(255, 255, 255, 0.94);
+  --ag-glass-highlight: rgba(255, 255, 255, 0.96);
+  --ag-glass-shadow: 0 14px 34px -10px rgb(17 17 16 / 0.06), 0 2px 6px -1px rgb(17 17 16 / 0.025);
+  --ag-scrim: rgba(17, 17, 16, 0.28);
 
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"] .contents:has(> .bg-sidebar),
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"] .bg-sidebar,
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"] aside {
-  --color-sidebar: var(--ag-theme-sidebar, #F7F8FA) !important;
-  --shell-canvas: var(--ag-theme-sidebar, #F7F8FA) !important;
-  --sidebar: var(--ag-theme-sidebar, #F7F8FA) !important;
-  background-color: var(--ag-theme-sidebar, #F7F8FA) !important;
-}
+  --ag-fg-primary: #111110;
+  --ag-fg-secondary: #3D3C3A;
+  --ag-fg-muted: #6E6D6A;
+  --ag-fg-placeholder: #8E8D89;
 
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite"] body {
-  background-color: var(--background) !important;
-  color: var(--foreground) !important;
+  --ag-border: rgba(0, 0, 0, 0.12);
+  --ag-border-sidebar: #E5E7EB;
+  --ag-border-card: rgba(0, 0, 0, 0.12);
+  --ag-border-glass: rgba(0, 0, 0, 0.10);
+  --ag-card-edge: rgba(0, 0, 0, 0.11);
+  --ag-sash-line: rgba(0, 0, 0, 0.12);
+  --ag-sash-glow: rgba(0, 0, 0, 0.02);
+
+  --ag-accent: #D97757;
+  --ag-accent-hover: #C86646;
+  --ag-accent-fg: #FFFFFF;
+  --ag-link: #B55336;
+  --ag-code-fg: #9A4326;
+  --ag-focus-ring: rgba(217, 119, 87, 0.42);
+
+  --ag-menu-bg: #FFFFFF;
+  --ag-menu-border: rgba(0, 0, 0, 0.12);
+  --ag-menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.10);
+  --ag-menu-ink: #1F1E1D;
+  --ag-menu-ink-strong: #1A1A1A;
 }
 
 /* 2. 高对比暖纸 (high-contrast / Claude Light) */
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"],
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] body.theme-light {
-  --ag-theme-sidebar: #F4F3EF !important;
-  --background: #FAF9F5 !important;
-  --foreground: #1F1E1D !important;
-  --sidebar: #F4F3EF !important;
-  --sidebar-secondary: #EBE8E1 !important;
-  --sidebar-muted: #EFECE4 !important;
-  --sidebar-border: rgba(31, 30, 29, 0.12) !important;
-  --border: rgba(31, 30, 29, 0.15) !important;
-  --vscode-sideBar-background: #F4F3EF !important;
-  --card: #FFFFFF !important;
-  --card-border: rgba(31, 30, 29, 0.12) !important;
-  --card-edge: rgba(31, 30, 29, 0.12) !important;
-  --sash-line: rgba(31, 30, 29, 0.14) !important;
-  --secondary-foreground: #0A0A0A !important;
-  --muted-foreground: #1A1A1A !important;
+  --ag-bg-base: #FAF9F5;
+  --ag-bg-content: #FAF9F5;
+  --ag-bg-shell: #F4F3EF;
+  --ag-bg-sidebar: #F4F3EF;
+  --ag-bg-sidebar-secondary: #EBE8E1;
+  --ag-bg-sidebar-muted: #EFECE4;
+  --ag-bg-card: #FFFFFF;
+  --ag-bg-popover: #FFFFFF;
+  --ag-bg-secondary: rgba(31, 30, 29, 0.06);
+  --ag-bg-muted: rgba(31, 30, 29, 0.04);
+  --ag-bg-hover: rgba(31, 30, 29, 0.05);
+  --ag-bg-active: rgba(31, 30, 29, 0.08);
+  --ag-bg-onyx-frame: #F1EFEA;
+  --ag-bg-onyx-well: rgba(31, 30, 29, 0.055);
+  --ag-bg-onyx-raised: #FFFFFF;
+  --ag-bg-onyx-selected: color-mix(in srgb, #1F1E1D 6.5%, #F4F3EF);
+  --ag-bg-onyx-key: #FFFFFF;
+  --ag-bg-glass: rgba(255, 255, 255, 0.94);
+  --ag-glass-highlight: rgba(255, 255, 255, 0.92);
+  --ag-glass-shadow: 0 14px 34px -10px rgb(31 30 29 / 0.06), 0 2px 6px -1px rgb(31 30 29 / 0.025);
+  --ag-scrim: rgba(31, 30, 29, 0.28);
+
+  --ag-fg-primary: #1F1E1D;
+  --ag-fg-secondary: #0A0A0A;
+  --ag-fg-muted: #1A1A1A;
+  --ag-fg-placeholder: #7A7670;
+
+  --ag-border: rgba(31, 30, 29, 0.15);
+  --ag-border-sidebar: rgba(31, 30, 29, 0.12);
+  --ag-border-card: rgba(31, 30, 29, 0.12);
+  --ag-border-glass: rgba(31, 30, 29, 0.12);
+  --ag-card-edge: rgba(31, 30, 29, 0.12);
+  --ag-sash-line: rgba(31, 30, 29, 0.14);
+  --ag-sash-glow: rgba(31, 30, 29, 0.02);
+
+  --ag-accent: #D97757;
+  --ag-accent-hover: #C86646;
+  --ag-accent-fg: #FFFFFF;
+  --ag-link: #A94B2F;
+  --ag-code-fg: #8C3B22;
+  --ag-focus-ring: rgba(217, 119, 87, 0.42);
+
+  --ag-menu-bg: #FFFFFF;
+  --ag-menu-border: rgba(31, 30, 29, 0.14);
+  --ag-menu-shadow: 0 8px 24px rgba(31, 30, 29, 0.10);
+  --ag-menu-ink: #1F1E1D;
+  --ag-menu-ink-strong: #1A1A1A;
 }
 
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] .contents:has(> .bg-sidebar),
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] .bg-sidebar,
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] aside {
-  --color-sidebar: var(--ag-theme-sidebar, #F4F3EF) !important;
-  --shell-canvas: var(--ag-theme-sidebar, #F4F3EF) !important;
-  --sidebar: var(--ag-theme-sidebar, #F4F3EF) !important;
-  background-color: var(--ag-theme-sidebar, #F4F3EF) !important;
-}
-
-html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] body {
-  background-color: var(--background) !important;
-  color: var(--foreground) !important;
-}
-
-/* 3. 右侧交互页面外框线与中缝分割线（浅色通道卡片单层温润轮廓与底板对齐） */
-html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .agy-inset-shell,
-html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .agy-shell {
-  --shell-canvas: var(--ag-theme-sidebar, var(--sidebar)) !important;
-  background-color: var(--ag-theme-sidebar, var(--sidebar)) !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) .agy-inset-shell {
-  --card-edge: rgba(31, 30, 29, 0.12) !important;
-  --sash-line: rgba(31, 30, 29, 0.12) !important;
-}
-
-/* 清除宿主 ::before 重叠的左侧内阴影，由 ::after 统一绘制 1px 细腻单层外框 */
-html:not([data-ag-color-scheme="dark"]) .agy-sheet[data-sheet-inset] [data-main-content-body]::before,
-html:not([data-ag-color-scheme="dark"]) .agy-inset-shell [data-side-panel-body]::before,
-html:not([data-ag-color-scheme="dark"]) [data-main-content-body]::before {
-  box-shadow: none !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) .agy-sheet[data-sheet-inset] [data-main-content-body]::after,
-html:not([data-ag-color-scheme="dark"]) .agy-inset-shell [data-side-panel-body]::after,
-html:not([data-ag-color-scheme="dark"]) [data-main-content-body]::after {
-  box-shadow: inset 0 0 0 1px var(--card-edge, rgba(31, 30, 29, 0.12)) !important;
-}
-
-/* 恢复中缝拖拽条原生透明，消除通顶直通竖线与圆角冲突 */
-html:not([data-ag-color-scheme="dark"]) .relative.flex.w-full.h-full.outline-none > div.flex-shrink-0.relative.z-30.w-\[1px\],
-html:not([data-ag-color-scheme="dark"]) div.flex-shrink-0.relative.z-30.w-\[1px\] {
-  background-color: transparent !important;
-}
-
-/* 4. 高对比浅色模式细节强化 */
+/* 3. 高对比浅色模式细节强化 */
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] a[class*="inline-flex items-center"],
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] .bg-sidebar a,
 html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] .bg-sidebar button {
@@ -108,14 +120,14 @@ html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] .bg-bord
   background-color: rgba(0, 0, 0, 0.28) !important;
 }
 
-/* 5. 浅色通道字体墨感与侧栏排版 */
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar a,
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar button,
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="truncate"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="text-sm"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="text-xs"],
-html:not([data-ag-color-scheme="dark"]) aside a,
-html:not([data-ag-color-scheme="dark"]) aside button {
+/* 4. 浅色通道字体墨感与侧栏排版 */
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar a,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar button,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="truncate"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="text-sm"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="text-xs"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) aside a,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) aside button {
   font-weight: 450 !important;
   letter-spacing: -0.012em !important;
   color: #262422 !important;
@@ -123,112 +135,63 @@ html:not([data-ag-color-scheme="dark"]) aside button {
   text-shadow: var(--ag-ink-shadow-sm);
 }
 
-html:not([data-ag-color-scheme="dark"]) [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) span.truncate,
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) [class*="truncate"],
-html:not([data-ag-color-scheme="dark"]) .agy-sidebar-row:not([data-selected="true"]) span.truncate,
-html:not([data-ag-color-scheme="dark"]) aside [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) span {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) span.truncate,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) [class*="truncate"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .agy-sidebar-row:not([data-selected="true"]) span.truncate,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) aside [data-testid="conversation-row-sidebar"]:not([data-selected="true"]) span {
   font-weight: 400 !important;
   letter-spacing: -0.005em !important;
   color: #262422 !important;
   text-shadow: none !important;
 }
 
-html:not([data-ag-color-scheme="dark"]) button[data-testid="project-header"],
-html:not([data-ag-color-scheme="dark"]) button[data-project-card="true"],
-html:not([data-ag-color-scheme="dark"]) [data-project-label],
-html:not([data-ag-color-scheme="dark"]) [data-subtext] span[class*="text-muted"],
-html:not([data-ag-color-scheme="dark"]) span:has(> svg) + span {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) button[data-testid="project-header"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) button[data-project-card="true"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [data-project-label],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [data-subtext] span[class*="text-muted"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) span:has(> svg) + span {
   font-weight: 450 !important;
   color: #383533 !important;
   text-shadow: var(--ag-ink-shadow-xs) !important;
 }
 
-html:not([data-ag-color-scheme="dark"]) button[data-testid="project-header"] span,
-html:not([data-ag-color-scheme="dark"]) button[data-project-card="true"] span {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) button[data-testid="project-header"] span,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) button[data-project-card="true"] span {
   font-weight: 450 !important;
   color: #2C2B29 !important;
   text-shadow: var(--ag-ink-shadow-xs) !important;
   letter-spacing: -0.01em !important;
 }
 
-html:not([data-ag-color-scheme="dark"]) [data-testid="conversation-row-sidebar"][data-selected="true"],
-html:not([data-ag-color-scheme="dark"]) [data-testid="conversation-row-sidebar"][data-selected="true"] span,
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [data-testid="conversation-row-sidebar"][data-selected="true"] [class*="truncate"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [data-active="true"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [data-active="true"] span,
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [aria-selected="true"] {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [data-testid="conversation-row-sidebar"][data-selected="true"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [data-testid="conversation-row-sidebar"][data-selected="true"] span,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [data-testid="conversation-row-sidebar"][data-selected="true"] [class*="truncate"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [data-active="true"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [data-active="true"] span,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [aria-selected="true"] {
   font-weight: 520 !important;
   color: #0A0A0A !important;
   text-shadow: var(--ag-ink-shadow-md) !important;
 }
 
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="text-muted"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="text-[11px]"],
-html:not([data-ag-color-scheme="dark"]) .bg-sidebar [class*="uppercase"] {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="text-muted"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="text-[11px]"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) .bg-sidebar [class*="uppercase"] {
   font-weight: 500 !important;
   letter-spacing: -0.005em !important;
   color: #7A7670 !important;
 }
 
-html:not([data-ag-color-scheme="dark"]) #antigravity\.agentSidePanelInputBox [class*="text-secondary-foreground"],
-html:not([data-ag-color-scheme="dark"]) #antigravity\.agentSidePanelInputBox button,
-html:not([data-ag-color-scheme="dark"]) #antigravity\.agentSidePanelInputBox span {
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) #antigravity\.agentSidePanelInputBox [class*="text-secondary-foreground"],
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) #antigravity\.agentSidePanelInputBox button,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) #antigravity\.agentSidePanelInputBox span {
   font-weight: 500 !important;
   letter-spacing: -0.012em !important;
   text-shadow: var(--ag-ink-shadow-md);
 }
 
-/* 6. 浅色通道菜单与对话框文字颜色与墨感 */
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [role="menuitem"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] .agy-overlay-item,
-html:not([data-ag-color-scheme="dark"]) .agy-overlay .agy-overlay-item,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [class*="truncate"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [class*="text-xs"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [class*="text-[13px]"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] span {
-  font-weight: 400 !important;
-  letter-spacing: -0.01em !important;
-  color: #1F1E1D !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [role="menuitem"] > span,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [role="menuitem"] span[class*="flex-1"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [role="menuitem"] span.truncate,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] .agy-overlay-item > span,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] .agy-overlay-item span[class*="flex-1"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] .agy-overlay-item span.truncate,
-html:not([data-ag-color-scheme="dark"]) .agy-overlay .agy-overlay-item > span,
-html:not([data-ag-color-scheme="dark"]) .agy-overlay .agy-overlay-item span[class*="flex-1"],
-html:not([data-ag-color-scheme="dark"]) .agy-overlay .agy-overlay-item span.truncate {
-  font-weight: 450 !important;
-  letter-spacing: -0.01em !important;
-  color: #1F1E1D !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [class*="font-medium"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] [class*="text-muted-foreground"],
-html:not([data-ag-color-scheme="dark"]) [role="menu"] h2,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] h3,
-html:not([data-ag-color-scheme="dark"]) [role="menu"] h4,
-html:not([data-ag-color-scheme="dark"]) .agy-overlay [class*="font-medium"],
-html:not([data-ag-color-scheme="dark"]) .agy-overlay [class*="text-muted-foreground"] {
-  font-weight: 500 !important;
-  letter-spacing: -0.01em !important;
-  color: #1A1A1A !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) [role="dialog"] h2,
-html:not([data-ag-color-scheme="dark"]) [role="dialog"] h3 {
-  font-weight: 500 !important;
-  letter-spacing: -0.01em !important;
-  color: #1F1E1D !important;
-}
-
-html:not([data-ag-color-scheme="dark"]) [role="dialog"] .agy-card span.text-sm,
-html:not([data-ag-color-scheme="dark"]) [role="dialog"] [class*="agy-card"] span.text-sm,
-html:not([data-ag-color-scheme="dark"]) [role="dialog"] [class*="divide-border"] span.text-sm {
-  font-weight: 450 !important;
-  letter-spacing: -0.01em !important;
-  color: #1F1E1D !important;
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [role="dialog"] .agy-card span.text-sm,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [role="dialog"] [class*="agy-card"] span.text-sm,
+html:not([data-ag-color-scheme="dark"]):not([data-ag-preset="default"]) [role="dialog"] [class*="divide-border"] span.text-sm {
   text-shadow: var(--ag-ink-shadow-xs) !important;
 }

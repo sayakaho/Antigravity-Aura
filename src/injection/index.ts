@@ -23,7 +23,7 @@ function applyThemeVars(varsObj: Record<string, string>): void {
   for (const k of nextKeys) {
     const v = varsObj[k];
     if (v !== null && v !== undefined && String(v).trim() !== '') {
-      rootStyle.setProperty(k, String(v).trim());
+      rootStyle.setProperty(k, String(v).trim(), 'important');
     } else {
       rootStyle.removeProperty(k);
     }
@@ -100,9 +100,55 @@ function uninstallRuntime(patchVersion: string): void {
   agGlobal.__ag_patch_version = `${patchVersion}-disabled`;
 }
 
+function isSameOriginHostSubframe(): boolean {
+  try {
+    if (window.top === window) return false;
+    const href = window.location.href || '';
+    if (!href || href === 'about:srcdoc' || href.startsWith('data:') || href.startsWith('blob:')) {
+      return false;
+    }
+    return window.location.origin === window.top?.location?.origin;
+  } catch {
+    return false;
+  }
+}
+
+function mountThemeOnlyForSubframe(boot: NonNullable<typeof agGlobal.__AG_BOOT_PAYLOAD__>): void {
+  const apply = () => {
+    const patchVersion = boot.version || '0.1.0';
+    if (boot.enabled === false) {
+      document.getElementById('ag-custom-fonts')?.remove();
+      document.getElementById('antigravity-user-custom-style')?.remove();
+      applyThemeVars({});
+      agGlobal.__ag_patch_version = `${patchVersion}-disabled`;
+      return;
+    }
+    const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+    let style = document.getElementById('ag-custom-fonts') as HTMLStyleElement | null;
+    if (!style) {
+      style = document.createElement('style');
+      style.id = 'ag-custom-fonts';
+      headTarget?.appendChild(style);
+    }
+    if (style.textContent !== (boot.cssText || '')) {
+      style.textContent = boot.cssText || '';
+    }
+    const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
+    applyThemeVars(themeVars);
+    initThemePresetSync(boot.presets, boot.themeMode);
+    agGlobal.__ag_patch_version = patchVersion;
+  };
+
+  if (typeof document !== 'undefined' && (!document.documentElement || (!document.head && !document.body))) {
+    document.addEventListener('DOMContentLoaded', apply, { once: true });
+  } else {
+    apply();
+  }
+}
+
 function bootstrap(): void {
-  // 顶层窗口隔离：绝不注入 Artifact / HTML 预览等子 iframe
-  if (window.top !== window) return;
+  const isSubframe = window.top !== window;
+  if (isSubframe && !isSameOriginHostSubframe()) return;
 
   const boot = agGlobal.__AG_BOOT_PAYLOAD__;
   try {
@@ -110,6 +156,12 @@ function bootstrap(): void {
   } catch {}
 
   if (!boot || typeof boot !== 'object') return;
+
+  // 同源宿主内部子 iframe 仅同步主题 CSS 与属性，跳过业务脚本以免重复挂载或干扰预览
+  if (isSubframe) {
+    mountThemeOnlyForSubframe(boot);
+    return;
+  }
 
   const patchVersion = boot.version || '0.1.0';
   if (boot.enabled !== false) {

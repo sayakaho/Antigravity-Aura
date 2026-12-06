@@ -266,7 +266,7 @@ export class CdpManager {
     const hotCode = `(function() {
       const vars = ${JSON.stringify(vars)};
       for (const [k, v] of Object.entries(vars)) {
-        if (v) document.documentElement.style.setProperty(k, v);
+        if (v) document.documentElement.style.setProperty(k, v, 'important');
         else document.documentElement.style.removeProperty(k);
       }
       const attrs = ${JSON.stringify(attrs)};
@@ -325,7 +325,7 @@ export class CdpManager {
 
       const pages = targets.filter(
         (t) =>
-          t.type === 'page' &&
+          (t.type === 'page' || t.type === 'webview') &&
           Boolean(t.webSocketDebuggerUrl) &&
           !String(t.url || '').startsWith('devtools://') &&
           snap.config.allowedOrigins.some((prefix) => String(t.url || '').startsWith(prefix)) &&

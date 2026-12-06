@@ -28,8 +28,9 @@ function detectEffectiveColorScheme(themeMode?: string): 'light' | 'dark' {
   } catch {
     // Non-fatal in headless documents
   }
+  if (document.documentElement.classList.contains('dark')) return 'dark';
   if (document.body) {
-    if (document.body.classList.contains('theme-dark')) return 'dark';
+    if (document.body.classList.contains('theme-dark') || document.body.classList.contains('dark')) return 'dark';
     if (document.body.classList.contains('theme-light')) return 'light';
   }
   try {

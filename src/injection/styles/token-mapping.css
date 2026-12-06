@@ -1,0 +1,312 @@
+/* ============================================================================
+ * 共享宿主主题映射层 (Single Source of Truth: --ag-* -> Host & SDK Tokens)
+ * ============================================================================
+ * 各预设仅需在 presets-light.css / presets-dark.css 定义 --ag-* 语义色板，
+ * 所有宿主原生 CSS 变量、局部作用域覆写与通用组件映射统一在此文件收口。
+ */
+
+html[data-ag-preset]:not([data-ag-preset="default"]),
+html[data-ag-preset]:not([data-ag-preset="default"]) body,
+html[data-ag-preset]:not([data-ag-preset="default"]) body.theme-light,
+html[data-ag-preset]:not([data-ag-preset="default"]) body.theme-dark,
+html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] {
+  /* Core Surfaces & Typography */
+  --ag-theme-sidebar: var(--ag-bg-sidebar) !important;
+  --background: var(--ag-bg-base) !important;
+  --foreground: var(--ag-fg-primary) !important;
+  --content: var(--ag-bg-content) !important;
+  --shell: var(--ag-bg-shell) !important;
+  --shell-canvas: var(--ag-bg-shell) !important;
+  --body-background: var(--ag-bg-base) !important;
+
+  /* Sidebar & Containers */
+  --sidebar: var(--ag-bg-sidebar) !important;
+  --sidebar-secondary: var(--ag-bg-sidebar-secondary) !important;
+  --sidebar-muted: var(--ag-bg-sidebar-muted) !important;
+  --sidebar-border: var(--ag-border-sidebar) !important;
+
+  /* Cards, Borders & Split Sashes */
+  --card: var(--ag-bg-card) !important;
+  --card-foreground: var(--ag-fg-primary) !important;
+  --card-border: var(--ag-border-card) !important;
+  --card-edge: var(--ag-card-edge) !important;
+  --sash-line: var(--ag-sash-line) !important;
+  --sash-glow: var(--ag-sash-glow) !important;
+  --border: var(--ag-border) !important;
+
+  /* Interactive Surfaces & Text Hierarchy */
+  --secondary: var(--ag-bg-secondary) !important;
+  --secondary-foreground: var(--ag-fg-secondary) !important;
+  --muted: var(--ag-bg-muted) !important;
+  --muted-foreground: var(--ag-fg-muted) !important;
+  --placeholder: var(--ag-fg-placeholder) !important;
+  --popover: var(--ag-bg-popover) !important;
+  --popover-foreground: var(--ag-fg-primary) !important;
+  --accent: var(--ag-bg-hover) !important;
+  --accent-foreground: var(--ag-fg-primary) !important;
+  --input: var(--ag-border) !important;
+  --ring: var(--ag-focus-ring) !important;
+
+  /* Onyx Surface Tokens */
+  --onyx-frame: var(--ag-bg-onyx-frame) !important;
+  --onyx-well: var(--ag-bg-onyx-well) !important;
+  --onyx-raised: var(--ag-bg-onyx-raised) !important;
+  --onyx-selected: var(--ag-bg-onyx-selected) !important;
+  --onyx-key: var(--ag-bg-onyx-key) !important;
+
+  /* Glass, Overlays & Scrims */
+  --glass: var(--ag-bg-glass) !important;
+  --glass-border: var(--ag-border-glass) !important;
+  --glass-highlight: var(--ag-glass-highlight) !important;
+  --glass-shadow: var(--ag-glass-shadow) !important;
+  --scrim: var(--ag-scrim) !important;
+
+  /* Brand Accent, Links & Focus */
+  --primary: var(--ag-accent) !important;
+  --primary-foreground: var(--ag-accent-fg) !important;
+  --cta: var(--ag-accent) !important;
+  --cta-foreground: var(--ag-accent-fg) !important;
+  --link: var(--ag-link) !important;
+  --code-foreground: var(--ag-code-fg) !important;
+  --home-glow: color-mix(in srgb, var(--ag-accent) 10%, transparent) !important;
+  --focus-ring-color: var(--ag-focus-ring) !important;
+  --focus-ring-offset-color: var(--ag-bg-base) !important;
+  --nux-focus-ring: color-mix(in srgb, var(--ag-accent) 55%, transparent) !important;
+
+  /* Editor & Selection */
+  --editor-line-number-foreground: var(--ag-fg-muted) !important;
+  --editor-code-block-background: var(--ag-bg-secondary) !important;
+  --editor-selection-background: color-mix(in srgb, var(--ag-accent) 28%, transparent) !important;
+  --editor-comment-selection-background: color-mix(in srgb, var(--ag-accent) 18%, transparent) !important;
+
+  /* Tailwind v4 @theme --color-* Aliases */
+  --color-background: var(--ag-bg-base) !important;
+  --color-foreground: var(--ag-fg-primary) !important;
+  --color-content: var(--ag-bg-content) !important;
+  --color-shell: var(--ag-bg-shell) !important;
+  --color-sidebar: var(--ag-bg-sidebar) !important;
+  --color-sidebar-secondary: var(--ag-bg-sidebar-secondary) !important;
+  --color-sidebar-muted: var(--ag-bg-sidebar-muted) !important;
+  --color-card: var(--ag-bg-card) !important;
+  --color-card-border: var(--ag-border-card) !important;
+  --color-border: var(--ag-border) !important;
+  --color-border-border: var(--ag-border) !important;
+  --color-secondary: var(--ag-bg-secondary) !important;
+  --color-secondary-foreground: var(--ag-fg-secondary) !important;
+  --color-muted: var(--ag-bg-muted) !important;
+  --color-muted-foreground: var(--ag-fg-muted) !important;
+  --color-placeholder: var(--ag-fg-placeholder) !important;
+  --color-primary: var(--ag-accent) !important;
+  --color-primary-foreground: var(--ag-accent-fg) !important;
+  --color-link: var(--ag-link) !important;
+  --color-code: var(--ag-code-fg) !important;
+  --color-popover: var(--ag-bg-popover) !important;
+  --color-popover-foreground: var(--ag-fg-primary) !important;
+  --color-overlay-default: var(--ag-scrim) !important;
+
+  /* VSCode Host Compatibility Tokens */
+  --vscode-sideBar-background: var(--ag-bg-sidebar) !important;
+  --vscode-sideBar-foreground: var(--ag-fg-primary) !important;
+  --vscode-sideBar-border: var(--ag-border-sidebar) !important;
+  --vscode-editor-background: var(--ag-bg-base) !important;
+  --vscode-editor-foreground: var(--ag-fg-primary) !important;
+  --vscode-editorWidget-background: var(--ag-bg-card) !important;
+  --vscode-editorWidget-border: var(--ag-border-card) !important;
+  --vscode-menu-background: var(--ag-menu-bg) !important;
+  --vscode-menu-foreground: var(--ag-menu-ink) !important;
+  --vscode-menu-border: var(--ag-menu-border) !important;
+  --vscode-input-background: var(--ag-bg-card) !important;
+  --vscode-input-foreground: var(--ag-fg-primary) !important;
+  --vscode-input-border: var(--ag-border) !important;
+  --vscode-panel-background: var(--ag-bg-base) !important;
+  --vscode-panel-border: var(--ag-border) !important;
+}
+
+/* 覆盖宿主在局部容器重声明的主题变量（防止根节点 !important 被内部容器变量遮蔽） */
+html[data-ag-preset]:not([data-ag-preset="default"]) body {
+  background-color: var(--ag-bg-base) !important;
+  color: var(--ag-fg-primary) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) .contents:has(> .bg-sidebar),
+html[data-ag-preset]:not([data-ag-preset="default"]) .bg-sidebar,
+html[data-ag-preset]:not([data-ag-preset="default"]) aside {
+  --color-sidebar: var(--ag-bg-sidebar) !important;
+  --shell-canvas: var(--ag-bg-sidebar) !important;
+  --sidebar: var(--ag-bg-sidebar) !important;
+  background-color: var(--ag-bg-sidebar) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-inset-shell,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-shell,
+html[data-ag-preset]:not([data-ag-preset="default"]) .dark .agy-shell,
+html[data-ag-preset]:not([data-ag-preset="default"]) .dark .agy-inset-shell,
+html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] .agy-shell,
+html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] .agy-inset-shell {
+  --shell-canvas: var(--ag-bg-shell) !important;
+  --card-edge: var(--ag-card-edge) !important;
+  --sash-line: var(--ag-sash-line) !important;
+  --sash-glow: var(--ag-sash-glow) !important;
+  background-color: var(--ag-bg-shell) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] .surface-opaque {
+  --color-sidebar: var(--ag-bg-card) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [data-split-panes] .agy-sheet[data-sheet-inset] [data-tiling-pane] [data-testid="pane-titlebar-toolbar"] {
+  --background: var(--ag-bg-shell) !important;
+  --color-background: var(--ag-bg-shell) !important;
+}
+
+/* PDF / Document Viewer SDK (:scope & [data-theme] 局部重声明覆盖) */
+html[data-ag-preset]:not([data-ag-preset="default"]),
+html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-toolbar, .pdf-sidebar, .pdf-viewport, [data-theme]) {
+  --sdk-color-surface: var(--ag-bg-card) !important;
+  --sdk-color-surface-alt: var(--ag-bg-secondary) !important;
+  --sdk-color-canvas: var(--ag-bg-base) !important;
+  --sdk-color-text-base: var(--ag-fg-primary) !important;
+  --sdk-color-text-muted: var(--ag-fg-muted) !important;
+  --sdk-color-border-base: var(--ag-border) !important;
+  --sdk-color-border-light: var(--ag-border-sidebar) !important;
+  --sdk-color-border-dark: var(--ag-border-card) !important;
+  --sdk-color-border-hover: var(--ag-fg-muted) !important;
+  --sdk-border-color: var(--ag-border) !important;
+  --sdk-border-color-light: var(--ag-border-sidebar) !important;
+  --sdk-border-color-dark: var(--ag-border-card) !important;
+  --sdk-border-color-hover: var(--ag-fg-muted) !important;
+  --sdk-primary: var(--ag-accent) !important;
+  --sdk-primary-color: var(--ag-accent) !important;
+  --sdk-primary-hover: var(--ag-accent-hover) !important;
+  --sdk-primary-active: var(--ag-accent-hover) !important;
+  --sdk-primary-light: color-mix(in srgb, var(--ag-accent) 12%, transparent) !important;
+  --sdk-secondary-color: var(--ag-bg-secondary) !important;
+  --sdk-secondary-hover: var(--ag-bg-active) !important;
+  --sdk-secondary-active: var(--ag-bg-active) !important;
+  --sdk-background-base: var(--ag-bg-base) !important;
+  --sdk-background-primary: var(--ag-bg-base) !important;
+  --sdk-background-secondary: var(--ag-bg-secondary) !important;
+  --sdk-background-tertiary: var(--ag-bg-sidebar-secondary) !important;
+  --sdk-background-viewport: var(--ag-bg-shell) !important;
+  --sdk-text-primary: var(--ag-fg-primary) !important;
+  --sdk-text-secondary: var(--ag-fg-secondary) !important;
+  --sdk-text-muted: var(--ag-fg-muted) !important;
+  --sdk-text-select: color-mix(in srgb, var(--ag-accent) 22%, transparent) !important;
+  --sdk-toolbar-bg: var(--ag-bg-card) !important;
+  --sdk-toolbar-border: var(--ag-border-card) !important;
+  --sdk-toolbar-text: var(--ag-fg-primary) !important;
+  --sdk-sidebar-bg: var(--ag-bg-sidebar) !important;
+  --sdk-sidebar-border: var(--ag-border-sidebar) !important;
+  --sdk-input-bg: var(--ag-bg-card) !important;
+  --sdk-input-border: var(--ag-border) !important;
+  --sdk-input-text: var(--ag-fg-primary) !important;
+  --sdk-input-placeholder: var(--ag-fg-placeholder) !important;
+  --sdk-search-bg: var(--ag-bg-card) !important;
+  --sdk-search-border: var(--ag-border) !important;
+  --sdk-search-color: var(--ag-fg-primary) !important;
+  --sdk-search-placeholder: var(--ag-fg-placeholder) !important;
+  --sdk-search-icon-color: var(--ag-fg-muted) !important;
+  --sdk-search-focus-bg: var(--ag-bg-card) !important;
+  --sdk-search-focus-border: var(--ag-accent) !important;
+  --sdk-search-focus-ring: var(--ag-focus-ring) !important;
+  --sdk-comment-card-bg: var(--ag-bg-card) !important;
+  --sdk-comment-card-border: var(--ag-border-card) !important;
+  --sdk-comment-floating-border: var(--ag-border-card) !important;
+  --sdk-comment-author-color: var(--ag-fg-primary) !important;
+  --sdk-comment-timestamp-color: var(--ag-fg-muted) !important;
+  --sdk-comment-content-color: var(--ag-fg-secondary) !important;
+  --sdk-comment-avatar-bg: var(--ag-bg-secondary) !important;
+  --sdk-comment-avatar-color: var(--ag-fg-primary) !important;
+  --sdk-comment-badge-bg: var(--ag-bg-secondary) !important;
+  --sdk-comment-badge-color: var(--ag-fg-primary) !important;
+  --sdk-comment-highlight-border: var(--ag-accent) !important;
+  --sdk-scrollbar-bg: var(--ag-bg-shell) !important;
+  --sdk-scrollbar-popover-bg: var(--ag-menu-bg) !important;
+  --sdk-scrollbar-popover-item-hover: var(--ag-bg-hover) !important;
+  --sdk-scrollbar-popover-title-color: var(--ag-fg-primary) !important;
+  --sdk-scrollbar-popover-subtitle-color: var(--ag-fg-muted) !important;
+}
+
+/* 清除宿主 ::before 重叠的左侧内阴影，由 ::after 统一绘制 1px 单层外框 */
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-sheet[data-sheet-inset] [data-main-content-body]::before,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-inset-shell [data-side-panel-body]::before,
+html[data-ag-preset]:not([data-ag-preset="default"]) [data-main-content-body]::before {
+  box-shadow: none !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-sheet[data-sheet-inset] [data-main-content-body]::after,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-inset-shell [data-side-panel-body]::after,
+html[data-ag-preset]:not([data-ag-preset="default"]) [data-main-content-body]::after {
+  box-shadow: inset 0 0 0 1px var(--ag-card-edge) !important;
+}
+
+/* 恢复中缝拖拽条原生透明，消除通顶直通竖线与圆角冲突 */
+html[data-ag-preset]:not([data-ag-preset="default"]) .relative.flex.w-full.h-full.outline-none > div.flex-shrink-0.relative.z-30.w-\[1px\],
+html[data-ag-preset]:not([data-ag-preset="default"]) div.flex-shrink-0.relative.z-30.w-\[1px\] {
+  background-color: transparent !important;
+}
+
+/* 侧栏行选中与悬停统一映射 */
+html[data-ag-preset]:not([data-ag-preset="default"]) [data-testid="conversation-row-sidebar"][data-selected="true"],
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-sidebar-row[data-selected="true"],
+html[data-ag-preset]:not([data-ag-preset="default"]) .bg-sidebar [data-active="true"],
+html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] .agy-sidebar-row[data-selected="true"] {
+  --row-bg: var(--ag-bg-onyx-selected) !important;
+}
+
+/* 菜单、弹出层与对话框文字统一映射 */
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [role="menuitem"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] .agy-overlay-item,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay .agy-overlay-item,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [class*="truncate"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [class*="text-xs"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [class*="text-[13px]"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] span {
+  font-weight: 400 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ag-menu-ink) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [role="menuitem"] > span,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [role="menuitem"] span[class*="flex-1"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [role="menuitem"] span.truncate,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] .agy-overlay-item > span,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] .agy-overlay-item span[class*="flex-1"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] .agy-overlay-item span.truncate,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay .agy-overlay-item > span,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay .agy-overlay-item span[class*="flex-1"],
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay .agy-overlay-item span.truncate {
+  font-weight: 450 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ag-menu-ink) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [class*="font-medium"],
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] h2,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] h3,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] h4,
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay [class*="font-medium"] {
+  font-weight: 500 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ag-menu-ink-strong, var(--ag-menu-ink)) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="menu"] [class*="text-muted-foreground"],
+html[data-ag-preset]:not([data-ag-preset="default"]) .agy-overlay [class*="text-muted-foreground"] {
+  color: var(--ag-fg-muted) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="dialog"] h2,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="dialog"] h3 {
+  font-weight: 500 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ag-fg-primary) !important;
+}
+
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="dialog"] .agy-card span.text-sm,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="dialog"] [class*="agy-card"] span.text-sm,
+html[data-ag-preset]:not([data-ag-preset="default"]) [role="dialog"] [class*="divide-border"] span.text-sm {
+  font-weight: 450 !important;
+  letter-spacing: -0.01em !important;
+  color: var(--ag-fg-primary) !important;
+}
