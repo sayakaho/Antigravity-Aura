@@ -15,6 +15,7 @@ import type {
   QuotaWindowTransition
 } from '../types';
 import { formatLocalDateAndHourKeys } from '../shared/format';
+import { mergeAccountPlanDetails } from '../shared/account-display';
 
 export interface UserQuotaBucket {
   bucketId: string;
@@ -965,13 +966,23 @@ export class QuotaTracker {
     const changed = !prev || !sameEmail || prev.signature !== normalized.signature;
     const nextVersion = prev ? (changed ? prev.summaryVersion + 1 : prev.summaryVersion) : 1;
 
-    const mergedUserStatus =
+    const incomingUserStatus =
       normalized.userStatus?.userStatus?.planStatus?.planInfo?.planName ||
       normalized.userStatus?.userStatus?.userTier?.name
         ? normalized.userStatus
-        : sameEmail && prev?.userStatus
-          ? prev.userStatus
-          : normalized.userStatus;
+        : undefined;
+    let mergedUserStatus = incomingUserStatus;
+    if (sameEmail && prev?.userStatus) {
+      const mergedDetails = mergeAccountPlanDetails(
+        extractPlanDetailsFromUserStatus(prev.userStatus),
+        extractPlanDetailsFromUserStatus(incomingUserStatus)
+      );
+      if (mergedDetails) {
+        mergedUserStatus = buildUserStatusFromPlan(normalized.email, undefined, mergedDetails);
+      } else {
+        mergedUserStatus = prev.userStatus;
+      }
+    }
 
     this.ingestedSources.set(normalized.source, {
       source: normalized.source,
@@ -2659,7 +2670,10 @@ export class QuotaTracker {
     const existingGroupView = this.resolveGroupCalibrationView(existingRecord, effectiveGroupName);
     const groupRec: GroupCalibrationRecord = { ...existingGroupView };
 
-    const planDetails = planDetailsOverride || this.getLatestPlanDetails();
+    const planDetails = mergeAccountPlanDetails(
+      existingRecord?.planDetails,
+      planDetailsOverride || this.getLatestPlanDetails()
+    );
     if (planDetails) {
       record.planDetails = planDetails;
     }
@@ -2973,7 +2987,10 @@ export class QuotaTracker {
       if (updated5h || updated7d) {
         groupRec.lastUpdated = Date.now();
         this.syncGroupIntoRecord(record, groupKey, groupRec);
-        const planDetails = record.planDetails || resolvedPlanDetails;
+        const planDetails = mergeAccountPlanDetails(record.planDetails, resolvedPlanDetails);
+        if (planDetails) {
+          record.planDetails = planDetails;
+        }
         const { dateKey } = formatLocalDateAndHourKeys(new Date());
         this.upsertDailyHistory(record, {
           timestamp: record.lastUpdated,
@@ -2994,7 +3011,7 @@ export class QuotaTracker {
       }
     }
 
-    const planDetails = record?.planDetails || resolvedPlanDetails;
+    const planDetails = mergeAccountPlanDetails(record?.planDetails, resolvedPlanDetails);
     const isCalibrated = !!(
       groupRec.fiveHourTokens ||
       groupRec.sevenDayTokens ||

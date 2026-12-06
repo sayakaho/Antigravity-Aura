@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { sortAccountsForDisplay } from '../shared/account-display';
+import { resolveAccountPlanPresentation, sortAccountsForDisplay } from '../shared/account-display';
 import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type {
   AccountClientSource,
@@ -27,6 +27,7 @@ export interface SavedAccountProfile {
   avatarUrl?: string;
   isPro?: boolean;
   planName?: string;
+  userTierName?: string;
   savedAt: number;
   lastUsedAt: number;
   keychainPayload: string;
@@ -160,8 +161,11 @@ export class AccountVault {
     return this.runtimeSource;
   }
 
-  public loadCalibratedPlans(): Record<string, { isPro: boolean; planName: string }> {
-    const plans: Record<string, { isPro: boolean; planName: string }> = {};
+  public loadCalibratedPlans(): Record<
+    string,
+    { isPro: boolean; planName: string; userTierName?: string }
+  > {
+    const plans: Record<string, { isPro: boolean; planName: string; userTierName?: string }> = {};
     const candidatePaths = [
       path.join(this.storageDir, 'quota_calibration.json'),
       path.join(path.dirname(this.storageDir), 'quota_calibration.json')
@@ -176,12 +180,27 @@ export class AccountVault {
             for (const [email, info] of Object.entries(data)) {
               const rec = info as any;
               const details = rec?.planDetails;
-              const planStr = String(details?.planName || details?.userTierName || rec?.userTier || '').toLowerCase();
-              const isPro = planStr.includes('pro') || planStr.includes('ultra') || planStr.includes('teams_tier_pro');
-              if (isPro) {
+              const userTierName =
+                typeof details?.userTierName === 'string' && details.userTierName.trim()
+                  ? details.userTierName.trim()
+                  : typeof rec?.userTier === 'string' && rec.userTier.trim()
+                    ? rec.userTier.trim()
+                    : undefined;
+              const rawPlanName =
+                typeof details?.planName === 'string' && details.planName.trim()
+                  ? details.planName.trim()
+                  : undefined;
+              const resolved = resolveAccountPlanPresentation({
+                planName: rawPlanName,
+                userTierName,
+                userTierId: details?.userTierId,
+                teamsTier: details?.teamsTier
+              });
+              if (resolved.isPro || userTierName || rawPlanName) {
                 plans[email.toLowerCase()] = {
-                  isPro: true,
-                  planName: details?.planName || 'Pro'
+                  isPro: resolved.isPro,
+                  planName: rawPlanName || (resolved.isPro ? 'Pro' : 'Free'),
+                  ...(userTierName ? { userTierName } : {})
                 };
               }
             }
@@ -325,6 +344,7 @@ export class AccountVault {
         avatarUrl: existing?.avatarUrl,
         isPro: existing?.isPro,
         planName: existing?.planName,
+        userTierName: existing?.userTierName,
         savedAt: existing ? existing.savedAt : now,
         lastUsedAt: now,
         keychainPayload: cred.payload
@@ -358,6 +378,7 @@ export class AccountVault {
       avatarUrl: existing?.avatarUrl,
       isPro: existing?.isPro,
       planName: existing?.planName,
+      userTierName: existing?.userTierName,
       savedAt: existing ? existing.savedAt : now,
       lastUsedAt: now,
       keychainPayload: current.payload
@@ -403,6 +424,10 @@ export class AccountVault {
           acc.planName = cal.planName;
           vaultMutated = true;
         }
+        if (cal.userTierName && acc.userTierName !== cal.userTierName) {
+          acc.userTierName = cal.userTierName;
+          vaultMutated = true;
+        }
       }
     }
 
@@ -428,6 +453,7 @@ export class AccountVault {
         avatarUrl: acc.avatarUrl,
         isPro: acc.isPro,
         planName: acc.planName,
+        ...(acc.userTierName ? { userTierName: acc.userTierName } : {}),
         savedAt: acc.savedAt,
         lastUsedAt: acc.lastUsedAt,
         isCurrent: Boolean(currentEmail && acc.email.toLowerCase() === currentEmail.toLowerCase()),
@@ -448,6 +474,7 @@ export class AccountVault {
           displayName: deriveDisplayName(activeEmail),
           isPro: cal?.isPro,
           planName: cal?.planName,
+          ...(cal?.userTierName ? { userTierName: cal.userTierName } : {}),
           savedAt: now,
           lastUsedAt: now,
           isCurrent: Boolean(
@@ -477,6 +504,7 @@ export class AccountVault {
     avatarUrl?: string;
     isPro?: boolean;
     planName?: string;
+    userTierName?: string;
   }): boolean {
     if (!profile.email) return false;
     const trimmed = profile.email.trim();
@@ -511,6 +539,10 @@ export class AccountVault {
       }
       if (profile.planName && profile.planName !== target.planName) {
         target.planName = profile.planName;
+        changed = true;
+      }
+      if (profile.userTierName && profile.userTierName !== target.userTierName) {
+        target.userTierName = profile.userTierName;
         changed = true;
       }
       if (changed) {

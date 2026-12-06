@@ -1,3 +1,4 @@
+import { resolveAccountPlanPresentation } from '../shared/account-display';
 import type { AccountQuotaCapacity, AccountQuotaDTO, AccountTokenStat } from '../types';
 import type { AccountVault, AccountVaultListResult } from './account-vault';
 import type { GlobalAnalyticsEngine } from './analytics-engine';
@@ -17,7 +18,10 @@ export function toCompactAccountQuota(cap?: AccountQuotaCapacity): AccountQuotaD
     weeklyFraction: cap.weeklyFraction,
     activeGroupId: cap.activeGroupId,
     status: cap.status,
-    planName: cap.planName
+    planName: cap.planName,
+    ...(cap.planDetails?.userTierName || cap.userTier
+      ? { userTierName: cap.planDetails?.userTierName || cap.userTier }
+      : {})
   };
 }
 
@@ -106,16 +110,26 @@ export function enrichAccountsWithQuota(
           );
     const quota = toCompactAccountQuota(cap);
     const resolvedPlanName = acc.planName || cap?.planName;
+    const resolvedUserTierName =
+      acc.userTierName || cap?.planDetails?.userTierName || cap?.userTier;
+    const resolvedPlan = resolveAccountPlanPresentation({
+      isPro: acc.isPro,
+      planName: resolvedPlanName,
+      userTierName: resolvedUserTierName,
+      userTierId: cap?.planDetails?.userTierId,
+      teamsTier: cap?.planDetails?.teamsTier
+    });
     const resolvedIsPro =
       acc.isPro !== undefined
         ? acc.isPro
-        : resolvedPlanName
-          ? /pro|ultra|teams_tier_pro/i.test(resolvedPlanName)
+        : resolvedPlanName || resolvedUserTierName
+          ? resolvedPlan.isPro
           : undefined;
 
     return {
       ...acc,
       ...(resolvedPlanName ? { planName: resolvedPlanName } : {}),
+      ...(resolvedUserTierName ? { userTierName: resolvedUserTierName } : {}),
       ...(resolvedIsPro !== undefined ? { isPro: resolvedIsPro } : {}),
       ...(quota ? { quota } : {})
     };

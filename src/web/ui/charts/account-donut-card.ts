@@ -1,6 +1,9 @@
 import { css, html, LitElement } from 'lit';
 import type { OverviewScopeMode } from '../../../shared/analytics';
-import { estimateQuotaBucketCost } from '../../../shared/account-display';
+import {
+  estimateQuotaBucketCost,
+  resolveAccountPlanPresentation
+} from '../../../shared/account-display';
 import { getAccountColor } from '../../../shared/catalog';
 import { formatCompactNumber, formatFullNumber } from '../../../shared/format';
 import type { AccountQuotaCapacity, AccountTokenStat } from '../../../types';
@@ -116,6 +119,15 @@ export class AuraAccountDonutCardElement extends LitElement {
         color: var(--md-sys-color-on-secondary-container);
         border-color: transparent;
       }
+      .info-pill.plan.trial {
+        background: color-mix(in srgb, var(--md-sys-color-tertiary-container, #fed7aa) 78%, transparent);
+        color: var(--md-sys-color-on-tertiary-container, #9a3412);
+        border-color: color-mix(in srgb, var(--md-sys-color-tertiary, #f97316) 40%, transparent);
+      }
+      .info-pill.plan.ultra {
+        background: color-mix(in srgb, var(--md-sys-color-primary-container) 82%, transparent);
+        color: var(--md-sys-color-on-primary-container);
+      }
       .info-pill.calibrating {
         opacity: 0.78;
         font-style: italic;
@@ -212,33 +224,53 @@ export class AuraAccountDonutCardElement extends LitElement {
 
     if (t.kind === 'plan') {
       const p = t.account.planDetails || t.account.quotaCapacity?.planDetails;
-      if (!p?.planName) return null;
+      const tierName = p?.userTierName || t.account.userTier || t.account.quotaCapacity?.userTier;
+      const planName = p?.planName || t.account.planName || t.account.quotaCapacity?.planName;
+      if (!planName && !tierName) return null;
+      const planInfo = resolveAccountPlanPresentation({
+        planName,
+        userTierName: p?.userTierName || tierName,
+        userTierId: p?.userTierId,
+        teamsTier: p?.teamsTier
+      });
       return html`
         <div class="tip-head">
           <span>Account Subscription</span>
-          <span>${p.planName}</span>
+          <span>${planInfo.fullTierName}</span>
         </div>
-        <div class="tip-row">
-          <span class="tip-k">Teams Tier</span>
-          <span class="tip-v">${p.teamsTier || 'TEAMS_TIER_PRO'}</span>
-        </div>
-        <div class="tip-row">
-          <span class="tip-k">Monthly Prompt Credits</span>
-          <span class="tip-v">
-            ${typeof p.monthlyPromptCredits === 'number'
-              ? formatFullNumber(p.monthlyPromptCredits)
-              : '50,000'}
-          </span>
-        </div>
-        <div class="tip-row">
-          <span class="tip-k">Monthly Flow Credits</span>
-          <span class="tip-v">
-            ${typeof p.monthlyFlowCredits === 'number'
-              ? formatFullNumber(p.monthlyFlowCredits)
-              : '150,000'}
-          </span>
-        </div>
-        <div class="tip-foot">Tier ID: ${p.userTierId || 'g1-pro-tier'}</div>
+        ${planName
+          ? html`
+              <div class="tip-row">
+                <span class="tip-k">Plan</span>
+                <span class="tip-v">${planName}</span>
+              </div>
+            `
+          : null}
+        ${p?.teamsTier
+          ? html`
+              <div class="tip-row">
+                <span class="tip-k">Teams Tier</span>
+                <span class="tip-v">${p.teamsTier}</span>
+              </div>
+            `
+          : null}
+        ${typeof p?.monthlyPromptCredits === 'number'
+          ? html`
+              <div class="tip-row">
+                <span class="tip-k">Monthly Prompt Credits</span>
+                <span class="tip-v">${formatFullNumber(p.monthlyPromptCredits)}</span>
+              </div>
+            `
+          : null}
+        ${typeof p?.monthlyFlowCredits === 'number'
+          ? html`
+              <div class="tip-row">
+                <span class="tip-k">Monthly Flow Credits</span>
+                <span class="tip-v">${formatFullNumber(p.monthlyFlowCredits)}</span>
+              </div>
+            `
+          : null}
+        ${p?.userTierId ? html`<div class="tip-foot">Tier ID: ${p.userTierId}</div>` : null}
       `;
     }
 
@@ -302,23 +334,42 @@ export class AuraAccountDonutCardElement extends LitElement {
   private renderAccountMetaPills(a: AccountTokenStat) {
     const plan = a.planDetails || a.quotaCapacity?.planDetails;
     const cap = a.quotaCapacity;
-    if (!plan?.planName && !cap) return null;
+    const rawPlanName = plan?.planName || a.planName || cap?.planName;
+    const rawTierName = plan?.userTierName || a.userTier || cap?.userTier;
+    if (!rawPlanName && !rawTierName && !cap) return null;
+
+    const planInfo = resolveAccountPlanPresentation({
+      planName: rawPlanName,
+      userTierName: rawTierName,
+      userTierId: plan?.userTierId,
+      teamsTier: plan?.teamsTier
+    });
+    const hasPlanBadge = Boolean(rawPlanName || rawTierName) && Boolean(planInfo.badgeLabel);
+    const planPillClass = [
+      'info-pill',
+      'plan',
+      planInfo.isTrial ? 'trial' : '',
+      planInfo.isUltra ? 'ultra' : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
 
     const cost5h = cap ? estimateQuotaBucketCost(cap.fiveHourCost, cap.fiveHourTokens) : undefined;
     const cost7d = cap ? estimateQuotaBucketCost(cap.sevenDayCost, cap.sevenDayTokens) : undefined;
 
     return html`
-      ${plan?.planName
+      ${hasPlanBadge
         ? html`
             <button
               type="button"
-              class="info-pill plan"
+              class="${planPillClass}"
+              title="${planInfo.fullTierName}"
               @mouseenter=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
               @mouseleave=${() => this.hideRichTip()}
               @focus=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
               @blur=${() => this.hideRichTip()}
             >
-              ${plan.planName}
+              ${planInfo.badgeLabel}
             </button>
           `
         : null}

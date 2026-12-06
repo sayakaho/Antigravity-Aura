@@ -184,6 +184,7 @@ export interface AccountQuotaDTO {
   activeGroupId?: string;
   status: 'calibrated' | 'calibrating';
   planName?: string;
+  userTierName?: string;
 }
 
 export interface CliStatusLineQuotaEntry {
@@ -280,6 +281,7 @@ export interface AccountItemDTO {
   avatarUrl?: string;
   isPro?: boolean;
   planName?: string;
+  userTierName?: string;
   savedAt: number;
   lastUsedAt: number;
   isCurrent: boolean;

@@ -182,7 +182,8 @@ describe('AccountVault Unit Tests', () => {
       displayName: '徒町小鈴',
       avatarUrl: 'data:image/jpeg;base64,mockdata',
       isPro: true,
-      planName: 'Pro'
+      planName: 'Pro',
+      userTierName: 'Google AI Pro · Trial'
     });
 
     expect(changed).toBe(true);
@@ -192,6 +193,7 @@ describe('AccountVault Unit Tests', () => {
     expect(accounts[0].avatarUrl).toBe('data:image/jpeg;base64,mockdata');
     expect(accounts[0].isPro).toBe(true);
     expect(accounts[0].planName).toBe('Pro');
+    expect(accounts[0].userTierName).toBe('Google AI Pro · Trial');
   });
 
   test('tracks isolated App and CLI accounts via cli.log and supports targeted/both switching', () => {
@@ -655,5 +657,54 @@ describe('AccountVault Unit Tests', () => {
 
     expect(calls).toBe(2);
     expect(enriched.accounts[0].quota?.fiveHourFraction).toBe(0.42);
+  });
+
+  test('loadCalibratedPlans and enrichAccountsWithQuota propagate userTierName', () => {
+    fs.writeFileSync(
+      path.join(tempDir, 'quota_calibration.json'),
+      JSON.stringify({
+        'trial@example.com': {
+          planDetails: {
+            planName: 'Pro',
+            teamsTier: 'TEAMS_TIER_PRO',
+            userTierId: 'g1-pro-tier',
+            userTierName: 'Google AI Pro · Trial'
+          }
+        }
+      })
+    );
+
+    const vault = new AccountVault({
+      storageDir: tempDir,
+      appStoragePath: fakeAppStoragePath,
+      platform: 'linux'
+    });
+    const plans = vault.loadCalibratedPlans();
+    expect(plans['trial@example.com']).toEqual({
+      isPro: true,
+      planName: 'Pro',
+      userTierName: 'Google AI Pro · Trial'
+    });
+
+    const qt = new QuotaTracker({ storageDir: tempDir, disableLocalLsFetch: true });
+    const mockEngine = {
+      getGlobalOverview: () => ({ accountDistribution: [] }),
+      getQuotaTracker: () => qt
+    } as any;
+
+    const enriched = enrichAccountsWithQuota(
+      {
+        currentEmail: 'trial@example.com',
+        appCurrentEmail: 'trial@example.com',
+        cliCurrentEmail: null,
+        runtimeSource: 'app',
+        accounts: [{ email: 'trial@example.com', savedAt: 1, lastUsedAt: 2, isCurrent: true }]
+      },
+      mockEngine
+    );
+    expect(enriched.accounts[0].isPro).toBe(true);
+    expect(enriched.accounts[0].planName).toBe('Pro');
+    expect(enriched.accounts[0].userTierName).toBe('Google AI Pro · Trial');
+    expect(enriched.accounts[0].quota?.userTierName).toBe('Google AI Pro · Trial');
   });
 });

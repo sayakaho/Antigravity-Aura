@@ -837,7 +837,8 @@ export class CdpManager {
                     await this.syncAccounts();
                   }
                 } else if (actionPayload.action === 'list') {
-                  await this.syncAccounts(target.id, { refreshQuota: true });
+                  await this.syncAccounts(target.id, { refreshQuota: false });
+                  void this.syncAccounts(target.id, { refreshQuota: true });
                 }
               } catch (actErr) {
                 console.warn('[CdpManager] Failed to handle __ag_account_action:', actErr);

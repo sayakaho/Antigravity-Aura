@@ -5,7 +5,11 @@
  * paired with a Material Design 3 Google One style account switching popover.
  */
 
-import { estimateQuotaBucketCost, sortAccountsForDisplay } from '../shared/account-display';
+import {
+  estimateQuotaBucketCost,
+  resolveAccountPlanPresentation,
+  sortAccountsForDisplay
+} from '../shared/account-display';
 import { formatCompactNumber } from '../shared/format';
 import type {
   AccountClientSource,
@@ -27,6 +31,7 @@ export interface ExtractedUserProfile {
   avatarUrl: string;
   isPro: boolean;
   planName: string;
+  userTierName?: string;
 }
 
 const AVATAR_PALETTES = [
@@ -85,6 +90,56 @@ let cachedLiveProfile: ExtractedUserProfile | null = null;
 let isPopoverOpen = false;
 let isSwitching = false;
 let runtimePlatform = 'darwin';
+let lastListRequestMs = 0;
+let boundElementsThisLifecycle = new WeakSet<EventTarget>();
+
+const LIST_REFRESH_THROTTLE_MS = 5000;
+
+function getOrCreateBridgeAbortSignal(): AbortSignal | undefined {
+  if (typeof AbortController === 'undefined') return undefined;
+  const win = window as any;
+  if (!win.__ag_account_abort_ctrl || win.__ag_account_abort_ctrl.signal?.aborted) {
+    win.__ag_account_abort_ctrl = new AbortController();
+  }
+  return win.__ag_account_abort_ctrl.signal as AbortSignal;
+}
+
+function resetBridgeAbortController(): AbortSignal | undefined {
+  boundElementsThisLifecycle = new WeakSet<EventTarget>();
+  if (typeof AbortController === 'undefined') return undefined;
+  const win = window as any;
+  try {
+    win.__ag_account_abort_ctrl?.abort();
+  } catch {}
+  const next = new AbortController();
+  win.__ag_account_abort_ctrl = next;
+  return next.signal;
+}
+
+function isPopoverCurrentlyOpen(): boolean {
+  const popover =
+    typeof document !== 'undefined' ? document.getElementById('ag-gaccount-popover') : null;
+  if (popover) {
+    return popover.style.display !== 'none' && popover.dataset.open !== '0';
+  }
+  return isPopoverOpen;
+}
+
+function isEventInsideAccountUi(e: Event): boolean {
+  if (typeof e.composedPath === 'function') {
+    const path = e.composedPath();
+    for (let i = 0; i < path.length; i++) {
+      const node = path[i] as HTMLElement | undefined;
+      if (node && (node.id === 'ag-gaccount-popover' || node.id === 'ag-sidebar-account-btn')) {
+        return true;
+      }
+    }
+  }
+  const rawTarget = e.target as Node | null;
+  const el =
+    rawTarget && rawTarget.nodeType === 3 ? rawTarget.parentElement : (rawTarget as Element | null);
+  return Boolean(el?.closest?.('#ag-gaccount-popover, #ag-sidebar-account-btn'));
+}
 
 export function isAccountSwitchingSupported(
   vault: AccountsVaultPayload = getLatestVault()
@@ -133,16 +188,25 @@ export function extractUserStatus(): ExtractedUserProfile | null {
         if (s.memoizedState && typeof s.memoizedState === 'object') {
           const ms = s.memoizedState;
           if (ms.email && typeof ms.email === 'string' && ms.email.includes('@')) {
-            const isPro = Boolean(
-              (ms.userTier?.id && !String(ms.userTier.id).toLowerCase().includes('free')) ||
-              (ms.planStatus?.planInfo?.planName && String(ms.planStatus.planInfo.planName).toLowerCase() !== 'free')
-            );
+            const rawPlanName = ms.planStatus?.planInfo?.planName
+              ? String(ms.planStatus.planInfo.planName).trim()
+              : '';
+            const rawUserTierName = ms.userTier?.name ? String(ms.userTier.name).trim() : '';
+            const resolved = resolveAccountPlanPresentation({
+              planName: rawPlanName,
+              userTierName: rawUserTierName,
+              userTierId: ms.userTier?.id ? String(ms.userTier.id) : undefined,
+              teamsTier: ms.planStatus?.planInfo?.teamsTier
+                ? String(ms.planStatus.planInfo.teamsTier)
+                : undefined
+            });
             return {
               name: ms.name ? String(ms.name).trim() : '',
               email: String(ms.email).trim(),
               avatarUrl: ms.profilePictureUrl ? String(ms.profilePictureUrl) : '',
-              isPro,
-              planName: ms.planStatus?.planInfo?.planName ? String(ms.planStatus.planInfo.planName) : (isPro ? 'Pro' : 'Free')
+              isPro: resolved.isPro,
+              planName: rawPlanName || (resolved.isPro ? 'Pro' : 'Free'),
+              ...(rawUserTierName ? { userTierName: rawUserTierName } : {})
             };
           }
         }
@@ -177,7 +241,8 @@ export function probeAndSyncProfile(): void {
     prev.name !== profile.name ||
     prev.avatarUrl !== profile.avatarUrl ||
     prev.isPro !== profile.isPro ||
-    prev.planName !== profile.planName
+    prev.planName !== profile.planName ||
+    prev.userTierName !== profile.userTierName
   ) {
     cachedLiveProfile = profile;
     sendAccountAction('sync_profile', {
@@ -186,11 +251,32 @@ export function probeAndSyncProfile(): void {
         displayName: profile.name,
         avatarUrl: profile.avatarUrl,
         isPro: profile.isPro,
-        planName: profile.planName
+        planName: profile.planName,
+        ...(profile.userTierName ? { userTierName: profile.userTierName } : {})
       }
     });
     renderSidebarAccountBar();
   }
+}
+
+function bindAvatarImageHandlers(root: ParentNode | null | undefined): void {
+  if (!root || typeof (root as any).querySelectorAll !== 'function') return;
+  const imgs = root.querySelectorAll('.ag-avatar-img') as NodeListOf<HTMLImageElement>;
+  imgs.forEach((img) => {
+    if (img.complete && img.naturalWidth === 0) {
+      img.style.display = 'none';
+      return;
+    }
+    if (boundElementsThisLifecycle.has(img)) return;
+    boundElementsThisLifecycle.add(img);
+    img.addEventListener(
+      'error',
+      () => {
+        img.style.display = 'none';
+      },
+      { once: true }
+    );
+  });
 }
 
 function renderAvatarHtml(
@@ -208,15 +294,19 @@ function renderAvatarHtml(
     const safeUrl = escapeHtml(avatarUrl);
     return `
       <div class="${wrapClass}">
-        <img class="ag-avatar-img" src="${safeUrl}" alt="" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" />
-        <div class="ag-avatar-fallback" style="display:none;background:${bg};">${escapeHtml(initial)}</div>
+        <div class="ag-avatar-inner">
+          <div class="ag-avatar-fallback" style="background:${bg};">${escapeHtml(initial)}</div>
+          <img class="ag-avatar-img" src="${safeUrl}" alt="" decoding="async" />
+        </div>
       </div>
     `;
   }
 
   return `
     <div class="${wrapClass}">
-      <div class="ag-avatar-fallback" style="background:${bg};">${escapeHtml(initial)}</div>
+      <div class="ag-avatar-inner">
+        <div class="ag-avatar-fallback" style="background:${bg};">${escapeHtml(initial)}</div>
+      </div>
     </div>
   `;
 }
@@ -227,6 +317,7 @@ export function resolveActiveDisplayAccount(): {
   avatarUrl: string;
   isPro: boolean;
   planName: string;
+  userTierName?: string;
 } {
   const vault = getLatestVault();
   const currentEmail = vault.currentEmail || '';
@@ -246,12 +337,14 @@ export function resolveActiveDisplayAccount(): {
     const avatarUrl = live.avatarUrl || acc?.avatarUrl || '';
     const isPro = live.isPro !== undefined ? live.isPro : Boolean(acc?.isPro);
     const planName = live.planName || acc?.planName || (isPro ? 'Pro' : 'Free');
+    const userTierName = live.userTierName || acc?.userTierName || acc?.quota?.userTierName;
     return {
       email: live.email,
       displayName,
       avatarUrl,
       isPro,
-      planName
+      planName,
+      ...(userTierName ? { userTierName } : {})
     };
   }
 
@@ -263,13 +356,15 @@ export function resolveActiveDisplayAccount(): {
   const avatarUrl = currentAcc?.avatarUrl || '';
   const isPro = Boolean(currentAcc?.isPro);
   const planName = currentAcc?.planName || (isPro ? 'Pro' : 'Free');
+  const userTierName = currentAcc?.userTierName || currentAcc?.quota?.userTierName;
 
   return {
     email: currentEmail,
     displayName,
     avatarUrl,
     isPro,
-    planName
+    planName,
+    ...(userTierName ? { userTierName } : {})
   };
 }
 
@@ -278,34 +373,52 @@ function renderSidebarAccountBar(): void {
   if (!btn) return;
 
   const active = resolveActiveDisplayAccount();
+  const textSig = `${active.displayName}\n${active.email}`;
+  if (btn.dataset?.textSig !== textSig) {
+    if (btn.dataset) btn.dataset.textSig = textSig;
+    btn.setAttribute('aria-label', `Google Account: ${active.displayName} (${active.email || 'Not logged in'})`);
+    btn.title = `Google Account: ${active.displayName} (${active.email || 'Not logged in'})`;
 
-  btn.setAttribute('aria-label', `Google Account: ${active.displayName} (${active.email || 'Not logged in'})`);
-  btn.title = `Google Account: ${active.displayName} (${active.email || 'Not logged in'})`;
+    const nameEl = btn.querySelector('.ag-sidebar-account-name');
+    if (nameEl) {
+      nameEl.textContent = active.displayName;
+    }
 
-  const avatarContainer = btn.querySelector('.ag-sidebar-avatar-slot');
-  if (avatarContainer) {
+    const emailEl = btn.querySelector('.ag-sidebar-account-email');
+    if (emailEl) {
+      emailEl.textContent = active.email || 'Not logged in';
+    }
+  }
+
+  const avatarContainer = btn.querySelector('.ag-sidebar-avatar-slot') as HTMLElement | null;
+  const avatarSig = `${active.email}|${active.isPro ? 1 : 0}|${active.avatarUrl}`;
+  if (avatarContainer && avatarContainer.dataset?.avatarSig !== avatarSig) {
+    if (avatarContainer.dataset) avatarContainer.dataset.avatarSig = avatarSig;
     avatarContainer.innerHTML = renderAvatarHtml(active.avatarUrl, active.email, active.isPro, 'sidebar');
-  }
-
-  const nameEl = btn.querySelector('.ag-sidebar-account-name');
-  if (nameEl) {
-    nameEl.textContent = active.displayName;
-  }
-
-  const emailEl = btn.querySelector('.ag-sidebar-account-email');
-  if (emailEl) {
-    emailEl.textContent = active.email || 'Not logged in';
+    bindAvatarImageHandlers(avatarContainer);
   }
 }
 
 function renderItemTagsHtml(opts: {
   planLabel?: string;
+  planTitle?: string;
+  isTrialPlan?: boolean;
+  isUltraPlan?: boolean;
   clients?: AccountClientSource[];
   showReadOnlyTag?: boolean;
 }): string {
   const tags: string[] = [];
   if (opts.planLabel) {
-    tags.push(`<span class="ag-gaccount-client-tag ag-client-plan">${escapeHtml(opts.planLabel)}</span>`);
+    const planClasses = [
+      'ag-gaccount-client-tag',
+      'ag-client-plan',
+      opts.isTrialPlan ? 'ag-client-plan-trial' : '',
+      opts.isUltraPlan ? 'ag-client-plan-ultra' : ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const titleAttr = opts.planTitle ? ` title="${escapeHtml(opts.planTitle)}"` : '';
+    tags.push(`<span class="${planClasses}"${titleAttr}>${escapeHtml(opts.planLabel)}</span>`);
   }
   if (opts.clients && opts.clients.length > 0) {
     for (const c of opts.clients) {
@@ -434,9 +547,62 @@ export function renderAccountQuotaHtml(quota?: AccountQuotaDTO, isLiveAccount = 
   return `<div class="ag-gaccount-quota-row">${chip5h}${chip7d}</div>`;
 }
 
-function renderPopoverContent(): void {
+function buildPopoverRenderSignature(
+  vault: AccountsVaultPayload,
+  active: ReturnType<typeof resolveActiveDisplayAccount>,
+  sortedAccounts: AccountItemDTO[],
+  switchingSupported: boolean
+): string {
+  const head = [
+    switchingSupported ? 1 : 0,
+    vault.appCurrentEmail || '',
+    vault.cliCurrentEmail || '',
+    active.email,
+    active.displayName,
+    active.avatarUrl,
+    active.isPro ? 1 : 0,
+    active.planName,
+    active.userTierName || ''
+  ].join('|');
+  const rows = sortedAccounts.map((acc) => {
+    const q = acc.quota;
+    const qSig = q
+      ? [
+          q.status,
+          q.activeGroupId || '',
+          q.fiveHourFraction ?? '',
+          q.weeklyFraction ?? '',
+          q.fiveHourCost ?? '',
+          q.sevenDayCost ?? '',
+          q.fiveHourUsedCost ?? '',
+          q.sevenDayUsedCost ?? '',
+          q.fiveHourTokens ?? '',
+          q.sevenDayTokens ?? '',
+          q.fiveHourUsed ?? '',
+          q.sevenDayUsed ?? '',
+          q.planName || '',
+          q.userTierName || ''
+        ].join(':')
+      : '';
+    return [
+      acc.email,
+      acc.displayName || '',
+      acc.avatarUrl || '',
+      acc.isPro ? 1 : 0,
+      acc.planName || '',
+      acc.userTierName || '',
+      acc.hasCredential !== false ? 1 : 0,
+      (acc.activeClients || []).join(','),
+      qSig
+    ].join('|');
+  });
+  return `${head}||${rows.join(';')}`;
+}
+
+function renderPopoverContent(force = false): void {
   const popover = document.getElementById('ag-gaccount-popover');
   if (!popover) return;
+  if (!force && !isPopoverCurrentlyOpen()) return;
 
   const listEl = document.getElementById('ag-gaccount-list');
   if (!listEl) return;
@@ -456,6 +622,14 @@ function renderPopoverContent(): void {
     vault.appCurrentEmail || active.email,
     vault.cliCurrentEmail
   );
+
+  const nextSig = buildPopoverRenderSignature(vault, active, sortedAccounts, switchingSupported);
+  if (!force && listEl.dataset?.renderSig === nextSig) {
+    return;
+  }
+  if (listEl.dataset) {
+    listEl.dataset.renderSig = nextSig;
+  }
 
   if (sortedAccounts.length === 0) {
     listEl.innerHTML = switchingSupported
@@ -492,10 +666,14 @@ function renderPopoverContent(): void {
       );
       const name = (useLiveOverride ? active.displayName : '') || acc.displayName || deriveDisplayName(acc.email);
       const avatarUrl = (useLiveOverride ? active.avatarUrl : '') || acc.avatarUrl;
-      const isAccountPro = useLiveOverride ? Boolean(active.isPro || acc.isPro) : Boolean(acc.isPro);
-      const planLabel = isAccountPro
-        ? (useLiveOverride ? active.planName : '') || acc.planName || acc.quota?.planName || 'Pro'
-        : '';
+      const planInfo = resolveAccountPlanPresentation({
+        isPro: useLiveOverride ? Boolean(active.isPro || acc.isPro) : Boolean(acc.isPro),
+        planName: (useLiveOverride ? active.planName : '') || acc.planName || acc.quota?.planName,
+        userTierName:
+          (useLiveOverride ? active.userTierName : '') || acc.userTierName || acc.quota?.userTierName
+      });
+      const isAccountPro = planInfo.isPro;
+      const planLabel = isAccountPro ? planInfo.badgeLabel : '';
 
       const safeEmail = escapeHtml(acc.email);
       const safeName = escapeHtml(name);
@@ -505,6 +683,9 @@ function renderPopoverContent(): void {
       const avatarHtml = renderAvatarHtml(avatarUrl, acc.email, isAccountPro, 'item');
       const tagsHtml = renderItemTagsHtml({
         planLabel,
+        planTitle: planInfo.fullTierName,
+        isTrialPlan: planInfo.isTrial,
+        isUltraPlan: planInfo.isUltra,
         clients: effectiveClients,
         showReadOnlyTag: switchingSupported && !hasCredential
       });
@@ -547,34 +728,7 @@ function renderPopoverContent(): void {
     })
     .join('');
 
-  if (!switchingSupported) {
-    return;
-  }
-
-  // Bind click for switching
-  listEl.querySelectorAll('.ag-gaccount-item').forEach((item) => {
-    item.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest('.ag-gaccount-item-del-btn')) return;
-      if (item.getAttribute('data-is-app-active') === '1') return;
-      if (item.getAttribute('data-has-cred') !== '1') return;
-      const email = item.getAttribute('data-email');
-      if (email && !isSwitching) {
-        triggerSwitchAccount(email);
-      }
-    });
-  });
-
-  // Bind click for deleting
-  listEl.querySelectorAll('.ag-gaccount-item-del-btn').forEach((btn) => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const email = btn.getAttribute('data-del-email');
-      if (email) {
-        sendAccountAction('delete', email);
-      }
-    });
-  });
+  bindAvatarImageHandlers(listEl);
 }
 
 function triggerSwitchAccount(email: string, target?: AccountClientSource | 'both'): void {
@@ -623,41 +777,134 @@ function hideSwitchLoadingOverlay(): void {
   }
 }
 
-function openPopover(): void {
+export function openPopover(): void {
   const popover = document.getElementById('ag-gaccount-popover');
   const triggerBtn = document.getElementById('ag-sidebar-account-btn');
   if (!popover || !triggerBtn) return;
 
   isPopoverOpen = true;
+  if (popover.dataset) popover.dataset.open = '1';
   if (!isSwitching) {
     hideSwitchLoadingOverlay();
     setPopoverFooterTip(getDefaultFooterTip(), false);
   }
   triggerBtn.setAttribute('aria-expanded', 'true');
-  sendAccountAction('list');
-  renderPopoverContent();
   popover.style.display = 'flex';
+  renderPopoverContent();
+
+  const now = Date.now();
+  if (now - lastListRequestMs > LIST_REFRESH_THROTTLE_MS || getLatestVault().accounts.length === 0) {
+    lastListRequestMs = now;
+    sendAccountAction('list');
+  }
 }
 
-function closePopover(): void {
+export function closePopover(): void {
   const popover = document.getElementById('ag-gaccount-popover');
   const triggerBtn = document.getElementById('ag-sidebar-account-btn');
-  if (!popover || !triggerBtn) return;
-
   isPopoverOpen = false;
-  triggerBtn.setAttribute('aria-expanded', 'false');
-  popover.style.display = 'none';
+  if (popover) {
+    if (popover.dataset) popover.dataset.open = '0';
+    popover.style.display = 'none';
+  }
+  if (triggerBtn) {
+    triggerBtn.setAttribute('aria-expanded', 'false');
+  }
 }
 
 function togglePopover(): void {
-  if (isPopoverOpen) {
+  if (isPopoverCurrentlyOpen()) {
     closePopover();
   } else {
     openPopover();
   }
 }
 
-function ensurePopoverDom(): void {
+function bindDocumentDismissListeners(signal?: AbortSignal): void {
+  const docTarget = document as any;
+  if (boundElementsThisLifecycle.has(docTarget)) return;
+  boundElementsThisLifecycle.add(docTarget);
+
+  const onOutsideEvent = (e: Event) => {
+    if (!isPopoverCurrentlyOpen()) return;
+    if (!isEventInsideAccountUi(e)) {
+      closePopover();
+    }
+  };
+
+  const listenerOpts = signal ? { capture: true, signal } : { capture: true };
+  document.addEventListener('pointerdown', onOutsideEvent, listenerOpts);
+  document.addEventListener('click', onOutsideEvent, listenerOpts);
+  document.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isPopoverCurrentlyOpen()) {
+        closePopover();
+      }
+    },
+    listenerOpts
+  );
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener(
+      'blur',
+      () => {
+        if (isPopoverCurrentlyOpen()) {
+          closePopover();
+        }
+      },
+      signal ? { signal } : undefined
+    );
+  }
+}
+
+function bindPopoverDelegatedListeners(popover: HTMLElement, signal?: AbortSignal): void {
+  const listenerOpts = signal ? { signal } : undefined;
+  const closeBtn = popover.querySelector('#ag-gaccount-close-btn') as HTMLElement | null;
+  if (closeBtn && !boundElementsThisLifecycle.has(closeBtn)) {
+    boundElementsThisLifecycle.add(closeBtn);
+    closeBtn.addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        closePopover();
+      },
+      listenerOpts
+    );
+  }
+
+  const listEl = popover.querySelector('#ag-gaccount-list') as HTMLElement | null;
+  if (listEl && !boundElementsThisLifecycle.has(listEl)) {
+    boundElementsThisLifecycle.add(listEl);
+    listEl.addEventListener(
+      'click',
+      (e) => {
+        if (!isAccountSwitchingSupported()) return;
+        const target = e.target as HTMLElement | null;
+        const delBtn = target?.closest?.('.ag-gaccount-item-del-btn') as HTMLElement | null;
+        if (delBtn) {
+          e.stopPropagation();
+          const email = delBtn.getAttribute('data-del-email');
+          if (email) {
+            sendAccountAction('delete', email);
+          }
+          return;
+        }
+        const item = target?.closest?.('.ag-gaccount-item') as HTMLElement | null;
+        if (!item) return;
+        if (item.getAttribute('data-is-app-active') === '1') return;
+        if (item.getAttribute('data-has-cred') !== '1') return;
+        const email = item.getAttribute('data-email');
+        if (email && !isSwitching) {
+          triggerSwitchAccount(email);
+        }
+      },
+      listenerOpts
+    );
+  }
+}
+
+function ensurePopoverDom(signal?: AbortSignal): void {
   const existing = document.getElementById('ag-gaccount-popover');
   // Re-create if outdated DOM structure (e.g. still has fixed active card or sync banner)
   if (
@@ -673,6 +920,9 @@ function ensurePopoverDom(): void {
   ) {
     existing.remove();
   } else if (existing) {
+    isPopoverOpen = existing.style.display !== 'none' && existing.dataset?.open !== '0';
+    bindPopoverDelegatedListeners(existing, signal);
+    bindDocumentDismissListeners(signal);
     return;
   }
 
@@ -680,6 +930,7 @@ function ensurePopoverDom(): void {
   popover.id = 'ag-gaccount-popover';
   popover.className = 'ag-gaccount-popover';
   popover.style.display = 'none';
+  if (popover.dataset) popover.dataset.open = '0';
 
   popover.innerHTML = `
     <div class="ag-gaccount-popover-header">
@@ -710,48 +961,21 @@ function ensurePopoverDom(): void {
   `;
 
   document.body.appendChild(popover);
-
-  document.getElementById('ag-gaccount-close-btn')?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    closePopover();
-  });
-
-
-
-  // Close on outside click & Escape (bind once globally across hot re-injections)
-  const win = window as any;
-  if (!win.__ag_gaccount_doc_listeners_bound) {
-    win.__ag_gaccount_doc_listeners_bound = true;
-    document.addEventListener('click', (e) => {
-      if (!isPopoverOpen) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        !target?.closest('#ag-gaccount-popover') &&
-        !target?.closest('#ag-sidebar-account-btn')
-      ) {
-        closePopover();
-      }
-    });
-
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && isPopoverOpen) {
-        closePopover();
-      }
-    });
-  }
+  bindPopoverDelegatedListeners(popover, signal);
+  bindDocumentDismissListeners(signal);
 }
 
 /**
  * Mounts the custom Account Card and minimizes the Settings button to a gear icon
  */
-export function mountSidebarAccountButton(): void {
+export function mountSidebarAccountButton(signal = getOrCreateBridgeAbortSignal()): void {
   const settingsBtn = document.querySelector('[data-testid="settings-button"]') as HTMLButtonElement | null;
   if (!settingsBtn) return;
 
   const parent = settingsBtn.parentElement;
   if (!parent) return;
 
-  ensurePopoverDom();
+  ensurePopoverDom(signal);
 
   // 1. Transform parent container to flex row
   parent.style.display = 'flex';
@@ -783,7 +1007,7 @@ export function mountSidebarAccountButton(): void {
     accountBtn.className = 'ag-sidebar-account-btn';
     accountBtn.setAttribute('type', 'button');
     accountBtn.setAttribute('aria-haspopup', 'true');
-    accountBtn.setAttribute('aria-expanded', 'false');
+    accountBtn.setAttribute('aria-expanded', isPopoverCurrentlyOpen() ? 'true' : 'false');
 
     accountBtn.innerHTML = `
       <div class="ag-sidebar-avatar-slot"></div>
@@ -793,19 +1017,30 @@ export function mountSidebarAccountButton(): void {
       </div>
     `;
 
-    accountBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      togglePopover();
-    });
-
     // Insert account card before the settings gear button
     parent.insertBefore(accountBtn, settingsBtn);
+  }
+
+  if (!boundElementsThisLifecycle.has(accountBtn)) {
+    boundElementsThisLifecycle.add(accountBtn);
+    accountBtn.addEventListener(
+      'click',
+      (e) => {
+        e.stopPropagation();
+        togglePopover();
+      },
+      signal ? { signal } : undefined
+    );
   }
 
   // Probe live profile from Fiber
   probeAndSyncProfile();
   renderSidebarAccountBar();
-  sendAccountAction('list');
+  const now = Date.now();
+  if (now - lastListRequestMs > LIST_REFRESH_THROTTLE_MS || getLatestVault().accounts.length === 0) {
+    lastListRequestMs = now;
+    sendAccountAction('list');
+  }
 }
 
 /**
@@ -813,6 +1048,7 @@ export function mountSidebarAccountButton(): void {
  */
 export function initHostAccountBridge(platform = 'darwin'): void {
   runtimePlatform = platform;
+  const signal = resetBridgeAbortController();
   const win = window as any;
   if (win.__ag_account_probe_interval) {
     clearInterval(win.__ag_account_probe_interval);
@@ -843,6 +1079,7 @@ export function initHostAccountBridge(platform = 'darwin'): void {
 
   win.__ag_render_accounts = (data: AccountsVaultPayload) => {
     if (data && Array.isArray(data.accounts)) {
+      lastListRequestMs = Date.now();
       if (
         cachedLiveProfile &&
         data.currentEmail &&
@@ -857,7 +1094,7 @@ export function initHostAccountBridge(platform = 'darwin'): void {
     }
   };
 
-  mountSidebarAccountButton();
+  mountSidebarAccountButton(signal);
 
   // Periodic subtle probe to catch profile changes / dynamic login transitions
   win.__ag_account_probe_interval = setInterval(() => {
@@ -867,6 +1104,7 @@ export function initHostAccountBridge(platform = 'darwin'): void {
 
   // Watch for sidebar DOM changes (e.g. navigation / React re-renders) with debounce
   const scheduleMountCheck = () => {
+    if (document.getElementById('ag-sidebar-account-btn')?.isConnected) return;
     if (win.__ag_account_bar_mount_timer) return;
     win.__ag_account_bar_mount_timer = setTimeout(() => {
       win.__ag_account_bar_mount_timer = null;
@@ -874,14 +1112,20 @@ export function initHostAccountBridge(platform = 'darwin'): void {
         !document.getElementById('ag-sidebar-account-btn') &&
         document.querySelector('[data-testid="settings-button"]')
       ) {
-        mountSidebarAccountButton();
+        mountSidebarAccountButton(signal);
       }
     }, 150);
   };
 
-  const observerTarget = document.querySelector('aside') || document.body;
+  const settingsEl = document.querySelector('[data-testid="settings-button"]');
+  const observerTarget =
+    settingsEl?.closest?.('aside') ||
+    settingsEl?.parentElement?.parentElement ||
+    document.querySelector('aside') ||
+    document.body;
   if (observerTarget && typeof MutationObserver !== 'undefined') {
     const observer = new MutationObserver((mutations) => {
+      if (document.getElementById('ag-sidebar-account-btn')?.isConnected) return;
       for (let i = 0; i < mutations.length; i++) {
         if (mutations[i].addedNodes.length > 0 || mutations[i].removedNodes.length > 0) {
           scheduleMountCheck();

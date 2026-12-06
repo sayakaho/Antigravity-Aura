@@ -230,10 +230,10 @@ export function buildQuotaHeatmapData(
       effectiveSnap?.sevenDayTokens ?? effectiveCap?.sevenDayTokens
     );
     const planName =
-      effectiveSnap?.planName ||
       effectiveSnap?.userTier ||
-      effectiveCap?.planName ||
       effectiveCap?.userTier ||
+      effectiveSnap?.planName ||
+      effectiveCap?.planName ||
       'Pro';
 
     let level: 0 | 1 | 2 | 3 | 4 = 0;
