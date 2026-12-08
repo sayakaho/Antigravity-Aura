@@ -2,6 +2,23 @@
 
 All notable changes to **Antigravity Aura** will be documented in this file.
 
+## [0.5.4] - 2026-12-08
+
+### Added
+- **Overview Workspace & Git Branch Controls**: Added a workspace directory and git branch section at the top of the Overview panel (`src/injection/overview-workspace.ts`) with floating folder/branch menus (reveal in file manager, open in terminal, switch git branch, open on GitHub) and an `Auto-open Overview Panel` setting (`modules.autoOpenOverview`).
+- **Titlebar Quick Actions & Plugins Popover**: Added customizable titlebar quick-action buttons (`Browser`, `Side Question`, `Plugins`, `Files`) with drag-to-reorder, More-menu visibility toggles, native plugin logo discovery, and CDP preference persistence (`titlebar` config schema & bridge actions).
+- **Unified Theme Token Mapping & Automated Audit**: Unified `--ag-*` surface token mapping (`src/injection/styles/token-mapping.css`) with subframe synchronization and automated DOM/token auditing (`bun run audit:theme`), keeping native host accent colors intact.
+- **Pricing Registry Versioning & Historical Repricing**: Refined model pricing normalization and registry versioning (`src/shared/pricing.ts`), automatically repricing historical zero-cost requests when pricing metadata updates.
+
+### Changed
+- **Native Context Indicator & Redesigned Telemetry Capsule**: Merged the context indicator and breakdown popover directly into Antigravity's native UI, redesigned the telemetry capsule popover with end-to-end TPS metrics, and streamlined the Overview cache-hit curve.
+- **Web Console Performance & Filter Ergonomics**: Accelerated refresh latency via incremental request sync, pricing caches, ETag/gzip responses, and lazy tab refreshes; reorganized the Requests filter card into a responsive 4-column facets grid with separate single-select cache/source and multi-select latency chip groups plus `m3e-filter-chip-set[multi]` chart overlay toggles.
+- **Minimal Desktop Experimental Flags Preset**: Trimmed Mendel-baseline and inactive flags while retaining active desktop experimental flags in a streamlined 33-flag preset.
+
+### Fixed
+- **Account Tier Display & Sidebar Popover Reliability**: Propagated `userTierName` across `QuotaTracker`, `AccountVault`, and UI badges (e.g., `Pro · Trial` / `Ultra`) with protective `planDetails` merging, fixed outside-click/blur dismissal across hot re-injections via `AbortController`, replaced CSP-blocked inline avatar `onerror` handlers with layered fallbacks, and eliminated synchronous quota RPC lag on popover open.
+- **Web Console Navigation State & Accessibility**: Preserved the active tab and overview date range across page refreshes, honored default landing tabs while clearing one-time session deep links, preserved known request sources across narrowed filter slices, and replaced the native `title` attribute on account plan pills with `aria-label`.
+
 ## [0.5.3] - 2026-12-03
 
 ### Added
