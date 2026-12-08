@@ -171,9 +171,16 @@ export function findOverviewScrollContainer(): HTMLElement | null {
   return panel;
 }
 
-/** 卡片紧随滚动容器首个宿主分组（Review/Files/Terminal/Plugins 行）之后。 */
+/** 卡片紧随 Overview 顶部原生分组及工作区/分支区块之后。 */
 function mountBelowOverviewRows(container: HTMLElement, section: HTMLElement): void {
-  const anchor = Array.from(container.children).find((c) => c !== section) as HTMLElement | undefined;
+  const wsSection = Array.from(container.children).find(
+    (c) => c.id === 'ag-overview-workspace-section'
+  ) as HTMLElement | undefined;
+  const anchor =
+    wsSection ??
+    (Array.from(container.children).find(
+      (c) => c !== section && c.id !== 'ag-overview-workspace-section'
+    ) as HTMLElement | undefined);
   if (!anchor) {
     if (section.parentElement !== container) container.appendChild(section);
     return;
@@ -889,7 +896,7 @@ export function initOverviewContext(
         const m = mutations[i];
         if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
         const target = m.target as Element | null;
-        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel`)) {
+        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, #ag-overview-workspace-section, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel`)) {
           continue;
         }
         if (

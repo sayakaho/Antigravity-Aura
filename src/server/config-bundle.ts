@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import {
   applyConfigPatch,
@@ -168,6 +170,112 @@ export function resolveThemeAttrs(cfg: AuraConfig): Record<string, string | null
   };
 }
 
+const MAX_PLUGIN_LOGO_BYTES = 64 * 1024;
+const LOGO_MIME_BY_EXT: Record<string, string> = {
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.ico': 'image/x-icon'
+};
+
+function readLogoAsDataUri(filePath: string): string {
+  try {
+    const ext = path.extname(filePath).toLowerCase();
+    const mime = LOGO_MIME_BY_EXT[ext];
+    if (!mime) return '';
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_PLUGIN_LOGO_BYTES) return '';
+    const buf = fs.readFileSync(filePath);
+    return `data:${mime};base64,${buf.toString('base64')}`;
+  } catch {
+    return '';
+  }
+}
+
+export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<string, string> {
+  const logos: Record<string, string> = {};
+  const roots = [
+    path.join(homeDir, '.gemini', 'config', 'plugins'),
+    path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'plugins')
+  ];
+
+  const fallbackRelPaths = [
+    'assets/logo.svg',
+    'assets/logo.webp',
+    'assets/logo.png',
+    'icon.svg',
+    'icon.png',
+    'icon.webp'
+  ];
+
+  for (const root of roots) {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const pluginDir = path.join(root, entry.name);
+      const manifestCandidates = [
+        path.join(pluginDir, 'plugin.json'),
+        path.join(pluginDir, '.claude-plugin', 'plugin.json')
+      ];
+      let declaredName = '';
+      let declaredLogo = '';
+      for (const mPath of manifestCandidates) {
+        if (!fs.existsSync(mPath)) continue;
+        const manifest = readJsonSafe<Record<string, unknown>>(mPath, {});
+        if (typeof manifest.name === 'string' && manifest.name.trim()) {
+          declaredName = manifest.name.trim();
+        }
+        if (typeof manifest.logo === 'string' && manifest.logo.trim()) {
+          declaredLogo = manifest.logo.trim();
+          break;
+        }
+      }
+
+      const candidateFiles: string[] = [];
+      if (declaredLogo && !/^https?:\/\//i.test(declaredLogo) && !declaredLogo.startsWith('data:')) {
+        const resolved = path.resolve(pluginDir, declaredLogo);
+        if (resolved.startsWith(path.resolve(pluginDir) + path.sep)) {
+          candidateFiles.push(resolved);
+        }
+      }
+      for (const rel of fallbackRelPaths) {
+        candidateFiles.push(path.join(pluginDir, rel));
+      }
+
+      let dataUri = '';
+      let matchedFile = '';
+      for (const candidate of candidateFiles) {
+        dataUri = readLogoAsDataUri(candidate);
+        if (dataUri) {
+          matchedFile = candidate;
+          break;
+        }
+      }
+      if (!dataUri) continue;
+
+      const fileUri = pathToFileURL(pluginDir).href;
+      logos[entry.name] = dataUri;
+      logos[pluginDir] = dataUri;
+      logos[fileUri] = dataUri;
+      if (declaredName) logos[declaredName] = dataUri;
+      if (matchedFile) {
+        logos[matchedFile] = dataUri;
+        logos[pathToFileURL(matchedFile).href] = dataUri;
+      }
+    }
+  }
+
+  return logos;
+}
+
 export function rebuildBundleIfNeeded(force = false): boolean {
   const diskThemePath = path.join(CORE_DIR, 'theme.css');
   const diskRuntimePath = path.join(CORE_DIR, 'runtime.js');
@@ -239,6 +347,7 @@ export function rebuildBundleIfNeeded(force = false): boolean {
       JSON.stringify({
         presets: normalizedCfg.presets,
         modules,
+        titlebar: normalizedCfg.titlebar,
         themeVars: mergedThemeVars,
         selectors: normalizedCfg.selectors,
         advanced: normalizedCfg.advanced
@@ -249,9 +358,14 @@ export function rebuildBundleIfNeeded(force = false): boolean {
 
   cachedPatchVersion = `v${getAppVersion()}-${hash}`;
 
+  const homeDir = os.homedir();
+  const pluginLogos = collectInstalledPluginLogos(homeDir);
+
   const bootPayload: BootPayload = {
     version: cachedPatchVersion,
     platform: process.platform,
+    homeDir,
+    pluginLogos,
     enabled: normalizedCfg.enabled,
     language: normalizedCfg.language,
     themeMode: normalizedCfg.channel,

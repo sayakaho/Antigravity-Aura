@@ -6,8 +6,10 @@ import { initI18n, restoreAllTranslations } from './i18n';
 import { getLocalePackage } from './locales';
 import { initMetricsCapsule } from './metrics-pill';
 import { initOverviewContext, uninstallOverviewContext } from './overview-context';
+import { initOverviewWorkspace, uninstallOverviewWorkspace } from './overview-workspace';
 import { initSessionMention, uninstallSessionMention } from './session-mention';
 import { initThemePresetSync } from './theme-preset';
+import { initTitlebarQuickActions, uninstallTitlebarQuickActions } from './titlebar-actions';
 import { agGlobal } from './types';
 
 function applyThemeVars(varsObj: Record<string, string>): void {
@@ -77,7 +79,9 @@ function uninstallRuntime(patchVersion: string): void {
   }
 
   uninstallActivitySummary();
+  uninstallOverviewWorkspace();
   uninstallOverviewContext();
+  uninstallTitlebarQuickActions();
   uninstallSessionMention();
 
   applyThemeVars({});
@@ -232,8 +236,17 @@ function bootstrap(): void {
     // 6. 输入栏性能指标胶囊
     const ensureMetricsPill = initMetricsCapsule(modules.metrics !== false, selectors, boot.language || 'default');
 
-    // 6b. Overview 面板上下文构成明细卡片
+    // 6b. Overview 面板顶部工作区目录/分支区块与上下文构成明细卡片
+    initOverviewWorkspace(
+      true,
+      boot.language || 'default',
+      boot.homeDir || '',
+      modules.autoOpenOverview !== false
+    );
     initOverviewContext(modules.metrics !== false, boot.language || 'default');
+
+    // 6c. 标题栏右上角侧边栏快捷启动图标、更多菜单开关与拖拽排序
+    initTitlebarQuickActions(true, boot.config?.titlebar, boot.language || 'default', boot.pluginLogos);
 
     // 7. 折叠操作卡片行为摘要
     initActivitySummary(modules.activitySummary !== false, currentLocale);

@@ -28,7 +28,8 @@
     "deadlockHealer": true,
     "customCss": true,
     "customJs": true,
-    "activitySummary": true
+    "activitySummary": true,
+    "autoOpenOverview": true
   },
   "advanced": {
     "labsDeveloperMode": true,

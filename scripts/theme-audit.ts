@@ -263,7 +263,6 @@ async function runDomAuditInCdp(wsUrl: string): Promise<DomAnomalyReport> {
       return el.tagName.toLowerCase() + (role ? '[role="' + role + '"]' : '') + (cls ? '.' + cls : '');
     };
 
-    const nativeAccents = new Set(['rgb(47, 117, 195)', 'rgb(0, 122, 204)', 'rgb(29, 88, 142)', 'rgb(106, 159, 203)']);
     const anomalies = [];
     const seenKeys = new Set();
     let totalVisibleElements = 0;
@@ -276,19 +275,13 @@ async function runDomAuditInCdp(wsUrl: string): Promise<DomAnomalyReport> {
 
       const cs = getComputedStyle(el);
       const bg = parseRgb(cs.backgroundColor);
-      const fg = parseRgb(cs.color);
 
       let reason = '';
       if (bg && bg.a >= 0.45) {
         const bgLum = lum(bg);
-        if (scheme === 'dark' && bgLum > 0.38 && !el.closest('[data-testid="send-button"], [data-testid="voice-live-pill"]')) {
+        if (scheme === 'dark' && bgLum > 0.38 && !el.closest('[data-testid="send-button"], [data-testid="voice-live-pill"], .ag-avatar-wrap')) {
           reason = 'bright-surface-in-dark-mode';
-        } else if (nativeAccents.has(cs.backgroundColor)) {
-          reason = 'host-native-accent-bg';
         }
-      }
-      if (!reason && nativeAccents.has(cs.color)) {
-        reason = 'host-native-accent-fg';
       }
 
       if (reason) {

@@ -1,8 +1,10 @@
 /* ============================================================================
- * 共享宿主主题映射层 (Single Source of Truth: --ag-* -> Host & SDK Tokens)
+ * 共享宿主主题映射层 (Single Source of Truth: --ag-* -> Host & SDK Surfaces)
  * ============================================================================
- * 各预设仅需在 presets-light.css / presets-dark.css 定义 --ag-* 语义色板，
- * 所有宿主原生 CSS 变量、局部作用域覆写与通用组件映射统一在此文件收口。
+ * 各预设仅需在 presets-light.css / presets-dark.css 定义 --ag-* 语义色板。
+ * 本映射层仅接管界面容器、画布、侧栏、卡片、边框、Onyx/Glass 表面与基础文字层级，
+ * 刻意保留宿主原生的 --link / --code-foreground / --primary / --cta 及语义状态色，
+ * 避免过度覆盖代码与文件链接识别色。
  */
 
 html[data-ag-preset]:not([data-ag-preset="default"]),
@@ -10,7 +12,7 @@ html[data-ag-preset]:not([data-ag-preset="default"]) body,
 html[data-ag-preset]:not([data-ag-preset="default"]) body.theme-light,
 html[data-ag-preset]:not([data-ag-preset="default"]) body.theme-dark,
 html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] {
-  /* Core Surfaces & Typography */
+  /* Core Surfaces & Typography Hierarchy */
   --ag-theme-sidebar: var(--ag-bg-sidebar) !important;
   --background: var(--ag-bg-base) !important;
   --foreground: var(--ag-fg-primary) !important;
@@ -45,7 +47,6 @@ html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] {
   --accent: var(--ag-bg-hover) !important;
   --accent-foreground: var(--ag-fg-primary) !important;
   --input: var(--ag-border) !important;
-  --ring: var(--ag-focus-ring) !important;
 
   /* Onyx Surface Tokens */
   --onyx-frame: var(--ag-bg-onyx-frame) !important;
@@ -61,25 +62,7 @@ html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] {
   --glass-shadow: var(--ag-glass-shadow) !important;
   --scrim: var(--ag-scrim) !important;
 
-  /* Brand Accent, Links & Focus */
-  --primary: var(--ag-accent) !important;
-  --primary-foreground: var(--ag-accent-fg) !important;
-  --cta: var(--ag-accent) !important;
-  --cta-foreground: var(--ag-accent-fg) !important;
-  --link: var(--ag-link) !important;
-  --code-foreground: var(--ag-code-fg) !important;
-  --home-glow: color-mix(in srgb, var(--ag-accent) 10%, transparent) !important;
-  --focus-ring-color: var(--ag-focus-ring) !important;
-  --focus-ring-offset-color: var(--ag-bg-base) !important;
-  --nux-focus-ring: color-mix(in srgb, var(--ag-accent) 55%, transparent) !important;
-
-  /* Editor & Selection */
-  --editor-line-number-foreground: var(--ag-fg-muted) !important;
-  --editor-code-block-background: var(--ag-bg-secondary) !important;
-  --editor-selection-background: color-mix(in srgb, var(--ag-accent) 28%, transparent) !important;
-  --editor-comment-selection-background: color-mix(in srgb, var(--ag-accent) 18%, transparent) !important;
-
-  /* Tailwind v4 @theme --color-* Aliases */
+  /* Tailwind v4 @theme --color-* Surface Aliases */
   --color-background: var(--ag-bg-base) !important;
   --color-foreground: var(--ag-fg-primary) !important;
   --color-content: var(--ag-bg-content) !important;
@@ -96,15 +79,11 @@ html[data-ag-preset]:not([data-ag-preset="default"]) body[data-agy-theme] {
   --color-muted: var(--ag-bg-muted) !important;
   --color-muted-foreground: var(--ag-fg-muted) !important;
   --color-placeholder: var(--ag-fg-placeholder) !important;
-  --color-primary: var(--ag-accent) !important;
-  --color-primary-foreground: var(--ag-accent-fg) !important;
-  --color-link: var(--ag-link) !important;
-  --color-code: var(--ag-code-fg) !important;
   --color-popover: var(--ag-bg-popover) !important;
   --color-popover-foreground: var(--ag-fg-primary) !important;
   --color-overlay-default: var(--ag-scrim) !important;
 
-  /* VSCode Host Compatibility Tokens */
+  /* VSCode Host Surface Compatibility Tokens */
   --vscode-sideBar-background: var(--ag-bg-sidebar) !important;
   --vscode-sideBar-foreground: var(--ag-fg-primary) !important;
   --vscode-sideBar-border: var(--ag-border-sidebar) !important;
@@ -159,7 +138,7 @@ html[data-ag-preset]:not([data-ag-preset="default"]) [data-split-panes] .agy-she
   --color-background: var(--ag-bg-shell) !important;
 }
 
-/* PDF / Document Viewer SDK (:scope & [data-theme] 局部重声明覆盖) */
+/* PDF / Document Viewer SDK (:scope & [data-theme] 局部表面覆盖，保留主交互高亮色) */
 html[data-ag-preset]:not([data-ag-preset="default"]),
 html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-toolbar, .pdf-sidebar, .pdf-viewport, [data-theme]) {
   --sdk-color-surface: var(--ag-bg-card) !important;
@@ -175,11 +154,6 @@ html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-
   --sdk-border-color-light: var(--ag-border-sidebar) !important;
   --sdk-border-color-dark: var(--ag-border-card) !important;
   --sdk-border-color-hover: var(--ag-fg-muted) !important;
-  --sdk-primary: var(--ag-accent) !important;
-  --sdk-primary-color: var(--ag-accent) !important;
-  --sdk-primary-hover: var(--ag-accent-hover) !important;
-  --sdk-primary-active: var(--ag-accent-hover) !important;
-  --sdk-primary-light: color-mix(in srgb, var(--ag-accent) 12%, transparent) !important;
   --sdk-secondary-color: var(--ag-bg-secondary) !important;
   --sdk-secondary-hover: var(--ag-bg-active) !important;
   --sdk-secondary-active: var(--ag-bg-active) !important;
@@ -191,7 +165,6 @@ html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-
   --sdk-text-primary: var(--ag-fg-primary) !important;
   --sdk-text-secondary: var(--ag-fg-secondary) !important;
   --sdk-text-muted: var(--ag-fg-muted) !important;
-  --sdk-text-select: color-mix(in srgb, var(--ag-accent) 22%, transparent) !important;
   --sdk-toolbar-bg: var(--ag-bg-card) !important;
   --sdk-toolbar-border: var(--ag-border-card) !important;
   --sdk-toolbar-text: var(--ag-fg-primary) !important;
@@ -207,8 +180,6 @@ html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-
   --sdk-search-placeholder: var(--ag-fg-placeholder) !important;
   --sdk-search-icon-color: var(--ag-fg-muted) !important;
   --sdk-search-focus-bg: var(--ag-bg-card) !important;
-  --sdk-search-focus-border: var(--ag-accent) !important;
-  --sdk-search-focus-ring: var(--ag-focus-ring) !important;
   --sdk-comment-card-bg: var(--ag-bg-card) !important;
   --sdk-comment-card-border: var(--ag-border-card) !important;
   --sdk-comment-floating-border: var(--ag-border-card) !important;
@@ -219,7 +190,6 @@ html[data-ag-preset]:not([data-ag-preset="default"]) :where(.pdf-sdk-root, .pdf-
   --sdk-comment-avatar-color: var(--ag-fg-primary) !important;
   --sdk-comment-badge-bg: var(--ag-bg-secondary) !important;
   --sdk-comment-badge-color: var(--ag-fg-primary) !important;
-  --sdk-comment-highlight-border: var(--ag-accent) !important;
   --sdk-scrollbar-bg: var(--ag-bg-shell) !important;
   --sdk-scrollbar-popover-bg: var(--ag-menu-bg) !important;
   --sdk-scrollbar-popover-item-hover: var(--ag-bg-hover) !important;

@@ -220,11 +220,10 @@ export function diffHostTokens(
     'onyx',
     'glass-overlay'
   ]);
-  const CORE_TAILWIND_RE = /^--color-(?:background|foreground|content|shell|sidebar|card|border|secondary|muted|placeholder|primary|link|code|popover|overlay)/;
+  const CORE_TAILWIND_RE = /^--color-(?:background|foreground|content|shell|sidebar|card|border|secondary|muted|placeholder|popover|overlay)/;
 
   const isCoreUiToken = (name: string, cat: ThemeTokenCategory): boolean => {
     if (CORE_UI_CATEGORIES.has(cat)) return true;
-    if (cat === 'accent-semantic') return /^--(?:primary|cta|link|code-foreground|focus-ring|nux-focus-ring|ring|home-glow)/.test(name);
     if (cat === 'tailwind-alias') return CORE_TAILWIND_RE.test(name);
     return false;
   };

@@ -46,18 +46,11 @@ describe('Theme token mapping & audit engine', () => {
       '--glass-border',
       '--glass-highlight',
       '--scrim',
-      '--primary',
-      '--primary-foreground',
-      '--cta',
-      '--cta-foreground',
-      '--link',
-      '--code-foreground',
       '--color-background',
       '--color-shell',
       '--color-content',
       '--color-secondary',
       '--color-muted',
-      '--color-primary',
       '--color-overlay-default',
       '--sdk-color-surface',
       '--sdk-background-viewport'
@@ -65,6 +58,19 @@ describe('Theme token mapping & audit engine', () => {
 
     for (const token of requiredCoreTokens) {
       expect(covered.has(token)).toBe(true);
+    }
+
+    const preservedSemanticTokens = [
+      '--link',
+      '--color-link',
+      '--code-foreground',
+      '--color-code',
+      '--primary',
+      '--color-primary',
+      '--cta'
+    ];
+    for (const token of preservedSemanticTokens) {
+      expect(covered.has(token)).toBe(false);
     }
   });
 

@@ -47,7 +47,7 @@ export async function saveConfig(patch: DeepPartial<AuraConfig>): Promise<void> 
 }
 
 function patchSection<
-  K extends 'presets' | 'composer' | 'typography' | 'telemetry' | 'advanced'
+  K extends 'presets' | 'composer' | 'typography' | 'telemetry' | 'modules' | 'advanced'
 >(section: K, partial: Partial<AuraConfig[K]>): DeepPartial<AuraConfig> {
   if (currentConfig?.[section]) {
     currentConfig = {
@@ -204,6 +204,9 @@ export async function loadConfig(): Promise<void> {
     updateSegmentedUI('composer-align-segmented', alignVal);
     const arrowsToggle = document.getElementById('toggle-hide-arrows') as HTMLInputElement | null;
     if (arrowsToggle) arrowsToggle.checked = config.composer?.hideArrows !== false;
+
+    const autoOverviewToggle = document.getElementById('toggle-auto-open-overview') as HTMLInputElement | null;
+    if (autoOverviewToggle) autoOverviewToggle.checked = config.modules?.autoOpenOverview !== false;
 
     const metricsToggle = document.getElementById('toggle-metrics') as HTMLInputElement | null;
     if (metricsToggle) metricsToggle.checked = config.telemetry?.enabled !== false;
@@ -377,6 +380,11 @@ export function bindSettingsControls(): void {
   const arrowsToggle = document.getElementById('toggle-hide-arrows') as HTMLInputElement | null;
   arrowsToggle?.addEventListener('change', () => {
     void saveConfig(patchSection('composer', { hideArrows: arrowsToggle.checked }));
+  });
+
+  const autoOverviewToggle = document.getElementById('toggle-auto-open-overview') as HTMLInputElement | null;
+  autoOverviewToggle?.addEventListener('change', () => {
+    void saveConfig(patchSection('modules', { autoOpenOverview: autoOverviewToggle.checked }));
   });
 
   const metricsToggle = document.getElementById('toggle-metrics') as HTMLInputElement | null;

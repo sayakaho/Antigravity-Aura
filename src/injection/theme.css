@@ -10,6 +10,9 @@
 @import './styles/token-mapping.css';
 @import './styles/composer.css';
 @import './styles/metrics-capsule.css';
+@import './styles/floating-menu.css';
+@import './styles/overview-workspace.css';
 @import './styles/overview-context.css';
+@import './styles/titlebar-actions.css';
 @import './styles/account.css';
 @import './styles/session-mention.css';

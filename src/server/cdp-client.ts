@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ModelPricingRegistry } from '../shared/pricing';
-import type { AuraConfig, LiveMetricsPayload } from '../types';
+import type { AuraConfig, LiveMetricsPayload, TitlebarQuickActionsConfig } from '../types';
 import type { AccountSwitchTarget } from '../types';
 import { syncAccountsWithFreshQuota } from './account-quota';
 import type { AccountVault } from './account-vault';
@@ -292,6 +292,9 @@ export class CdpManager {
       if (ovCtx && !${telemetryEnabled}) {
         ovCtx.remove();
       }
+      if (typeof window.__ag_sync_titlebar_prefs === 'function') {
+        window.__ag_sync_titlebar_prefs(${JSON.stringify(nextConfig.titlebar)});
+      }
     })()`;
 
     for (const [, entry] of this.attachedTargets.entries()) {
@@ -426,6 +429,21 @@ export class CdpManager {
       }
     }
     return reloadedAny;
+  }
+
+  public async syncTitlebarPrefs(prefs: TitlebarQuickActionsConfig): Promise<void> {
+    const snap = getBundleSnapshot();
+    const code = `(function(){
+      if (typeof window.__ag_sync_titlebar_prefs === 'function') {
+        window.__ag_sync_titlebar_prefs(${JSON.stringify(prefs)});
+      }
+    })()`;
+    for (const [, entry] of this.attachedTargets.entries()) {
+      try {
+        await entry.send('Page.addScriptToEvaluateOnNewDocument', { source: snap.injectScript });
+        await entry.send('Runtime.evaluate', { expression: code, returnByValue: true });
+      } catch {}
+    }
   }
 
   public async syncAccounts(

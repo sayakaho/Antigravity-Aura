@@ -43,13 +43,6 @@ html:not([data-ag-color-scheme="dark"])[data-ag-preset="claude-desktop-purewhite
   --ag-sash-line: rgba(0, 0, 0, 0.12);
   --ag-sash-glow: rgba(0, 0, 0, 0.02);
 
-  --ag-accent: #D97757;
-  --ag-accent-hover: #C86646;
-  --ag-accent-fg: #FFFFFF;
-  --ag-link: #B55336;
-  --ag-code-fg: #9A4326;
-  --ag-focus-ring: rgba(217, 119, 87, 0.42);
-
   --ag-menu-bg: #FFFFFF;
   --ag-menu-border: rgba(0, 0, 0, 0.12);
   --ag-menu-shadow: 0 8px 24px rgba(0, 0, 0, 0.10);
@@ -94,13 +87,6 @@ html:not([data-ag-color-scheme="dark"])[data-ag-preset="high-contrast"] body.the
   --ag-card-edge: rgba(31, 30, 29, 0.12);
   --ag-sash-line: rgba(31, 30, 29, 0.14);
   --ag-sash-glow: rgba(31, 30, 29, 0.02);
-
-  --ag-accent: #D97757;
-  --ag-accent-hover: #C86646;
-  --ag-accent-fg: #FFFFFF;
-  --ag-link: #A94B2F;
-  --ag-code-fg: #8C3B22;
-  --ag-focus-ring: rgba(217, 119, 87, 0.42);
 
   --ag-menu-bg: #FFFFFF;
   --ag-menu-border: rgba(31, 30, 29, 0.14);

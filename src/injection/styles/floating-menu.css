@@ -1,0 +1,178 @@
+/* ============================================================================
+ * Shared Floating Menu (Native .agy-overlay Aesthetics + Full-Screen Backdrop)
+ * ============================================================================ */
+
+.ag-floating-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 6009;
+  background: transparent;
+  cursor: default;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.ag-floating-menu {
+  position: fixed;
+  z-index: 6010;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 0;
+  padding: 5px;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+  background-color: var(--popover, var(--card, #1e1e1e));
+  color: var(--popover-foreground, var(--foreground, #f5f2eb));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28), 0 2px 6px rgba(0, 0, 0, 0.14);
+  font-family: var(--ag-cfg-font-sans, var(--font-sans, system-ui, -apple-system, sans-serif));
+  outline: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+.ag-floating-menu * {
+  box-sizing: border-box;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ag-floating-menu {
+    animation: ag-floating-menu-in 110ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+@keyframes ag-floating-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ag-floating-menu .ag-fm-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.ag-floating-menu .ag-fm-section-label {
+  padding: 4px 10px 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground, #8e8a82);
+}
+
+.ag-floating-menu .ag-fm-divider {
+  height: 1px;
+  margin: 4px 4px;
+  background-color: var(--border, rgba(128, 128, 128, 0.22));
+}
+
+.ag-floating-menu .ag-fm-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground, #eceae4);
+  font-size: 13px;
+  font-weight: 420;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+.ag-floating-menu .ag-fm-item[aria-disabled="true"] {
+  opacity: 0.48;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .ag-floating-menu .ag-fm-item:not([aria-disabled="true"]):hover {
+    background-color: var(--secondary, rgba(128, 128, 128, 0.14));
+    color: var(--foreground, #ffffff);
+  }
+}
+
+.ag-floating-menu .ag-fm-item:focus-visible {
+  background-color: var(--secondary, rgba(128, 128, 128, 0.14));
+  outline: 1.5px solid var(--ring, #8a847c);
+  outline-offset: -1px;
+}
+
+.ag-floating-menu .ag-fm-item-label {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ag-floating-menu .ag-fm-item-meta {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-family: var(--ag-cfg-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--muted-foreground, #8e8a82);
+}
+
+.ag-floating-menu .ag-fm-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  color: var(--secondary-foreground, #a7a39c);
+}
+
+.ag-floating-menu .ag-fm-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.ag-floating-menu .ag-fm-check {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--primary, #3b82f6);
+}
+
+.ag-floating-menu .ag-fm-empty {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--muted-foreground, #8e8a82);
+  font-style: italic;
+}
+
+html[data-ag-color-scheme="dark"] .ag-floating-menu {
+  background-color: var(--popover, var(--card, #222220));
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+html[data-ag-color-scheme="dark"] .ag-floating-menu .ag-fm-item {
+  color: #eceae4;
+}
+
+html[data-ag-color-scheme="dark"] .ag-floating-menu .ag-fm-item:not([aria-disabled="true"]):hover {
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}

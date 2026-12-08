@@ -22,6 +22,8 @@ export const PANEL_BASE_KEYS = {
   "Appearance & Themes": "Appearance & Themes",
   "Architecture changes require a host window reload to take full effect.": "Architecture changes require a host window reload to take full effect.",
   "Aura Dashboard": "Aura Dashboard",
+  "Auto-open Overview Panel": "Auto-open Overview Panel",
+  "Automatically expand the Overview panel when a conversation starts.": "Automatically expand the Overview panel when a conversation starts.",
   "Base reading font size for conversational text and Markdown.": "Base reading font size for conversational text and Markdown.",
   "Bottom Toolbar Layout": "Bottom Toolbar Layout",
   "Bring Your Own Account (BYOA)": "Bring Your Own Account (BYOA)",

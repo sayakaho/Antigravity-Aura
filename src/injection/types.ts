@@ -1,4 +1,10 @@
-import type { AuraConfig, BootPayload, LiveMetricsPayload, SelectorsConfig } from '../types';
+import type {
+  AuraConfig,
+  BootPayload,
+  LiveMetricsPayload,
+  SelectorsConfig,
+  TitlebarQuickActionsConfig
+} from '../types';
 
 export interface OrigTextRecord {
   origRaw: string;
@@ -79,6 +85,9 @@ export interface AuraGlobals {
     collapsed: boolean;
     expandedKeys: Set<string>;
   };
+  __ag_overview_workspace_cleanup?: (() => void) | null;
+  __ag_titlebar_actions_cleanup?: (() => void) | null;
+  __ag_sync_titlebar_prefs?: ((prefs: TitlebarQuickActionsConfig) => void) | null;
   __agRequestMetrics?: (cascadeId: string) => void;
   __ag_on_session_change?: (cascadeId: string) => void;
   __agOpenWebConsole?: (payload?: string) => void;

@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type {
   HarnessId,
@@ -334,6 +335,74 @@ export async function openDirectoryInFileManager(rawPath: string): Promise<strin
   });
 
   return resolved;
+}
+
+const execFileAsync = promisify(execFile);
+const SAFE_GIT_BRANCH_RE = /^(?![-/])[A-Za-z0-9._/@+-]{1,256}$/;
+
+function assertExistingDirectory(rawPath: string): string {
+  const resolved = path.resolve(rawPath);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Directory does not exist: ${resolved}`);
+  }
+  const st = fs.statSync(resolved);
+  if (!st.isDirectory()) {
+    throw new Error(`Path is not a directory: ${resolved}`);
+  }
+  return resolved;
+}
+
+export async function openDirectoryInTerminal(rawPath: string): Promise<string> {
+  const resolved = assertExistingDirectory(rawPath);
+  const cmd =
+    process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'cmd'
+        : 'x-terminal-emulator';
+  const args =
+    process.platform === 'darwin'
+      ? ['-a', 'Terminal', resolved]
+      : process.platform === 'win32'
+        ? ['/c', 'start', '', '/D', resolved, 'cmd']
+        : ['--working-directory', resolved];
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const child = spawn(cmd, args, {
+      detached: true,
+      stdio: 'ignore',
+      shell: false
+    });
+    child.once('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+    child.once('spawn', () => {
+      child.unref();
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    });
+  });
+
+  return resolved;
+}
+
+export async function switchGitBranch(rawPath: string, rawBranch: string): Promise<string> {
+  const resolved = assertExistingDirectory(rawPath);
+  const branch = rawBranch.trim();
+  if (!SAFE_GIT_BRANCH_RE.test(branch) || branch.includes('..') || branch.endsWith('.lock') || branch.endsWith('/')) {
+    throw new Error(`Invalid git branch name: ${branch}`);
+  }
+  await execFileAsync('git', ['-C', resolved, 'checkout', branch], {
+    timeout: 5000,
+    encoding: 'utf8'
+  });
+  return branch;
 }
 
 export function registerWebAndRequestRoutes(

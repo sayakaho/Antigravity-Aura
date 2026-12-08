@@ -5,8 +5,76 @@ import type {
   SelectorsConfig,
   AdvancedConfig,
   ReleaseChannelOption,
-  HostVariantOption
+  HostVariantOption,
+  TitlebarActionId,
+  TitlebarQuickActionsConfig
 } from '../types';
+
+export const TITLEBAR_ACTION_IDS: readonly TitlebarActionId[] = [
+  'browser',
+  'sideQuestion',
+  'plugins',
+  'files'
+] as const;
+
+export function createDefaultTitlebarConfig(): TitlebarQuickActionsConfig {
+  return {
+    enabled: {
+      browser: true,
+      sideQuestion: true,
+      plugins: true,
+      files: true
+    },
+    order: [...TITLEBAR_ACTION_IDS]
+  };
+}
+
+function isTitlebarActionId(val: unknown): val is TitlebarActionId {
+  return (
+    val === 'browser' ||
+    val === 'sideQuestion' ||
+    val === 'plugins' ||
+    val === 'files'
+  );
+}
+
+export function normalizeTitlebarConfig(rawInput: unknown): TitlebarQuickActionsConfig {
+  const def = createDefaultTitlebarConfig();
+  const raw =
+    rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
+      ? (rawInput as Record<string, unknown>)
+      : {};
+  const rawEnabled =
+    raw.enabled && typeof raw.enabled === 'object' && !Array.isArray(raw.enabled)
+      ? (raw.enabled as Record<string, unknown>)
+      : {};
+
+  const enabled: Record<TitlebarActionId, boolean> = {
+    browser: typeof rawEnabled.browser === 'boolean' ? rawEnabled.browser : def.enabled.browser,
+    sideQuestion:
+      typeof rawEnabled.sideQuestion === 'boolean'
+        ? rawEnabled.sideQuestion
+        : def.enabled.sideQuestion,
+    plugins: typeof rawEnabled.plugins === 'boolean' ? rawEnabled.plugins : def.enabled.plugins,
+    files: typeof rawEnabled.files === 'boolean' ? rawEnabled.files : def.enabled.files
+  };
+
+  const order: TitlebarActionId[] = [];
+  if (Array.isArray(raw.order)) {
+    for (const item of raw.order) {
+      if (isTitlebarActionId(item) && !order.includes(item)) {
+        order.push(item);
+      }
+    }
+  }
+  for (const id of TITLEBAR_ACTION_IDS) {
+    if (!order.includes(id)) {
+      order.push(id);
+    }
+  }
+
+  return { enabled, order };
+}
 
 export const DEFAULT_ALLOWED_ORIGINS = [
   'http://127.0.0.1',
@@ -58,7 +126,7 @@ export const DEFAULT_SELECTORS: SelectorsConfig = {
     '#antigravity\\.agentSidePanelInputBox [data-testid="branch-pill-trigger"], [id="antigravity.agentSidePanelInputBox"] [data-testid="branch-pill-trigger"], #antigravity\\.agentSidePanelInputBox [aria-label*="Select project" i], [id="antigravity.agentSidePanelInputBox"] [aria-label*="Select project" i]',
   homeGreeting: '[data-testid="home-greeting"]',
   excludeI18n:
-    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel, #ag-live-metrics-tooltip, #ag-overview-context-section'
+    'code, pre, kbd, samp, textarea, input, style, script, noscript, [contenteditable="true"], .prose, .markdown, [class*="chat-message"], [class*="group/file-title"], [data-testid="conversation-row-sidebar"] a[href^="/c/"], [data-testid="conversation-row-sidebar"] span.truncate, #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel, #ag-live-metrics-tooltip, #ag-overview-context-section, #ag-overview-workspace-section, #ag-overview-ws-menu, #ag-floating-menu-backdrop, #ag-titlebar-quick-actions, #ag-titlebar-more-toolbar-section, #ag-titlebar-plugins-popover'
 };
 
 export function normalizeReleaseChannel(
@@ -116,8 +184,10 @@ export function createDefaultConfig(): AuraConfig {
       deadlockHealer: true,
       customCss: true,
       customJs: true,
-      activitySummary: true
+      activitySummary: true,
+      autoOpenOverview: true
     },
+    titlebar: createDefaultTitlebarConfig(),
     advanced: {
       labsDeveloperMode: true,
       releaseChannel: 'stable',
@@ -257,8 +327,10 @@ export function normalizeAuraConfig(rawInput: unknown): AuraConfig {
       deadlockHealer: asBool(rawModules.deadlockHealer, def.modules.deadlockHealer),
       customCss: asBool(rawModules.customCss, def.modules.customCss),
       customJs: asBool(rawModules.customJs, def.modules.customJs),
-      activitySummary: asBool(rawModules.activitySummary, def.modules.activitySummary)
+      activitySummary: asBool(rawModules.activitySummary, def.modules.activitySummary),
+      autoOpenOverview: asBool(rawModules.autoOpenOverview, def.modules.autoOpenOverview)
     },
+    titlebar: normalizeTitlebarConfig(raw.titlebar),
     advanced: {
       labsDeveloperMode: asBool(rawAdv.labsDeveloperMode, def.advanced.labsDeveloperMode),
       releaseChannel: normalizeReleaseChannel(rawAdv.releaseChannel, def.advanced.releaseChannel),
@@ -407,10 +479,52 @@ export function applyConfigPatch(current: AuraConfig, rawPatch: unknown): AuraCo
     const customCss = assertBooleanField(mObj, 'customCss', 'modules');
     const customJs = assertBooleanField(mObj, 'customJs', 'modules');
     const activitySummary = assertBooleanField(mObj, 'activitySummary', 'modules');
+    const autoOpenOverview = assertBooleanField(mObj, 'autoOpenOverview', 'modules');
     if (deadlockHealer !== undefined) nextModules.deadlockHealer = deadlockHealer;
     if (customCss !== undefined) nextModules.customCss = customCss;
     if (customJs !== undefined) nextModules.customJs = customJs;
     if (activitySummary !== undefined) nextModules.activitySummary = activitySummary;
+    if (autoOpenOverview !== undefined) nextModules.autoOpenOverview = autoOpenOverview;
+  }
+
+  const nextTitlebar: TitlebarQuickActionsConfig = {
+    enabled: { ...current.titlebar.enabled },
+    order: [...current.titlebar.order]
+  };
+  if ('titlebar' in root && root.titlebar !== undefined) {
+    const tbObj = assertPlainObject(root.titlebar, 'config.titlebar');
+    if ('enabled' in tbObj && tbObj.enabled !== undefined) {
+      const enObj = assertPlainObject(tbObj.enabled, 'titlebar.enabled');
+      for (const [k, v] of Object.entries(enObj)) {
+        if (!isTitlebarActionId(k)) {
+          throw new Error(`Invalid titlebar.enabled.${k}: unknown toolbar action`);
+        }
+        if (typeof v !== 'boolean') {
+          throw new Error(`Invalid titlebar.enabled.${k}: expected boolean`);
+        }
+        nextTitlebar.enabled[k] = v;
+      }
+    }
+    if ('order' in tbObj && tbObj.order !== undefined) {
+      if (!Array.isArray(tbObj.order)) {
+        throw new Error('Invalid titlebar.order: expected array');
+      }
+      const nextOrder: TitlebarActionId[] = [];
+      for (const item of tbObj.order) {
+        if (!isTitlebarActionId(item)) {
+          throw new Error(`Invalid titlebar.order entry: ${String(item)}`);
+        }
+        if (!nextOrder.includes(item)) {
+          nextOrder.push(item);
+        }
+      }
+      for (const id of TITLEBAR_ACTION_IDS) {
+        if (!nextOrder.includes(id)) {
+          nextOrder.push(id);
+        }
+      }
+      nextTitlebar.order = nextOrder;
+    }
   }
 
   const nextAdv: AdvancedConfig = {
@@ -481,6 +595,7 @@ export function applyConfigPatch(current: AuraConfig, rawPatch: unknown): AuraCo
     composer: nextComposer,
     telemetry: nextTelemetry,
     modules: nextModules,
+    titlebar: nextTitlebar,
     advanced: nextAdv,
     themeVars: nextThemeVars,
     selectors: nextSelectors
@@ -496,6 +611,7 @@ export function resolveRuntimeModules(cfg: AuraConfig, hasSqlite = true): Resolv
     composerHideArrows: cfg.composer.hideArrows,
     deadlockHealer: cfg.modules.deadlockHealer,
     activitySummary: cfg.modules.activitySummary,
+    autoOpenOverview: cfg.modules.autoOpenOverview,
     customCss: cfg.modules.customCss,
     customJs: cfg.modules.customJs
   };
@@ -509,6 +625,7 @@ export function toPanelConfigDTO(cfg: AuraConfig): PanelConfigDTO {
     composer: cfg.composer,
     telemetry: cfg.telemetry,
     modules: cfg.modules,
+    titlebar: cfg.titlebar,
     advanced: cfg.advanced
   };
 }

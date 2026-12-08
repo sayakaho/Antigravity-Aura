@@ -104,12 +104,18 @@ describe('AuraConfig schema normalization & patch validation', () => {
     expect(defPatched.language).toBe('default');
     expect(resolveRuntimeModules(defPatched).i18n).toBe(false);
 
+    expect(base.modules.autoOpenOverview).toBe(true);
+    const overviewDisabled = applyConfigPatch(base, { modules: { autoOpenOverview: false } });
+    expect(overviewDisabled.modules.autoOpenOverview).toBe(false);
+    expect(resolveRuntimeModules(overviewDisabled).autoOpenOverview).toBe(false);
+
     expect(() => applyConfigPatch(base, null)).toThrow();
     expect(() => applyConfigPatch(base, { channel: 'invalid' })).toThrow();
     expect(() => applyConfigPatch(base, { language: 'fr' })).toThrow();
     expect(() => applyConfigPatch(base, { typography: { fontSize: 99 } })).toThrow();
     expect(() => applyConfigPatch(base, { telemetry: { interval: 100 } })).toThrow();
     expect(() => applyConfigPatch(base, { composer: { waxSeal: 'yes' } })).toThrow();
+    expect(() => applyConfigPatch(base, { modules: { autoOpenOverview: 'true' } })).toThrow();
   });
 
   test('DEFAULT_EXPERIMENTAL_FLAGS matches preset config.json and preserves default desktop feature flags', () => {

@@ -44,8 +44,10 @@ import {
 import {
   materializeWebOfflineBundle,
   openDirectoryInFileManager,
+  openDirectoryInTerminal,
   openUrlInSystemBrowser,
-  registerWebAndRequestRoutes
+  registerWebAndRequestRoutes,
+  switchGitBranch
 } from './web-routes';
 
 const isRealSidecarRuntime = Boolean(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
@@ -141,6 +143,21 @@ const analyticsEngine = new GlobalAnalyticsEngine(
 analyticsEngine.startWatching();
 
 let accountSwitchLock: Promise<unknown> = Promise.resolve();
+let configUpdateLock: Promise<unknown> = Promise.resolve();
+
+async function withConfigUpdateLock<T>(task: () => Promise<T> | T): Promise<T> {
+  const prevLock = configUpdateLock;
+  let releaseLock!: () => void;
+  configUpdateLock = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  await prevLock;
+  try {
+    return await task();
+  } finally {
+    releaseLock();
+  }
+}
 
 async function executeAccountSwitch(
   email: string,
@@ -307,6 +324,37 @@ cdpManager = new CdpManager({
       return await sidecarMessengerService.getTask(taskId, 20);
     }
 
+    if (action === 'save-titlebar-prefs') {
+      const rawTitlebar = payload.titlebar;
+      return await withConfigUpdateLock(async () => {
+        const { nextConfig } = saveConfigPatch({ titlebar: rawTitlebar });
+        await cdpManager.syncTitlebarPrefs(nextConfig.titlebar);
+        return { titlebar: nextConfig.titlebar };
+      });
+    }
+
+    if (action === 'open-directory') {
+      const dirPath = typeof payload.path === 'string' ? payload.path.trim() : '';
+      if (!dirPath) throw new Error('Missing path');
+      await openDirectoryInFileManager(dirPath);
+      return { opened: true };
+    }
+
+    if (action === 'open-in-terminal') {
+      const dirPath = typeof payload.path === 'string' ? payload.path.trim() : '';
+      if (!dirPath) throw new Error('Missing path');
+      await openDirectoryInTerminal(dirPath);
+      return { opened: true };
+    }
+
+    if (action === 'switch-git-branch') {
+      const dirPath = typeof payload.path === 'string' ? payload.path.trim() : '';
+      const branch = typeof payload.branch === 'string' ? payload.branch.trim() : '';
+      if (!dirPath || !branch) throw new Error('Missing path or branch');
+      const switched = await switchGitBranch(dirPath, branch);
+      return { switched };
+    }
+
     throw new Error(`Unsupported bridge action: ${action || 'unknown'}`);
   }
 });
@@ -451,28 +499,19 @@ app.api(
   'GET'
 );
 
-let configUpdateLock: Promise<unknown> = Promise.resolve();
-
 app.api('/api/config', async (data: unknown) => {
-  const prevLock = configUpdateLock;
-  let releaseLock!: () => void;
-  configUpdateLock = new Promise<void>((resolve) => {
-    releaseLock = resolve;
-  });
-
-  await prevLock;
   try {
-    const { nextConfig, bundleChanged, languageChanged } = saveConfigPatch(data);
-    await cdpManager.applyHotConfig(nextConfig, bundleChanged || languageChanged);
-    return { ok: true, config: toPanelConfigDTO(nextConfig) };
+    return await withConfigUpdateLock(async () => {
+      const { nextConfig, bundleChanged, languageChanged } = saveConfigPatch(data);
+      await cdpManager.applyHotConfig(nextConfig, bundleChanged || languageChanged);
+      return { ok: true, config: toPanelConfigDTO(nextConfig) };
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return new Response(JSON.stringify({ ok: false, error: msg }), {
       contentType: 'application/json',
       status: 400
     });
-  } finally {
-    releaseLock();
   }
 });
 

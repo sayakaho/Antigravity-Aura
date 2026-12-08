@@ -1,0 +1,316 @@
+/* ============================================================================
+ * Overview 顶部工作区目录与分支信息块 (Overview Workspace & Branch)
+ * ============================================================================ */
+
+/* Review 与工作区/分支同属 Overview 顶部区块，移除二者之间的底部分割线并保持 1px 行距 */
+[data-testid="overview-panel"] [data-ag-overview-top-group="true"] {
+  border-bottom: 0 none transparent !important;
+  padding-bottom: 1px !important;
+}
+
+#ag-overview-workspace-section {
+  padding: 0 4px 4px;
+  border-top: 0 none transparent !important;
+  font-family: var(--ag-cfg-font-sans, var(--font-sans, system-ui, -apple-system, sans-serif));
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+#ag-overview-workspace-section * {
+  box-sizing: border-box;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground, #1f1e1d);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #ag-overview-workspace-section .ag-ov-ws-row {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+}
+
+@media (hover: hover) {
+  #ag-overview-workspace-section .ag-ov-ws-row:hover {
+    background-color: var(--secondary, rgba(31, 30, 29, 0.06));
+  }
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row:focus-visible,
+#ag-overview-workspace-section .ag-ov-ws-row.is-menu-open {
+  background-color: var(--secondary, rgba(31, 30, 29, 0.08));
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row:focus-visible {
+  outline: 1.5px solid var(--ring, #8a847c);
+  outline-offset: -1px;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row.is-menu-open .ag-ov-ws-ico {
+  color: var(--secondary-foreground, #383431);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--muted-foreground, #78736c);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row:hover .ag-ov-ws-ico {
+  color: var(--secondary-foreground, #383431);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-label {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-name {
+  flex-shrink: 0;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground, #1f1e1d);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-multi-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 32px;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-folder-trigger {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-folder-trigger .ag-ov-ws-label {
+  align-items: center;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-folder-trigger .ag-ov-ws-name {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-primary.is-worktree .ag-ov-ws-label {
+  align-items: center;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-primary.is-worktree .ag-ov-ws-name {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-wt-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background-color: var(--secondary, rgba(31, 30, 29, 0.07));
+  color: var(--muted-foreground, #78736c);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-wt-badge.is-compact {
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 46%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground, #78736c);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 18px;
+  cursor: pointer;
+  outline: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  #ag-overview-workspace-section .ag-ov-ws-branch-trigger {
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+}
+
+@media (hover: hover) {
+  #ag-overview-workspace-section .ag-ov-ws-branch-trigger:hover {
+    background-color: var(--secondary, rgba(31, 30, 29, 0.06));
+    color: var(--foreground, #1f1e1d);
+  }
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-trigger:focus-visible,
+#ag-overview-workspace-section .ag-ov-ws-branch-trigger.is-menu-open {
+  background-color: var(--secondary, rgba(31, 30, 29, 0.08));
+  color: var(--foreground, #1f1e1d);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-trigger:focus-visible {
+  outline: 1.5px solid var(--ring, #8a847c);
+  outline-offset: -1px;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-trigger.is-copied {
+  color: #0f8f6c;
+  background-color: rgba(15, 143, 108, 0.1);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-sep {
+  flex-shrink: 0;
+  color: var(--muted-foreground, #78736c);
+  opacity: 0.72;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-parent {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-foreground, #78736c);
+  font-weight: 400;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-branch {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground, #1f1e1d);
+}
+
+#ag-overview-workspace-section .ag-ov-ws-copied {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: #0f8f6c;
+  opacity: 0;
+  pointer-events: none;
+}
+
+#ag-overview-workspace-section .ag-ov-ws-row.is-copied .ag-ov-ws-copied {
+  opacity: 1;
+}
+
+.ag-ov-ws-floating-menu .ag-ov-ws-branch-list {
+  max-height: 168px;
+}
+
+/* Dark theme harmonization */
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-row,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-name,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch {
+  color: #eceae4;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-ico,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-sep,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-parent {
+  color: #8e8a82;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-row:hover .ag-ov-ws-ico {
+  color: #b7b1a6;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-row:hover,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-row.is-menu-open {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-row.is-menu-open .ag-ov-ws-ico {
+  color: #b7b1a6;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-copied {
+  color: #52a87e;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-wt-badge {
+  background-color: rgba(255, 255, 255, 0.09);
+  color: #a9a49b;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch-trigger {
+  color: #9e9990;
+}
+
+@media (hover: hover) {
+  html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch-trigger:hover {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #eceae4;
+  }
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch-trigger:focus-visible,
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch-trigger.is-menu-open {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #eceae4;
+}
+
+html[data-ag-color-scheme="dark"] #ag-overview-workspace-section .ag-ov-ws-branch-trigger.is-copied {
+  color: #52a87e;
+  background-color: rgba(82, 168, 126, 0.14);
+}

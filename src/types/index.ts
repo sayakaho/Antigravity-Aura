@@ -44,6 +44,7 @@ export interface ModulesConfig {
   customCss: boolean;
   customJs: boolean;
   activitySummary: boolean;
+  autoOpenOverview: boolean;
 }
 
 export interface ResolvedRuntimeModules extends ModulesConfig {
@@ -68,6 +69,13 @@ export interface AdvancedConfig {
   experimentalFlags: Record<string, boolean>;
 }
 
+export type TitlebarActionId = 'browser' | 'sideQuestion' | 'plugins' | 'files';
+
+export interface TitlebarQuickActionsConfig {
+  enabled: Record<TitlebarActionId, boolean>;
+  order: TitlebarActionId[];
+}
+
 export interface SelectorsConfig {
   inputBoxId: string;
   branchPillInBox: string;
@@ -84,6 +92,7 @@ export interface AuraConfig {
   typography: TypographyConfig;
   telemetry: TelemetryConfig;
   modules: ModulesConfig;
+  titlebar: TitlebarQuickActionsConfig;
   advanced: AdvancedConfig;
   themeVars: Record<string, string>;
   selectors: SelectorsConfig;
@@ -97,6 +106,7 @@ export interface PanelConfigDTO {
   composer: ComposerConfig;
   telemetry: TelemetryConfig;
   modules: ModulesConfig;
+  titlebar: TitlebarQuickActionsConfig;
   advanced: AdvancedConfig;
 }
 
@@ -703,6 +713,8 @@ export interface LiveMetricsPayload {
 export interface BootPayload {
   version: string;
   platform: string;
+  homeDir?: string;
+  pluginLogos?: Record<string, string>;
   enabled: boolean;
   language: AuraConfig['language'];
   themeMode?: 'light' | 'dark' | 'auto';
