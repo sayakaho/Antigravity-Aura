@@ -363,7 +363,7 @@ export class AuraAccountDonutCardElement extends LitElement {
             <button
               type="button"
               class="${planPillClass}"
-              title="${planInfo.fullTierName}"
+              aria-label="${planInfo.fullTierName}"
               @mouseenter=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
               @mouseleave=${() => this.hideRichTip()}
               @focus=${(e: Event) => this.showAccountRichTip({ kind: 'plan', account: a }, e)}
