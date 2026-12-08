@@ -51,10 +51,10 @@ const COLUMN_DEFS: Array<{ key: RequestColumnKey; label: string; defaultVisible:
   { key: 'time', label: 'Time', defaultVisible: true },
   { key: 'session', label: 'Session & Project', defaultVisible: true },
   { key: 'turn', label: 'Turn / Step', defaultVisible: false },
-  { key: 'model', label: 'Model & Context', defaultVisible: true },
+  { key: 'model', label: 'Model', defaultVisible: true },
   { key: 'tokens', label: 'Tokens', defaultVisible: true },
   { key: 'cache', label: 'Cache', defaultVisible: true },
-  { key: 'latency', label: 'Latency & TPS', defaultVisible: true },
+  { key: 'latency', label: 'TTFT & Latency', defaultVisible: true },
   { key: 'cost', label: 'Cost', defaultVisible: true },
   { key: 'tools', label: 'Tools', defaultVisible: true }
 ];
@@ -594,10 +594,15 @@ export class AuraRequestsViewElement extends LitElement {
       text-transform: uppercase;
       letter-spacing: 0.04em;
       padding: 0.6875rem 0.875rem;
+      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
       white-space: nowrap;
     }
     thead th:has(> button) {
       padding: 0;
+    }
+    th.num-col,
+    td.num-col {
+      text-align: end;
     }
     th.sortable button {
       all: unset;
@@ -610,6 +615,9 @@ export class AuraRequestsViewElement extends LitElement {
       min-block-size: 2.25rem;
       padding: 0.6875rem 0.875rem;
       color: inherit;
+    }
+    th.sortable.num-col button {
+      justify-content: flex-end;
     }
     th.sortable button:hover {
       color: var(--md-sys-color-primary);
@@ -640,32 +648,114 @@ export class AuraRequestsViewElement extends LitElement {
       white-space: nowrap;
     }
     .cell-main {
+      display: block;
       font-weight: 600;
-      max-width: 15rem;
+      max-width: 16rem;
       overflow: hidden;
       text-overflow: ellipsis;
     }
     .cell-sub {
       font-size: 0.6875rem;
       opacity: 0.78;
-      max-width: 15rem;
+      max-width: 16rem;
       overflow: hidden;
       text-overflow: ellipsis;
+      margin-top: 1px;
+    }
+    .cell-mono {
+      font-family: var(--aura-mono);
+      letter-spacing: -0.01em;
     }
     .tok-cell {
       display: flex;
       flex-direction: column;
+      gap: 0.25rem;
       width: 100%;
-      min-width: 7.25rem;
+      min-width: 8rem;
     }
-    .tok-mini-bar {
+    .tok-nums {
+      font-weight: 600;
+    }
+    .tok-sep {
+      font-weight: 400;
+      opacity: 0.55;
+      margin-inline: 0.0625rem;
+    }
+    .tok-cache-val {
+      color: var(--aura-tier-healthy);
+    }
+    tbody tr.selected .tok-cache-val {
+      color: inherit;
+      opacity: 0.92;
+    }
+    .tok-mini-bar,
+    .lat-bar {
       display: flex;
       width: 100%;
-      height: 5px;
+      height: 4px;
       border-radius: 9999px;
       overflow: hidden;
       background: var(--md-sys-color-surface-container-highest);
-      margin-top: 0.25rem;
+    }
+    .lat-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      width: 100%;
+      min-width: 10.75rem;
+    }
+    .lat-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.625rem;
+    }
+    .lat-ttft {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.25rem;
+    }
+    .lat-k {
+      font-size: 0.65625rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      opacity: 0.72;
+    }
+    .lat-v {
+      font-weight: 700;
+    }
+    .lat-ttft.lat-warn .lat-v {
+      color: var(--aura-tier-degraded);
+    }
+    .lat-ttft.lat-break .lat-v {
+      color: var(--aura-tier-break);
+    }
+    .lat-tps {
+      font-size: 0.71875rem;
+      font-weight: 600;
+      color: var(--md-sys-color-on-surface-variant);
+    }
+    .lat-bar-ttft {
+      background: var(--aura-tier-degraded, #f59e0b);
+    }
+    .lat-bar-stream {
+      background: var(--md-sys-color-primary, #9b4528);
+    }
+    .lat-sub {
+      font-size: 0.6875rem;
+      opacity: 0.78;
+    }
+    tbody tr.selected .lat-tps,
+    tbody tr.selected .lat-ttft.lat-warn .lat-v,
+    tbody tr.selected .lat-ttft.lat-break .lat-v {
+      color: inherit;
+    }
+    tbody tr.selected .lat-tps {
+      opacity: 0.86;
+    }
+    .cost-val {
+      font-weight: 600;
     }
     .badge {
       display: inline-flex;
@@ -677,13 +767,29 @@ export class AuraRequestsViewElement extends LitElement {
       background: var(--md-sys-color-secondary-container);
       color: var(--md-sys-color-on-secondary-container);
     }
+    .cache-badge {
+      min-width: 2.875rem;
+      justify-content: center;
+    }
     .badge-btn {
       border: none;
       font: inherit;
       font-size: 0.6875rem;
       font-weight: 600;
       cursor: pointer;
+      gap: 0.25rem;
+      max-width: 11.5rem;
       transition: filter 120ms ease;
+    }
+    .tool-name-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .tool-more {
+      flex-shrink: 0;
+      opacity: 0.8;
     }
     .badge-btn:hover {
       filter: brightness(0.94);
@@ -1444,6 +1550,42 @@ export class AuraRequestsViewElement extends LitElement {
     `;
   }
 
+  private renderLatencyCell(r: RequestRecordItem) {
+    const ttft = Math.max(0, Number(r.ttftSec) || 0);
+    const stream = Math.max(0, Number(r.streamSec) || 0);
+    const totDur = Math.max(0, Number(r.totDur) || ttft + stream);
+    const hasDur = totDur > 0;
+    const ttftPct = hasDur ? Math.min(100, Math.max(0, Math.round((ttft / totDur) * 100))) : 0;
+    const streamPct = hasDur ? Math.max(0, 100 - ttftPct) : 0;
+    const ttftClass = ttft >= 10 ? 'lat-break' : ttft >= 3 ? 'lat-warn' : '';
+
+    return html`
+      <div class="lat-cell">
+        <div class="lat-row">
+          <span class="lat-ttft ${ttftClass}">
+            <span class="lat-k">TTFT</span>
+            <span class="lat-v">${ttft.toFixed(2)}s</span>
+          </span>
+          <span class="lat-tps">${r.tps > 0 ? `${r.tps} tok/s` : '-'}</span>
+        </div>
+        <div
+          class="lat-bar"
+          role="img"
+          aria-label="${hasDur
+            ? `Timing mix: TTFT ${ttftPct}% (${ttft.toFixed(2)}s), Stream ${streamPct}% (${stream.toFixed(2)}s), Total ${totDur.toFixed(2)}s`
+            : 'No timing data'}"
+        >
+          <div class="lat-bar-ttft" style="width:${ttftPct}%"></div>
+          <div class="lat-bar-stream" style="width:${streamPct}%"></div>
+        </div>
+        <div class="lat-row lat-sub">
+          <span>${stream > 0 ? `Stream ${stream.toFixed(2)}s` : 'Stream -'}</span>
+          <span>Total ${totDur.toFixed(2)}s</span>
+        </div>
+      </div>
+    `;
+  }
+
   private renderSortArrow(col: RequestSortBy) {
     if (this.sortBy !== col) return null;
     return html`<aura-icon
@@ -2030,15 +2172,7 @@ export class AuraRequestsViewElement extends LitElement {
                     : null}
                   ${cols.session ? html`<th scope="col">Session & Project</th>` : null}
                   ${cols.turn ? html`<th scope="col">Turn / Step</th>` : null}
-                  ${cols.model
-                    ? html`
-                        <th scope="col" class="sortable" aria-sort=${this.sortAttr('ctx_pct')}>
-                          <button type="button" @click=${() => this.toggleSort('ctx_pct')}>
-                            Model & Context ${this.renderSortArrow('ctx_pct')}
-                          </button>
-                        </th>
-                      `
-                    : null}
+                  ${cols.model ? html`<th scope="col">Model</th>` : null}
                   ${cols.tokens
                     ? html`
                         <th scope="col" class="sortable" aria-sort=${this.sortAttr('in_tok')}>
@@ -2051,16 +2185,16 @@ export class AuraRequestsViewElement extends LitElement {
                   ${cols.cache ? html`<th scope="col">Cache</th>` : null}
                   ${cols.latency
                     ? html`
-                        <th scope="col" class="sortable" aria-sort=${this.sortAttr('tot_dur')}>
-                          <button type="button" @click=${() => this.toggleSort('tot_dur')}>
-                            TTFT / TPS / Total ${this.renderSortArrow('tot_dur')}
+                        <th scope="col" class="sortable" aria-sort=${this.sortAttr('ttft_sec')}>
+                          <button type="button" @click=${() => this.toggleSort('ttft_sec')}>
+                            TTFT & Latency ${this.renderSortArrow('ttft_sec')}
                           </button>
                         </th>
                       `
                     : null}
                   ${cols.cost
                     ? html`
-                        <th scope="col" class="sortable" aria-sort=${this.sortAttr('cost_usd')}>
+                        <th scope="col" class="sortable num-col" aria-sort=${this.sortAttr('cost_usd')}>
                           <button type="button" @click=${() => this.toggleSort('cost_usd')}>
                             Cost ${this.renderSortArrow('cost_usd')}
                           </button>
@@ -2156,10 +2290,10 @@ export class AuraRequestsViewElement extends LitElement {
                               ${cols.model
                                 ? html`
                                     <td>
-                                      <div class="cell-main">${r.modelName}</div>
-                                      <div class="cell-sub">
-                                        Ctx ${formatCompactNumber(r.ctx)}${r.ctxPct > 0 ? ` (${r.ctxPct}%)` : ''}
-                                      </div>
+                                      <div class="cell-main">${r.modelName || r.modelId || '-'}</div>
+                                      ${r.modelId && r.modelId !== r.modelName && r.modelId !== 'unknown'
+                                        ? html`<div class="cell-sub cell-mono">${r.modelId}</div>`
+                                        : null}
                                     </td>
                                   `
                                 : null}
@@ -2167,9 +2301,11 @@ export class AuraRequestsViewElement extends LitElement {
                                 ? html`
                                     <td>
                                       <div class="tok-cell">
-                                        <div>
-                                          ${formatCompactNumber(r.inTok)} /
-                                          <span style="color:var(--aura-tier-healthy)">${formatCompactNumber(r.cacheRead)}</span> /
+                                        <div class="tok-nums">
+                                          ${formatCompactNumber(r.inTok)}
+                                          <span class="tok-sep">/</span>
+                                          <span class="tok-cache-val">${formatCompactNumber(r.cacheRead)}</span>
+                                          <span class="tok-sep">/</span>
                                           ${formatCompactNumber(r.outTok)}
                                         </div>
                                         ${this.renderTokenMiniBar(r)}
@@ -2180,21 +2316,16 @@ export class AuraRequestsViewElement extends LitElement {
                               ${cols.cache
                                 ? html`
                                     <td>
-                                      <span class="badge tier-${r.cacheTier}">
+                                      <span class="badge cache-badge tier-${r.cacheTier}">
                                         ${r.cacheHitPct !== null ? `${r.cacheHitPct}%` : r.cacheTier}
                                       </span>
                                     </td>
                                   `
                                 : null}
-                              ${cols.latency
-                                ? html`
-                                    <td>
-                                      <div class="cell-main">${r.ttftSec.toFixed(2)}s · ${r.tps} tok/s</div>
-                                      <div class="cell-sub">Total ${r.totDur.toFixed(2)}s</div>
-                                    </td>
-                                  `
+                              ${cols.latency ? html`<td>${this.renderLatencyCell(r)}</td>` : null}
+                              ${cols.cost
+                                ? html`<td class="num-col"><span class="cost-val">$${r.costUsd.toFixed(4)}</span></td>`
                                 : null}
-                              ${cols.cost ? html`<td>$${r.costUsd.toFixed(4)}</td>` : null}
                               ${cols.tools
                                 ? html`
                                     <td>
@@ -2209,7 +2340,10 @@ export class AuraRequestsViewElement extends LitElement {
                                                 this.filterByTool(r.tools[0]?.rawName || '');
                                               }}
                                             >
-                                              ${r.tools[0]?.rawName}${r.toolCount > 1 ? ` +${r.toolCount - 1}` : ''}
+                                              <span class="tool-name-text">${r.tools[0]?.rawName}</span>
+                                              ${r.toolCount > 1
+                                                ? html`<span class="tool-more">+${r.toolCount - 1}</span>`
+                                                : null}
                                             </button>
                                           `
                                         : html`<span style="opacity:.45">-</span>`}
