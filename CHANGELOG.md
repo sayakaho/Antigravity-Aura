@@ -1,6 +1,21 @@
 # Changelog
 
-All notable changes to **Antigravity Aura** will be documented in this file.
+All notable changes to **Aura** will be documented in this file.
+
+## [0.6.0] - 2026-12-11
+
+### Added
+- **Unified `aura` CLI & One-Line Installer (`install.sh`)**: Introduced a single cross-platform `aura` CLI (`src/cli/`) unifying local Web Console management (`aura`, `start`, `stop`, `restart`, `open`, `status`, `logs`), self-hosted Hub (`aura hub init|start|stop|status`), sync Agent (`aura agent init|sync|start|stop|daemon|status`), OS service management (`aura service install|uninstall|restart|status` for macOS `launchd` and Linux `systemd`), Harness plugin management (`aura plugin install|uninstall|status` for Antigravity and Claude Code), diagnostics (`aura doctor`), and SHA256-verified self-upgrades (`aura upgrade`).
+- **Self-Hosted Multi-Device Hub & Standalone Sync Agent**: Added self-hosted Hub mode (`src/cloud/node-server.ts` + SQLite/FS adapters, zero Cloudflare dependency) alongside optional Cloudflare Pages + D1 + R2 + Access serverless backend (`src/cloud/pages-worker.ts`) and incremental gzip sync agent (`src/agent/`) with `standard`/`strict`/`none` privacy policies and hot/cold archival.
+- **Decoupled Release Artifacts**: Release CI now publishes three independent archives with `.sha256` checksums — `aura-v*.tar.gz` (full CLI + Web UI + Hub + Agent + plugins), `aura-plugin-antigravity-v*.zip` (headless Antigravity plugin without Web UI), and `aura-plugin-claude-code-v*.zip` (headless Claude Code MCP bridge plugin).
+
+### Changed
+- **Repository Rebrand to `sayakaho/aura`**: Unified repository name, URLs, installer endpoints, and documentation under `Aura` (`https://github.com/sayakaho/aura`).
+- **Core Analytics & UI Performance**: Materialized the `sessions` table in `RequestIndexStore`, split query caches, collapsed `QuotaTracker` rolling windows, eliminated synchronous I/O stalls on startup/bridge paths, unified `MutationObserver` orchestration in `src/injection/dom-hub.ts`, unified Web Console donut cards & popovers with cloud-mode support, and refined the Requests table model/TTFT column layout.
+- **Hardened Release Pipeline**: Pinned all third-party GitHub Actions to full 40-char commit SHAs, enforced least-privilege permissions, disabled toolchain caches on release builds (`zizmor` zero findings), and added automated `install.sh` end-to-end smoke testing.
+
+### Fixed
+- **Shared Request Query & WASM SQLite / Protobuf Hot Paths**: Unified request query parameter parsing and atomic file helpers (`writeFileAtomicSync`), and resolved edge cases in WASM SQLite and protobuf decoding hot paths.
 
 ## [0.5.4] - 2026-12-08
 
