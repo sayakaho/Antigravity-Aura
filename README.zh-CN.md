@@ -100,99 +100,93 @@
 
 ## 快速开始
 
-先拉取源码并构建所需产物（Node 18+ / Bun 均可直接运行构建后的单文件 CLI）：
+### 一键安装 `aura` CLI（推荐，macOS / Linux）
+
+只要机器已有 **Node.js >= 18** 或 **Bun >= 1.2**，一行命令即可完成安装（内置本地控制台、自托管 Hub、同步 Agent 与 Antigravity / Claude Code 插件包）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh
+```
+
+安装完成后可按需执行以下任一模式，无需 clone 源码或手动编译：
+
+#### 方式一：纯本地单机使用（无需云端、无需 Agent、无需插件）
+
+```bash
+aura                        # 后台启动本地 Web 控制台（http://127.0.0.1:51980/web/）
+aura open                   # 启动并在浏览器打开
+aura service install local  # 可选：注册 launchd / systemd 开机自启
+aura status                 # 查看运行状态与插件状态
+aura logs local -f          # 实时查看日志
+```
+
+#### 方式二：普通服务器自托管 Hub + Agent（多设备聚合，无 Cloudflare 依赖）
+
+1. **在服务器（VPS / 内网主机 / NAS）一键初始化并常驻运行 Hub**：
+
+   ```bash
+   # 先执行上述 curl 一键安装脚本，然后初始化（自动生成随机 INGEST_TOKEN 并保存至 ~/.config/aura/hub.json）
+   aura hub init --host 0.0.0.0 --port 51980 --data-dir /var/lib/aura-hub
+
+   # 后台启动或直接注册为系统服务（root / --system 安装至 /etc/systemd/system）
+   aura hub start
+   # 或：aura service install hub --system
+   ```
+
+   生产环境建议前置 Nginx / Caddy 反代提供 HTTPS；也可通过环境变量覆盖：`AURA_HOST`、`AURA_PORT`、`AURA_DATA_DIR`、`AURA_INGEST_TOKEN`、`AURA_VIEW_TOKEN`。
+
+2. **在每台开发机配置并启动同步 Agent**：
+
+   ```bash
+   # 初始化配置（支持 --privacy standard|strict|none，默认 standard）
+   aura agent init --url https://aura.example.com --token "<Hub 生成的 INGEST_TOKEN>" --name "MacBook-Pro"
+
+   # 手动同步一次（或加 --dry-run 预览）
+   aura agent sync
+
+   # 后台启动守护进程，或注册为开机自启系统服务
+   aura agent start
+   # 或：aura service install agent
+   ```
+
+#### 方式三：安装 IDE / CLI 插件（可选）
+
+```bash
+aura plugin install all          # 同时安装 Antigravity 与 Claude Code 插件（并自动注册 Claude Code MCP / /agy）
+aura plugin install antigravity  # 仅安装 Antigravity 宿主插件
+aura plugin install claude-code  # 仅安装 Claude Code 跨端桥接插件
+aura plugin status               # 查看插件安装与健康状态
+```
+
+- **CLI 配额桥接说明**：Antigravity Sidecar 首次启动时会自动安装 statusLine 包装脚本并串联 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（保留已有自定义命令）。在 `config.json` 中设置 `"cliQuotaBridge": false` 或设置 `AURA_CLI_QUOTA_BRIDGE=0` 后重启即可还原。
+- **独立安装 Antigravity 插件**：也可从 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 直接下载 `aura-dashboard-v*.zip` 解压至 `~/.gemini/config/plugins/aura-dashboard`。
+
+#### 常用运维命令
+
+```bash
+aura doctor                 # 一键诊断运行环境、数据源、服务与插件状态
+aura upgrade                # 拉取最新 GitHub Release 并校验 SHA256 自动升级（保留全部配置）
+aura upgrade --check        # 仅检查新版本
+aura service status         # 查看 launchd / systemd 托管服务状态
+aura stop                   # 停止本地服务（或 aura hub stop / aura agent stop）
+```
+
+### 方式四：Cloudflare 无服务器云端与源码构建（可选）
+
+若需要部署到 Cloudflare Pages + D1 + R2，或进行本地源码二次开发：
 
 ```bash
 git clone https://github.com/sayakaho/Antigravity-Aura.git aura
 cd aura
-
 bun install
 bun run build
-```
 
-> 若只需要单一项产物，可按需执行 `bun run build:server`、`bun run build:agent` 或 `bun run build:plugins`。
-
-### 方式一：纯本地单机使用（无需云端、无需 Agent、无需插件）
-
-直接在本机启动 Aura Web 控制台，实时分析本机 Antigravity App / CLI 与 Claude Code 数据：
-
-```bash
-# 源码直接运行（http://127.0.0.1:51980/web/）
-bun run web
-
-# 或使用构建后的单文件 CLI（Node 18+ / Bun 均可）
-node dist/server/cli.mjs
-```
-
-### 方式二：普通服务器自托管 Hub + Agent（多设备聚合，无 Cloudflare 依赖）
-
-1. **在服务器（VPS / 内网主机 / NAS）启动自托管 Hub**：
-   将 `dist/server/`（含 `cli.mjs`、`sql-wasm.wasm` 与 `web/`）拷贝至服务器后运行：
-
-   ```bash
-   # 开发环境快捷命令
-   bun run start:hub -- \
-     --ingest-token "<你的写入密钥>" \
-     --view-token "<可选查看密码>" \
-     --host 0.0.0.0 --port 51980 \
-     --data-dir /var/lib/aura-hub
-
-   # 生产服务器直接用 Node 或 Bun 运行构建产物
-   node dist/server/cli.mjs hub \
-     --ingest-token "<你的写入密钥>" \
-     --view-token "<可选查看密码>" \
-     --host 0.0.0.0 --port 51980 \
-     --data-dir /var/lib/aura-hub
-   ```
-
-   也可通过环境变量配置：`AURA_SERVER_MODE=hub`、`AURA_HOST`、`AURA_PORT`、`AURA_DATA_DIR`、`AURA_INGEST_TOKEN`、`AURA_VIEW_TOKEN`。生产环境建议前置 Nginx / Caddy 反代提供 HTTPS。
-
-2. **在每台开发机启动 `aura-agent` 同步数据**：
-
-   ```bash
-   # 初始化配置（支持 --privacy standard|strict|none，默认 standard）
-   bun run agent -- init --url https://aura.example.com --token "<你的写入密钥>" --name "MacBook-Pro"
-
-   # 手动同步一次（或加 --dry-run 预览）
-   bun run agent -- sync
-
-   # 启动后台监听守护进程
-   bun run agent -- daemon
-   ```
-
-   构建后同样可在任意机器直接运行 `node dist/agent/cli.mjs init|sync|daemon|status`。
-
-### 方式三：Cloudflare 无服务器云端（可选）
-
-如果希望使用 Cloudflare Pages + D1 + R2 零运维托管，完成 D1 建表后一键部署：
-
-```bash
-# 1. 初始化远程 D1 表结构（migrations/0001_init.sql）
+# 可选：部署 Cloudflare 无服务器版本
 bun run db:migrate:remote
-
-# 2. 构建并部署 Cloudflare Pages Worker（需配置好 D1/R2 绑定与 INGEST_TOKEN / VIEW_TOKEN 或 CF Access）
 bun run deploy:cloud
 ```
 
-随后在开发机通过 `aura-agent init --url https://<your-pages-domain> --token <INGEST_TOKEN>` 同步即可（若启用了 Cloudflare Access，附加 `--cf-access-id` 与 `--cf-access-secret`）。
-
-### 方式四：安装 IDE / CLI 插件（可选）
-
-#### Antigravity 插件
-- **让 Antigravity 自动安装**：在对话中发送仓库链接，安装完成后重启 Antigravity 即可：
-  ```text
-  请帮我安装 Aura 插件：https://github.com/sayakaho/Antigravity-Aura
-  ```
-- **下载发布包或源码软链**：从 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 下载 `aura-dashboard-v*.zip` 解压至 `~/.gemini/config/plugins/aura-dashboard`，或在源码目录执行：
-  ```bash
-  bun run link:plugin
-  agy plugin validate ./dist/plugins/antigravity
-  agy plugin enable aura-dashboard
-  ```
-- **CLI 配额桥接说明**：Sidecar 首次启动时会自动安装 statusLine 包装脚本并串联 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（保留已有自定义命令）。在 `config.json` 中设置 `"cliQuotaBridge": false` 或设置 `AURA_CLI_QUOTA_BRIDGE=0` 后重启即可还原。
-
-#### Claude Code 插件（`aura-bridge`）
-构建完成后，`dist/plugins/claude-code/` 包含完整的 `.claude-plugin/plugin.json`、`.mcp.json`、`/agy` 命令与 `antigravity-bridge` 技能，可直接在 Claude Code 中加载该目录启用跨端会话检索与读取。
+随后在开发机通过 `aura agent init --url https://<your-pages-domain> --token <INGEST_TOKEN>` 同步即可（若启用了 Cloudflare Access，附加 `--cf-access-id` 与 `--cf-access-secret`）。
 
 ## 配置
 
@@ -203,7 +197,8 @@ bun run deploy:cloud
 | 文件 / 目录 | 所在位置 | 说明 |
 | :--- | :--- | :--- |
 | `config.json` | 配置目录 | 经 Schema 校验的宿主插件主配置（`AuraConfig`） |
-| `agent.json` | 配置目录 | `aura-agent` 远端服务端地址、Token、设备 ID 与隐私策略配置 |
+| `hub.json` | 配置目录 | `aura hub init` 生成的自托管 Hub 监听地址、数据目录与鉴权密钥 |
+| `agent.json` | 配置目录 | `aura agent` 远端服务端地址、Token、设备 ID 与隐私策略配置 |
 | `hub/`（或 `--data-dir`） | 配置目录 / 自定义 | 自托管 Hub 模式的持久化数据目录（`aura_hub.db` 与 `objects/` 压缩归档） |
 | `custom.css` / `custom.js` | 配置目录 | 宿主插件自定义样式表与顶层扩展脚本 |
 | `i18n.override.json` | 配置目录 | 覆盖宿主激活语言词典的自定义词条 |
@@ -243,13 +238,15 @@ bun run deploy:cloud
 
 ```text
 aura/
-├── .github/workflows/release.yml   # CI 校验与构建发布流程
+├── .github/workflows/release.yml   # CI 校验与构建发布流程（含 CLI 与插件双发布包）
+├── install.sh                      # POSIX 一键安装脚本（curl | sh）
 ├── assets/                         # 图标与界面预览截图
 ├── migrations/                     # 远端/Hub 聚合数据库 Schema（0001_init.sql）
 ├── scripts/                        # 多目标构建、Cloudflare 部署、软链与热重载脚本
 ├── skills/aura-theme/SKILL.md      # 宿主技能声明、配置 Schema 与 HTTP API 规范
 ├── src/
-│   ├── agent/                      # 独立遥测采集与增量同步 CLI（aura-agent）
+│   ├── agent/                      # 独立遥测采集与增量同步引擎
+│   ├── cli/                        # 统一 `aura` CLI（进程管理、launchd/systemd、插件、诊断、自更新）
 │   ├── cloud/                      # 远端聚合服务端（通用 Handler、SQLite/FS Hub 适配器、CF Worker/Access）
 │   ├── harness/                    # 多 Harness 适配器注册表（Antigravity、Claude Code）
 │   ├── harness-targets/            # 多插件分发目标生成器（antigravity、claude-code）

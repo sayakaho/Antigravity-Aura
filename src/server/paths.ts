@@ -64,11 +64,16 @@ export function resolveCoreWebPort(env: Record<string, string | undefined> = pro
 }
 
 export function resolveCoreServerEntryPath(baseDir: string = HERE): string | null {
+  const auraHome =
+    process.env.AURA_HOME?.trim() || path.join(os.homedir(), '.local', 'share', 'aura');
   const candidates = [
     path.join(baseDir, 'web-server', 'cli.mjs'),
+    path.resolve(baseDir, '../../../../aura.mjs'),
+    path.resolve(baseDir, '../../../aura.mjs'),
     path.resolve(baseDir, '../../../server/cli.mjs'),
     path.resolve(baseDir, '../../../../server/cli.mjs'),
-    path.resolve(baseDir, '../../dist/server/cli.mjs')
+    path.resolve(baseDir, '../../dist/server/cli.mjs'),
+    path.join(auraHome, 'aura.mjs')
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;

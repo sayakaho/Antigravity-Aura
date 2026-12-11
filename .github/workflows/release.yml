@@ -110,10 +110,12 @@ jobs:
           fi
 
           ARCHIVE="aura-dashboard-${TAG}.zip"
+          CLI_ARCHIVE="aura-${TAG}.tar.gz"
           {
             echo "tag=${TAG}"
             echo "version=${VERSION}"
             echo "archive=${ARCHIVE}"
+            echo "cli_archive=${CLI_ARCHIVE}"
             echo "prerelease=${IS_PRERELEASE}"
             echo "draft=${IS_DRAFT}"
           } >> "${GITHUB_OUTPUT}"
@@ -136,12 +138,28 @@ jobs:
           set -eu
           node -e 'console.log("Node:", process.version);'
           node --check dist/server/cli.mjs
+          node --check dist/agent/cli.mjs
+          node --check dist/cli/aura.mjs
           node --check dist/plugins/antigravity/sidecars/dashboard/main.mjs
           node --check dist/plugins/antigravity/sidecars/dashboard/metrics-capsule.mjs
           node --check dist/plugins/antigravity/sidecars/dashboard/web-server/cli.mjs
+          node dist/cli/aura.mjs --version
+          node dist/cli/aura.mjs --help >/dev/null
+          sh -n install.sh
           node -e '
             const fs = require("node:fs");
             const required = [
+              "dist/cli/aura.mjs",
+              "dist/cli/package.json",
+              "dist/cli/sql-wasm.wasm",
+              "dist/cli/web/index.html",
+              "dist/cli/web/web.js",
+              "dist/cli/web/web.css",
+              "dist/cli/web/logo.webp",
+              "dist/cli/plugins/antigravity/plugin.json",
+              "dist/cli/plugins/antigravity/sidecars/dashboard/main.mjs",
+              "dist/cli/plugins/claude-code/.claude-plugin/plugin.json",
+              "dist/cli/plugins/claude-code/mcp/server.mjs",
               "dist/plugins/antigravity/plugin.json",
               "dist/plugins/antigravity/README.md",
               "dist/plugins/antigravity/LICENSE",
@@ -184,16 +202,20 @@ jobs:
             exit 1
           fi
 
-      - name: Package distribution zip & SHA256 checksum
+      - name: Package distribution archives & SHA256 checksums
         env:
           ARCHIVE: ${{ steps.meta.outputs.archive }}
+          CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
         run: |
           set -eu
           mkdir -p release
           RELEASE_DIR="$(pwd)/release"
           (cd dist/plugins/antigravity && zip -qr "${RELEASE_DIR}/${ARCHIVE}" .)
+          (cd dist/cli && tar -czf "${RELEASE_DIR}/${CLI_ARCHIVE}" .)
           (cd release && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          (cd release && sha256sum "${CLI_ARCHIVE}" > "${CLI_ARCHIVE}.sha256")
           unzip -l "release/${ARCHIVE}"
+          tar -tzf "release/${CLI_ARCHIVE}"
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -202,6 +224,8 @@ jobs:
           path: |
             release/${{ steps.meta.outputs.archive }}
             release/${{ steps.meta.outputs.archive }}.sha256
+            release/${{ steps.meta.outputs.cli_archive }}
+            release/${{ steps.meta.outputs.cli_archive }}.sha256
           retention-days: 30
 
       - name: Extract release notes from CHANGELOG.md
@@ -261,6 +285,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
           ARCHIVE: ${{ steps.meta.outputs.archive }}
+          CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           IS_DRAFT: ${{ steps.meta.outputs.draft }}
           EVENT_NAME: ${{ github.event_name }}
@@ -268,14 +293,19 @@ jobs:
           NOTES_FILE: ${{ steps.notes.outputs.file }}
         run: |
           set -eu
+          ASSETS=(
+            "release/${ARCHIVE}"
+            "release/${ARCHIVE}.sha256"
+            "release/${CLI_ARCHIVE}"
+            "release/${CLI_ARCHIVE}.sha256"
+          )
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading replacement assets..."
-            gh release upload "${TAG}" "release/${ARCHIVE}" "release/${ARCHIVE}.sha256" --clobber
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
             ARGS=(
               "${TAG}"
-              "release/${ARCHIVE}"
-              "release/${ARCHIVE}.sha256"
+              "${ASSETS[@]}"
               --title "Aura Dashboard ${TAG}"
             )
             if [ "${HAS_NOTES}" = "true" ] && [ -s "${NOTES_FILE}" ]; then
@@ -300,13 +330,16 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           ARCHIVE: ${{ steps.meta.outputs.archive }}
+          CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
           PUBLISHED: ${{ github.event_name == 'push' || inputs.publish_release }}
         run: |
           {
-            echo "### Aura Dashboard Release Package"
+            echo "### Aura Release Packages"
             echo "- **Tag**: \`${TAG}\`"
             echo "- **Version**: \`${VERSION}\`"
-            echo "- **Archive**: \`${ARCHIVE}\` ($(du -h "release/${ARCHIVE}" | cut -f1))"
-            echo "- **SHA256**: \`$(cut -d' ' -f1 "release/${ARCHIVE}.sha256")\`"
+            echo "- **CLI Archive**: \`${CLI_ARCHIVE}\` ($(du -h "release/${CLI_ARCHIVE}" | cut -f1))"
+            echo "- **CLI SHA256**: \`$(cut -d' ' -f1 "release/${CLI_ARCHIVE}.sha256")\`"
+            echo "- **Antigravity Plugin Zip**: \`${ARCHIVE}\` ($(du -h "release/${ARCHIVE}" | cut -f1))"
+            echo "- **Plugin SHA256**: \`$(cut -d' ' -f1 "release/${ARCHIVE}.sha256")\`"
             echo "- **GitHub Release Published**: \`${PUBLISHED}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

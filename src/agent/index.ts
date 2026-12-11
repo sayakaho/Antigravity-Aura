@@ -5,6 +5,9 @@
  * analytics to a remote Aura Hub server (self-hosted Node/Bun or Cloudflare Pages).
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   AGENT_CONFIG_PATH,
   loadAgentConfig,
@@ -39,16 +42,16 @@ function parseFlags(argv: string[]): { command: string; flags: Record<string, st
   return { command, flags };
 }
 
-function printHelp(): void {
+export function printAgentHelp(cmdName = 'aura agent'): void {
   console.log(`Aura Agent — Standalone Telemetry Sync CLI
 
 Usage:
-  aura-agent init --url <server_url> --token <ingest_token> [--cf-access-id <id> --cf-access-secret <secret>] [--name <device>] [--privacy standard|strict|none] [--hot-days 14] [--hot-max 15000]
-  aura-agent sync [--force] [--dry-run] [--hot-days 14] [--hot-max 15000] [--no-archives]
-  aura-agent daemon [--interval 60] [--debounce 15] [--force-initial]
-  aura-agent status
+  ${cmdName} init --url <server_url> --token <ingest_token> [--cf-access-id <id> --cf-access-secret <secret>] [--name <device>] [--privacy standard|strict|none] [--hot-days 14] [--hot-max 15000]
+  ${cmdName} sync [--force] [--dry-run] [--hot-days 14] [--hot-max 15000] [--no-archives]
+  ${cmdName} daemon [--interval 60] [--debounce 15] [--force-initial]
+  ${cmdName} status
 
-Works with both self-hosted \`aura-server hub\` and Cloudflare Pages deployments.
+Works with both self-hosted \`aura hub\` and Cloudflare Pages deployments.
 
 Environment overrides:
   AURA_SERVER_URL (or AURA_CLOUD_URL), AURA_INGEST_TOKEN, AURA_DEVICE_ID, AURA_DEVICE_NAME, AURA_PRIVACY
@@ -171,15 +174,18 @@ async function runDaemon(cfg: AuraAgentConfig, forceInitial: boolean): Promise<v
   }
 }
 
-async function main(): Promise<void> {
-  const { command, flags } = parseFlags(process.argv.slice(2));
+export async function runAgentCli(
+  argv: string[] = process.argv.slice(2),
+  cmdName = 'aura-agent'
+): Promise<void> {
+  const { command, flags } = parseFlags(argv);
   const baseCfg = loadAgentConfig();
   const cfg = applyFlagOverrides(baseCfg, flags);
 
   switch (command) {
     case 'init': {
       if (!cfg.cloudUrl || !cfg.ingestToken) {
-        console.error('Error: --url and --token are required for `aura-agent init`.');
+        console.error(`Error: --url and --token are required for \`${cmdName} init\`.`);
         process.exit(1);
       }
       saveAgentConfig(cfg);
@@ -240,12 +246,27 @@ async function main(): Promise<void> {
 
     case 'help':
     default:
-      printHelp();
+      printAgentHelp(cmdName);
       break;
   }
 }
 
-main().catch((err) => {
-  console.error('[aura-agent] Fatal error:', err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+function isDirectEntry(): boolean {
+  if (typeof (import.meta as { main?: boolean }).main === 'boolean') {
+    return Boolean((import.meta as { main?: boolean }).main);
+  }
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entry) === path.resolve(fileURLToPath(import.meta.url));
+  }
+}
+
+if (isDirectEntry()) {
+  runAgentCli().catch((err) => {
+    console.error('[aura-agent] Fatal error:', err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}

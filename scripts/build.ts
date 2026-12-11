@@ -24,6 +24,7 @@ const SRC_DIR = path.join(ROOT_DIR, 'src');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const SERVER_DIST_DIR = path.join(DIST_DIR, 'server');
 const AGENT_DIST_DIR = path.join(DIST_DIR, 'agent');
+const CLI_DIST_DIR = path.join(DIST_DIR, 'cli');
 const WEB_DIST_DIR = path.join(SERVER_DIST_DIR, 'web');
 
 function ensureDir(dirPath: string): void {
@@ -48,14 +49,15 @@ function copyFileSafe(src: string, dest: string): void {
   fs.copyFileSync(src, dest);
 }
 
-function copyDirRecursive(src: string, dest: string): void {
+function copyDirRecursive(src: string, dest: string, excludeNames?: ReadonlySet<string>): void {
   if (!fs.existsSync(src)) return;
   ensureDir(dest);
   for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    if (excludeNames?.has(entry.name)) continue;
     const srcPath = path.join(src, entry.name);
     const destPath = path.join(dest, entry.name);
     if (entry.isDirectory()) {
-      copyDirRecursive(srcPath, destPath);
+      copyDirRecursive(srcPath, destPath, excludeNames);
     } else {
       fs.copyFileSync(srcPath, destPath);
     }
@@ -100,6 +102,7 @@ export interface BuildTargetSelection {
   web: boolean;
   server: boolean;
   agent: boolean;
+  cli: boolean;
   plugins: HarnessPluginTarget[];
   webPort: number;
   embedServer: boolean;
@@ -134,6 +137,7 @@ export function parseBuildArgs(argv: string[]): {
         web: true,
         server: true,
         agent: true,
+        cli: true,
         plugins: [...HARNESS_PLUGIN_TARGETS],
         webPort,
         embedServer
@@ -144,6 +148,7 @@ export function parseBuildArgs(argv: string[]): {
   let buildWeb = false;
   let buildServer = false;
   let buildAgent = false;
+  let buildCli = false;
   const pluginMap = new Map<string, HarnessPluginTarget>();
 
   for (const token of rawTargets) {
@@ -155,6 +160,12 @@ export function parseBuildArgs(argv: string[]): {
         buildWeb = true;
       } else if (part === 'agent') {
         buildAgent = true;
+      } else if (part === 'cli') {
+        buildCli = true;
+        buildWeb = true;
+        for (const t of HARNESS_PLUGIN_TARGETS) {
+          pluginMap.set(t.id, t);
+        }
       } else if (part === 'plugins') {
         buildWeb = true;
         buildServer = true;
@@ -186,6 +197,7 @@ export function parseBuildArgs(argv: string[]): {
       web: buildWeb,
       server: buildServer,
       agent: buildAgent,
+      cli: buildCli,
       plugins: Array.from(pluginMap.values()),
       webPort,
       embedServer
@@ -310,6 +322,69 @@ async function buildAgentTarget(
 
   const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
   copyFileSafe(wasmSrcPath, path.join(AGENT_DIST_DIR, 'sql-wasm.wasm'));
+}
+
+async function buildCliTarget(
+  meta: PluginBuildMetadata,
+  shouldMinify: boolean
+): Promise<void> {
+  cleanDirContents(CLI_DIST_DIR);
+
+  const cliRes = await build({
+    entrypoints: [path.join(SRC_DIR, 'cli', 'index.ts')],
+    outdir: CLI_DIST_DIR,
+    naming: 'aura.mjs',
+    minify: shouldMinify,
+    sourcemap: 'none',
+    target: 'node',
+    format: 'esm',
+    external: ['node:sqlite', 'bun:sqlite'],
+    define: {
+      __AURA_VERSION__: JSON.stringify(meta.version)
+    }
+  });
+  if (!cliRes.success) {
+    throw new Error(`Unified Aura CLI build failed:\n${cliRes.logs.map(String).join('\n')}`);
+  }
+
+  const cliEntryPath = path.join(CLI_DIST_DIR, 'aura.mjs');
+  const rawEntry = fs.readFileSync(cliEntryPath, 'utf8');
+  if (!rawEntry.startsWith('#!/usr/bin/env node')) {
+    fs.writeFileSync(cliEntryPath, `#!/usr/bin/env node\n${rawEntry}`, 'utf8');
+  }
+  fs.chmodSync(cliEntryPath, 0o755);
+
+  const cliPkg = {
+    name: meta.name,
+    version: meta.version,
+    description: meta.description,
+    type: 'module',
+    bin: {
+      aura: './aura.mjs'
+    }
+  };
+  fs.writeFileSync(
+    path.join(CLI_DIST_DIR, 'package.json'),
+    JSON.stringify(cliPkg, null, 2) + '\n',
+    'utf8'
+  );
+
+  const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  copyFileSafe(wasmSrcPath, path.join(CLI_DIST_DIR, 'sql-wasm.wasm'));
+  copyDirRecursive(WEB_DIST_DIR, path.join(CLI_DIST_DIR, 'web'));
+
+  // Exclude embedded web-server duplicate from bundled plugins; sidecar resolves ../../../../aura.mjs directly.
+  const excludeDuplicateServer = new Set(['web-server']);
+  for (const target of HARNESS_PLUGIN_TARGETS) {
+    const builtPluginDir = path.join(DIST_DIR, target.outputSubdir);
+    if (fs.existsSync(builtPluginDir)) {
+      copyDirRecursive(
+        builtPluginDir,
+        path.join(CLI_DIST_DIR, 'plugins', target.id),
+        excludeDuplicateServer
+      );
+    }
+  }
 }
 
 async function buildAntigravitySidecarRuntime(
@@ -497,6 +572,7 @@ export async function runBuild(
     web: true,
     server: true,
     agent: true,
+    cli: true,
     plugins: [...HARNESS_PLUGIN_TARGETS],
     webPort: 51980,
     embedServer: false
@@ -511,7 +587,8 @@ export async function runBuild(
     selection.server ? 'server' : null,
     selection.agent ? 'agent' : null,
     selection.web ? 'web' : null,
-    ...selection.plugins.map((p) => `plugin:${p.id}`)
+    ...selection.plugins.map((p) => `plugin:${p.id}`),
+    selection.cli ? 'cli' : null
   ]
     .filter(Boolean)
     .join(', ');
@@ -535,6 +612,10 @@ export async function runBuild(
 
   for (const pluginTarget of selection.plugins) {
     await buildPluginTarget(pluginTarget, meta, selection, isDev, shouldMinify);
+  }
+
+  if (selection.cli) {
+    await buildCliTarget(meta, shouldMinify);
   }
 
   const elapsed = Date.now() - startTime;

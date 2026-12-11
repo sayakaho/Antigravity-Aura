@@ -100,99 +100,93 @@ Built with Lit and Material 3 Expressive (`@m3e/web`), unifying analytics across
 
 ## Quick Start
 
-Clone and build all artifacts (built standalone CLIs run on both Node.js 18+ and Bun):
+### One-Line `aura` CLI Install (Recommended, macOS / Linux)
+
+With **Node.js >= 18** or **Bun >= 1.2** available, install the unified `aura` CLI (bundling the local console, self-hosted Hub, sync Agent, and Antigravity / Claude Code plugins) in one command:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh
+```
+
+No git clone or manual build required:
+
+#### Option 1: Pure Local Mode (No Cloud, No Agent, No Plugin Required)
+
+```bash
+aura                        # Start local Web Console in background (http://127.0.0.1:51980/web/)
+aura open                   # Start (if needed) and open in browser
+aura service install local  # Optional: register launchd / systemd auto-start service
+aura status                 # Show running roles, OS services, and plugins
+aura logs local -f          # Stream live logs
+```
+
+#### Option 2: Self-Hosted Hub + Agent on a Standard Server (No Cloudflare Required)
+
+1. **Initialize and run the Hub on your VPS / LAN server / NAS**:
+
+   ```bash
+   # Install Aura CLI with the curl command above, then initialize (auto-generates INGEST_TOKEN into ~/.config/aura/hub.json)
+   aura hub init --host 0.0.0.0 --port 51980 --data-dir /var/lib/aura-hub
+
+   # Start in background or register as a system service
+   aura hub start
+   # or: aura service install hub --system
+   ```
+
+   Place Nginx or Caddy in front for HTTPS. Environment overrides are also supported: `AURA_HOST`, `AURA_PORT`, `AURA_DATA_DIR`, `AURA_INGEST_TOKEN`, `AURA_VIEW_TOKEN`.
+
+2. **Configure and run the sync Agent on each workstation**:
+
+   ```bash
+   # Initialize config (--privacy standard|strict|none, default: standard)
+   aura agent init --url https://aura.example.com --token "<your-ingest-token>" --name "MacBook-Pro"
+
+   # Run a one-shot sync (or preview with --dry-run)
+   aura agent sync
+
+   # Start background daemon or install OS auto-start service
+   aura agent start
+   # or: aura service install agent
+   ```
+
+#### Option 3: Install IDE / CLI Plugins (Optional)
+
+```bash
+aura plugin install all          # Install Antigravity & Claude Code plugins (registers Claude Code MCP & /agy)
+aura plugin install antigravity  # Antigravity host plugin only
+aura plugin install claude-code  # Claude Code bridge plugin only
+aura plugin status               # Inspect installation & health
+```
+
+- **CLI Quota Bridge**: On first Antigravity Sidecar launch, Aura installs a statusLine wrapper chaining `~/.gemini/antigravity-cli/settings.json` (`statusLine.command`) while preserving custom commands. Disable with `"cliQuotaBridge": false` in `config.json` or `AURA_CLI_QUOTA_BRIDGE=0`, then restart Antigravity.
+- **Standalone Antigravity Archive**: You can also extract `aura-dashboard-v*.zip` from [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) directly into `~/.gemini/config/plugins/aura-dashboard`.
+
+#### Everyday Maintenance
+
+```bash
+aura doctor                 # Verify runtime, local data sources, services, and plugins
+aura upgrade                # Download latest GitHub Release, verify SHA256, and update in place
+aura upgrade --check        # Check for available updates
+aura service status         # Inspect launchd / systemd services
+aura stop                   # Stop local console (or aura hub stop / aura agent stop)
+```
+
+### Option 4: Cloudflare Serverless & Building from Source (Optional)
+
+If you prefer Cloudflare Pages + D1 + R2 hosting or source development:
 
 ```bash
 git clone https://github.com/sayakaho/Antigravity-Aura.git aura
 cd aura
-
 bun install
 bun run build
-```
 
-> To build selectively, run `bun run build:server`, `bun run build:agent`, or `bun run build:plugins`.
-
-### Option 1: Pure Local Mode (No Cloud, No Agent, No Plugin Required)
-
-Launch the local Web Console directly to analyze your local Antigravity App / CLI and Claude Code data:
-
-```bash
-# Run from source (http://127.0.0.1:51980/web/)
-bun run web
-
-# Or run the built standalone CLI with Node 18+ or Bun
-node dist/server/cli.mjs
-```
-
-### Option 2: Self-Hosted Hub + Agent on a Standard Server (No Cloudflare Required)
-
-1. **Start the Hub server on your VPS / LAN server / NAS**:
-   Copy `dist/server/` (`cli.mjs`, `sql-wasm.wasm`, and `web/`) to the server and run:
-
-   ```bash
-   # From source
-   bun run start:hub -- \
-     --ingest-token "<your-ingest-token>" \
-     --view-token "<optional-view-token>" \
-     --host 0.0.0.0 --port 51980 \
-     --data-dir /var/lib/aura-hub
-
-   # Or from built artifact (Node 18+ or Bun)
-   node dist/server/cli.mjs hub \
-     --ingest-token "<your-ingest-token>" \
-     --view-token "<optional-view-token>" \
-     --host 0.0.0.0 --port 51980 \
-     --data-dir /var/lib/aura-hub
-   ```
-
-   Environment variables are also supported: `AURA_SERVER_MODE=hub`, `AURA_HOST`, `AURA_PORT`, `AURA_DATA_DIR`, `AURA_INGEST_TOKEN`, `AURA_VIEW_TOKEN`. Place Nginx or Caddy in front for HTTPS.
-
-2. **Configure and run `aura-agent` on each workstation**:
-
-   ```bash
-   # Initialize config (--privacy standard|strict|none, default: standard)
-   bun run agent -- init --url https://aura.example.com --token "<your-ingest-token>" --name "MacBook-Pro"
-
-   # Run a one-shot sync (or preview with --dry-run)
-   bun run agent -- sync
-
-   # Start the background file-watching daemon
-   bun run agent -- daemon
-   ```
-
-   The built CLI also runs anywhere via `node dist/agent/cli.mjs init|sync|daemon|status`.
-
-### Option 3: Cloudflare Serverless Deployment (Optional)
-
-If you prefer serverless hosting on Cloudflare Pages + D1 + R2:
-
-```bash
-# 1. Apply the D1 schema (migrations/0001_init.sql)
+# Optional: deploy Cloudflare serverless backend
 bun run db:migrate:remote
-
-# 2. Build and deploy the Pages Worker (configure D1/R2 bindings and INGEST_TOKEN / VIEW_TOKEN or CF Access)
 bun run deploy:cloud
 ```
 
-Then point `aura-agent init --url https://<your-pages-domain> --token <INGEST_TOKEN>` at your deployment (add `--cf-access-id` and `--cf-access-secret` when protected by Cloudflare Access).
-
-### Option 4: Install IDE / CLI Plugins (Optional)
-
-#### Antigravity Plugin
-- **Install via Antigravity chat**: Send the repository URL to Antigravity and restart once installed:
-  ```text
-  Install the Aura plugin from https://github.com/sayakaho/Antigravity-Aura
-  ```
-- **Release archive or source symlink**: Extract `aura-dashboard-v*.zip` from [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) into `~/.gemini/config/plugins/aura-dashboard`, or symlink from source:
-  ```bash
-  bun run link:plugin
-  agy plugin validate ./dist/plugins/antigravity
-  agy plugin enable aura-dashboard
-  ```
-- **CLI Quota Bridge**: On first Sidecar launch, Aura installs a statusLine wrapper chaining `~/.gemini/antigravity-cli/settings.json` (`statusLine.command`) while preserving custom commands. Disable with `"cliQuotaBridge": false` in `config.json` or `AURA_CLI_QUOTA_BRIDGE=0`, then restart Antigravity.
-
-#### Claude Code Plugin (`aura-bridge`)
-After building, `dist/plugins/claude-code/` contains `.claude-plugin/plugin.json`, `.mcp.json`, the `/agy` command, and the `antigravity-bridge` skill. Load this directory in Claude Code to search and inspect Antigravity conversations directly.
+Then point `aura agent init --url https://<your-pages-domain> --token <INGEST_TOKEN>` at your deployment (add `--cf-access-id` and `--cf-access-secret` when protected by Cloudflare Access).
 
 ## Configuration
 
@@ -203,7 +197,8 @@ On first launch, Aura initializes persistent config and cache directories (overr
 | File / Directory | Location | Description |
 | :--- | :--- | :--- |
 | `config.json` | Config | Schema-validated host plugin configuration (`AuraConfig`) |
-| `agent.json` | Config | `aura-agent` remote server URL, token, device ID, and privacy settings |
+| `hub.json` | Config | Self-hosted Hub bind address, data directory, and auth tokens (`aura hub init`) |
+| `agent.json` | Config | `aura agent` remote server URL, token, device ID, and privacy settings |
 | `hub/` (or `--data-dir`) | Config / Custom | Self-hosted Hub persistent store (`aura_hub.db` + `objects/` compressed archives) |
 | `custom.css` / `custom.js` | Config | Host plugin custom stylesheet and top-level extension script |
 | `i18n.override.json` | Config | Custom overrides merged over the active host locale dictionary |
@@ -243,13 +238,15 @@ Multi-Harness Local Data Sources
 
 ```text
 aura/
-├── .github/workflows/release.yml   # CI verification & release packaging
+├── .github/workflows/release.yml   # CI verification & release packaging (CLI + plugin archives)
+├── install.sh                      # POSIX one-line installer (`curl | sh`)
 ├── assets/                         # Logo and UI screenshots
 ├── migrations/                     # Remote/Hub aggregation database schema (0001_init.sql)
 ├── scripts/                        # Multi-target build, Cloudflare deploy, symlink & reload scripts
 ├── skills/aura-theme/SKILL.md      # Host skill manifest, config schema & HTTP API reference
 ├── src/
-│   ├── agent/                      # Standalone telemetry collector & sync CLI (aura-agent)
+│   ├── agent/                      # Standalone telemetry collector & sync engine
+│   ├── cli/                        # Unified `aura` CLI (process, launchd/systemd, plugins, doctor, upgrade)
 │   ├── cloud/                      # Remote backend (shared handler, SQLite/FS Hub server, CF Worker/Access)
 │   ├── harness/                    # Multi-harness adapter registry (Antigravity, Claude Code)
 │   ├── harness-targets/            # Harness plugin manifest generators (antigravity, claude-code)

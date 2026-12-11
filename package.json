@@ -3,14 +3,19 @@
   "version": "0.5.4",
   "description": "Antigravity deep performance analytics, Claude-inspired typography, and interface design suite",
   "type": "module",
+  "bin": {
+    "aura": "./dist/cli/aura.mjs"
+  },
   "scripts": {
     "build": "bun run scripts/build.ts",
     "build:web": "bun run scripts/build.ts --target=web",
     "build:server": "bun run scripts/build.ts --target=server",
     "build:agent": "bun run scripts/build.ts --target=agent",
+    "build:cli": "bun run scripts/build.ts --target=cli",
     "build:plugins": "bun run scripts/build.ts --target=plugins",
     "build:plugin:antigravity": "bun run scripts/build.ts --target=plugin:antigravity",
     "dev": "bun run scripts/build.ts --watch",
+    "aura": "bun run src/cli/index.ts",
     "web": "bun run src/server/web-standalone.ts",
     "start:local": "bun run src/server/web-standalone.ts --mode local",
     "start:server": "bun run src/server/web-standalone.ts",

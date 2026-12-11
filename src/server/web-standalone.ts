@@ -110,8 +110,8 @@ Environment variables:
 `);
 }
 
-async function runCli(): Promise<void> {
-  const cliOpts = parseServerCliArgs(process.argv.slice(2));
+export async function runServerCli(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const cliOpts = parseServerCliArgs(argv);
 
   if (cliOpts.help) {
     printHelp();
@@ -194,5 +194,5 @@ function isDirectEntry(): boolean {
 }
 
 if (isDirectEntry()) {
-  void runCli();
+  void runServerCli();
 }
