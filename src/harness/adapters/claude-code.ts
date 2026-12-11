@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -27,8 +28,12 @@ const CLAUDE_PARSER_SIG_VERSION = 'v2';
 const CLAUDE_INDEX_CACHE_VERSION = 2;
 const MAX_CLAUDE_TIMING_MS = 600_000;
 const FALLBACK_START_MAX_GAP_MS = 180_000;
+const DISCOVERY_THROTTLE_MS = 5_000;
+const MAX_CONTEXT_CACHE_ENTRIES = 16;
 export const SKIP_NON_CONVERSATION_LINE_RE =
   /^\{"type":"(?:api-request-blob|api-request-shape|file-history-snapshot|file-history-delta|attachment|last-prompt|mode|permission-mode|atis-latch|tools-used|cost-state)"[,}]/;
+const CONTEXT_BREAKDOWN_SKIP_LINE_RE =
+  /^\{"type":"(?:api-request-blob|file-history-snapshot|file-history-delta|last-prompt|mode|permission-mode|atis-latch|tools-used|cost-state|system|progress|custom-title|summary)"[,}]/;
 export const IDE_CONTEXT_TAG_RE = /<(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>[\s\S]*?<\/(?:ide_opened_file|ide_selection|system-reminder|local-command-[^>]+|command-[^>]+)>/gi;
 
 const CLAUDE_MODEL_ALIASES: Record<string, string[]> = {
@@ -327,6 +332,30 @@ export function resolveDefaultClaudeConfigDir(): string {
   return path.join(os.homedir(), '.claude');
 }
 
+interface ParsedContextShape {
+  systemChars: number;
+  sysTools: Array<{ name: string; chars: number }>;
+  mcpTools: Array<{ name: string; chars: number }>;
+  mcpServers: string[];
+}
+
+interface ParsedContextStepMeta {
+  key: string;
+  ctx: number;
+  ctxLimit: number;
+  shapeHash: string;
+  attachmentChars: number;
+  chatChars: number;
+  hasUsage: boolean;
+  hasTools: boolean;
+}
+
+interface ParsedContextCacheEntry {
+  fileSig: string;
+  shapes: Map<string, ParsedContextShape>;
+  filteredSteps: ParsedContextStepMeta[];
+}
+
 export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
   public readonly descriptor: HarnessDescriptor;
   private readonly baseDir: string;
@@ -336,8 +365,14 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
 
   private readonly fileEntryCache = new Map<string, { fileSig: string; entry: HarnessSessionEntry | null }>();
   private readonly payloadCache = new Map<string, { fileSig: string; payload: HarnessSessionPayload }>();
+  private readonly contextCache = new Map<string, ParsedContextCacheEntry>();
   private readonly sessionIndexCache = new Map<string, { fileSig: string; entries: SessionIndexRecord[] }>();
   private readonly convFileMap = new Map<string, DiscoveredSessionFile>();
+  private readonly missingConvIds = new Map<string, number>();
+  private lastFullDiscoveryMs = 0;
+  private indexCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private isSavingIndexCache = false;
+  private indexCacheDirty = false;
   private watchActive = false;
   private discoveryCache: {
     scannedAtMs: number;
@@ -396,25 +431,45 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     } catch {}
   }
 
-  private saveIndexCacheToDisk(): void {
+  private scheduleSaveIndexCache(): void {
     if (!this.indexCachePath) return;
-    const tmpPath = `${this.indexCachePath}.tmp.${Date.now()}`;
+    this.indexCacheDirty = true;
+    if (this.indexCacheSaveTimer) {
+      clearTimeout(this.indexCacheSaveTimer);
+    }
+    this.indexCacheSaveTimer = setTimeout(() => {
+      this.indexCacheSaveTimer = null;
+      void this.flushIndexCacheAsync();
+    }, 1000);
+    this.indexCacheSaveTimer.unref?.();
+  }
+
+  private async flushIndexCacheAsync(): Promise<void> {
+    if (!this.indexCachePath || !this.indexCacheDirty || this.isSavingIndexCache) return;
+    this.isSavingIndexCache = true;
+    this.indexCacheDirty = false;
+    const tmpPath = `${this.indexCachePath}.${process.pid}.${Date.now()}.tmp`;
     try {
-      fs.mkdirSync(path.dirname(this.indexCachePath), { recursive: true });
+      await fsPromises.mkdir(path.dirname(this.indexCachePath), { recursive: true });
       const serializable: Record<string, { fileSig: string; entry: HarnessSessionEntry | null }> = {};
       for (const [k, v] of this.fileEntryCache.entries()) {
         serializable[k] = v;
       }
-      fs.writeFileSync(
+      await fsPromises.writeFile(
         tmpPath,
         JSON.stringify({ version: CLAUDE_INDEX_CACHE_VERSION, entries: serializable }),
         'utf8'
       );
-      fs.renameSync(tmpPath, this.indexCachePath);
+      await fsPromises.rename(tmpPath, this.indexCachePath);
     } catch {
       try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+        await fsPromises.unlink(tmpPath);
       } catch {}
+    } finally {
+      this.isSavingIndexCache = false;
+      if (this.indexCacheDirty) {
+        this.scheduleSaveIndexCache();
+      }
     }
   }
 
@@ -598,6 +653,8 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
 
     const { files, indexBySessionId } = this.discoverSessionFiles();
+    this.lastFullDiscoveryMs = now;
+    this.missingConvIds.clear();
     const fileByConvId = new Map<string, DiscoveredSessionFile>();
     for (const f of files) {
       fileByConvId.set(f.conversationId, f);
@@ -621,16 +678,46 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return this.getDiscoverySnapshot().summariesSig;
   }
 
+  private recordMissingConvId(conversationId: string, nowMs: number): void {
+    if (this.missingConvIds.size >= 1000) {
+      this.missingConvIds.clear();
+    }
+    this.missingConvIds.set(conversationId, nowMs);
+  }
+
   private resolveDiscoveredFile(conversationId: string): DiscoveredSessionFile | undefined {
     const cached = this.convFileMap.get(conversationId);
-    if (cached && fs.existsSync(cached.filePath)) {
-      return cached;
+    if (cached) {
+      if (fs.existsSync(cached.filePath)) {
+        return cached;
+      }
+      this.convFileMap.delete(conversationId);
     }
+
+    const now = Date.now();
+    const isDirty = Boolean(this.discoveryCache?.dirty);
+    if (!isDirty) {
+      const missedAt = this.missingConvIds.get(conversationId);
+      if (missedAt !== undefined && now - missedAt < DISCOVERY_THROTTLE_MS) {
+        return undefined;
+      }
+      if (this.lastFullDiscoveryMs > 0 && now - this.lastFullDiscoveryMs < DISCOVERY_THROTTLE_MS) {
+        this.recordMissingConvId(conversationId, now);
+        return undefined;
+      }
+    }
+
     const { files } = this.discoverSessionFiles();
+    this.lastFullDiscoveryMs = now;
+    this.missingConvIds.clear();
     for (const f of files) {
       this.convFileMap.set(f.conversationId, f);
     }
-    return this.convFileMap.get(conversationId);
+    const found = this.convFileMap.get(conversationId);
+    if (!found) {
+      this.recordMissingConvId(conversationId, now);
+    }
+    return found;
   }
 
   public getSessionSignature(conversationId: string): string | null {
@@ -1075,7 +1162,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     }
 
     if (indexMutated) {
-      this.saveIndexCacheToDisk();
+      this.scheduleSaveIndexCache();
     }
 
     entries.sort((a, b) => b.summary.lastModifiedTime.localeCompare(a.summary.lastModifiedTime));
@@ -1138,50 +1225,38 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     return payload;
   }
 
-  public loadContextBreakdown(
+  private getOrParseContextCache(
     conversationId: string,
-    stepIdx: number,
-    genSeq: number,
-    limitTokens?: number
-  ): ContextBreakdownData | null {
-    const discovered = this.resolveDiscoveredFile(conversationId);
-    if (!discovered) return null;
+    filePath: string,
+    fileSig: string
+  ): ParsedContextCacheEntry | null {
+    const cached = this.contextCache.get(conversationId);
+    if (cached && cached.fileSig === fileSig) {
+      this.contextCache.delete(conversationId);
+      this.contextCache.set(conversationId, cached);
+      return cached;
+    }
 
     let rawText = '';
     try {
-      rawText = fs.readFileSync(discovered.filePath, 'utf8');
+      rawText = fs.readFileSync(filePath, 'utf8');
     } catch {
       return null;
     }
     if (!rawText.trim()) return null;
 
-    const shapes = new Map<
-      string,
-      {
-        systemChars: number;
-        sysTools: Array<{ name: string; chars: number }>;
-        mcpTools: Array<{ name: string; chars: number }>;
-        mcpServers: string[];
-      }
-    >();
+    const shapes = new Map<string, ParsedContextShape>();
     const reqShapeMap = new Map<string, string>();
-    const stepsMeta: Array<{
-      key: string;
-      ctx: number;
-      ctxLimit: number;
-      shapeHash: string;
-      attachmentChars: number;
-      chatChars: number;
-      hasUsage: boolean;
-      hasTools: boolean;
-    }> = [];
-    const stepByKey = new Map<string, (typeof stepsMeta)[number]>();
+    const stepsMeta: ParsedContextStepMeta[] = [];
+    const stepByKey = new Map<string, ParsedContextStepMeta>();
 
     let cumChatChars = 0;
     let cumAttachmentChars = 0;
     let latestShapeHash = '';
 
     forEachJsonlLine(rawText, (line, lineIdx) => {
+      if (CONTEXT_BREAKDOWN_SKIP_LINE_RE.test(line)) return;
+
       let rec: Record<string, unknown>;
       try {
         rec = JSON.parse(line) as Record<string, unknown>;
@@ -1310,7 +1385,36 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
       }
     });
 
-    const filteredSteps = stepsMeta.filter((s) => s.hasUsage || s.hasTools);
+    const parsed: ParsedContextCacheEntry = {
+      fileSig,
+      shapes,
+      filteredSteps: stepsMeta.filter((s) => s.hasUsage || s.hasTools)
+    };
+    if (this.contextCache.has(conversationId)) {
+      this.contextCache.delete(conversationId);
+    } else if (this.contextCache.size >= MAX_CONTEXT_CACHE_ENTRIES) {
+      const oldest = this.contextCache.keys().next().value;
+      if (oldest !== undefined) this.contextCache.delete(oldest);
+    }
+    this.contextCache.set(conversationId, parsed);
+    return parsed;
+  }
+
+  public loadContextBreakdown(
+    conversationId: string,
+    stepIdx: number,
+    genSeq: number,
+    limitTokens?: number
+  ): ContextBreakdownData | null {
+    const discovered = this.resolveDiscoveredFile(conversationId);
+    if (!discovered) return null;
+    const sigInfo = getFileSignature(discovered.filePath);
+    if (!sigInfo) return null;
+
+    const parsed = this.getOrParseContextCache(conversationId, discovered.filePath, sigInfo.sig);
+    if (!parsed) return null;
+
+    const { shapes, filteredSteps } = parsed;
     const target = filteredSteps[genSeq] || filteredSteps[Math.max(0, stepIdx - 1)];
     if (!target || target.ctx <= 0) return null;
 
@@ -1408,6 +1512,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
     const emitForFilename = (filename: string | null) => {
       if (!filename) {
         if (this.discoveryCache) this.discoveryCache.dirty = true;
+        this.missingConvIds.clear();
         onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
         return;
       }
@@ -1442,6 +1547,7 @@ export class ClaudeCodeHarnessAdapter implements HarnessAdapter {
           onEvent({ harnessId: this.descriptor.id, kind: 'session', sessionId: convId });
         } else {
           if (this.discoveryCache) this.discoveryCache.dirty = true;
+          this.missingConvIds.clear();
           onEvent({ harnessId: this.descriptor.id, kind: 'summaries' });
           if (convId) {
             onEvent({ harnessId: this.descriptor.id, kind: 'session', sessionId: convId });

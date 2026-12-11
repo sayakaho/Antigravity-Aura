@@ -1,22 +1,23 @@
 import { execFile, spawn } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import {
+  parseOptionalInt as parseSharedInt,
+  parseOptionalStr as parseSharedStr,
+  parseRequestsQueryParams as parseSharedRequestsQueryParams
+} from '../shared/analytics/request-query';
 import { ModelPricingRegistry } from '../shared/pricing';
 import type {
-  HarnessId,
   OfflineSnapshotManifest,
   QuotaIngestPayload,
-  RequestSortBy,
-  RequestSortDir,
   RequestsQueryParams
 } from '../types';
 import type { AccountTracker } from './account-tracker';
 import type { GlobalAnalyticsEngine } from './analytics-engine';
 import { AuraMcpServer } from './mcp-server';
-import { ASSETS_DIR, EMBEDDED_ASSETS, HERE, readTextSafe } from './paths';
+import { ASSETS_DIR, EMBEDDED_ASSETS, HERE } from './paths';
 import { SessionBridgeService } from './session-bridge';
 import { SessionMessengerService } from './session-messenger';
 
@@ -42,96 +43,49 @@ export interface WebRoutesDeps {
   ensureWebServerReady?: () => Promise<string | null>;
 }
 
-const VALID_SORT_BY = new Set<RequestSortBy>([
-  'ts',
-  'tot_dur',
-  'ttft_sec',
-  'cost_usd',
-  'ctx_pct',
-  'tps',
-  'in_tok',
-  'out_tok'
-]);
-
-const VALID_CACHE_TIERS = new Set(['neutral', 'healthy', 'degraded', 'break', 'issues']);
-
 function parseOptionalInt(val: unknown): number | undefined {
   if (val === undefined || val === null || val === '') return undefined;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.floor(n) : undefined;
-}
-
-function parseOptionalFloat(val: unknown): number | undefined {
-  if (val === undefined || val === null || val === '') return undefined;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : undefined;
+  return parseSharedInt(String(val));
 }
 
 function parseOptionalStr(val: unknown): string | undefined {
-  if (typeof val !== 'string') return undefined;
-  const trimmed = val.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  return typeof val === 'string' ? parseSharedStr(val) : undefined;
 }
 
 export function parseRequestsQueryParams(data?: Record<string, unknown>): RequestsQueryParams {
-  const rawSortBy = parseOptionalStr(data?.sortBy) as RequestSortBy | undefined;
-  const sortBy = rawSortBy && VALID_SORT_BY.has(rawSortBy) ? rawSortBy : 'ts';
-  const rawSortDir = parseOptionalStr(data?.sortDir)?.toLowerCase();
-  const sortDir: RequestSortDir = rawSortDir === 'asc' ? 'asc' : 'desc';
-  const rawSource = parseOptionalStr(data?.source);
-  const source: HarnessId | undefined =
-    rawSource && rawSource !== 'all' ? rawSource : undefined;
-  const rawCacheTier = parseOptionalStr(data?.cacheTier);
-  const cacheTier =
-    rawCacheTier && VALID_CACHE_TIERS.has(rawCacheTier)
-      ? (rawCacheTier as RequestsQueryParams['cacheTier'])
-      : undefined;
-
-  return {
-    startTs: parseOptionalInt(data?.startTs),
-    endTs: parseOptionalInt(data?.endTs),
-    modelId: parseOptionalStr(data?.modelId),
-    account: parseOptionalStr(data?.account),
-    projectKey: parseOptionalStr(data?.projectKey),
-    conversationId: parseOptionalStr(data?.conversationId),
-    source,
-    cacheTier,
-    minTtft: parseOptionalFloat(data?.minTtft),
-    minTotDur: parseOptionalFloat(data?.minTotDur),
-    search: parseOptionalStr(data?.search),
-    sortBy,
-    sortDir,
-    cursor: parseOptionalStr(data?.cursor),
-    page: parseOptionalInt(data?.page),
-    pageSize: parseOptionalInt(data?.pageSize)
-  };
+  const sp = new URLSearchParams();
+  if (data) {
+    for (const [k, v] of Object.entries(data)) {
+      if (v !== undefined && v !== null) sp.set(k, String(v));
+    }
+  }
+  return parseSharedRequestsQueryParams(sp);
 }
 
-const webAssetEtagCache = new Map<string, { len: number; head: string; tail: string; etag: string }>();
-
-function getWebAssetEtag(key: string, content: string | Uint8Array): string {
-  const len = content.length;
-  const head = typeof content === 'string' ? content.slice(0, 64) : Buffer.from(content.subarray(0, 64)).toString('hex');
-  const tail =
-    typeof content === 'string'
-      ? content.slice(Math.max(0, len - 64))
-      : Buffer.from(content.subarray(Math.max(0, len - 64))).toString('hex');
-  const cached = webAssetEtagCache.get(key);
-  if (cached && cached.len === len && cached.head === head && cached.tail === tail) {
-    return cached.etag;
-  }
-  const digest = crypto.createHash('sha1').update(content).digest('base64url').slice(0, 16);
-  const etag = `"${digest}"`;
-  webAssetEtagCache.set(key, { len, head, tail, etag });
-  return etag;
+interface CachedTextAsset {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  content: string;
+  etag: string;
 }
 
-export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css'): string {
-  if (EMBEDDED_ASSETS) {
-    if (assetName === 'index.html' && EMBEDDED_ASSETS.webHtml) return EMBEDDED_ASSETS.webHtml;
-    if (assetName === 'web.js' && EMBEDDED_ASSETS.webJs) return EMBEDDED_ASSETS.webJs;
-    if (assetName === 'web.css' && EMBEDDED_ASSETS.webCss) return EMBEDDED_ASSETS.webCss;
-  }
+interface CachedBinaryAsset {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  bytes: Buffer;
+  etag: string;
+}
+
+const textAssetCache = new Map<string, CachedTextAsset>();
+let logoAssetCache: CachedBinaryAsset | null = null;
+
+function makeWeakEtag(mtimeMs: number, size: number): string {
+  return `W/"${Math.trunc(mtimeMs).toString(36)}-${size.toString(36)}"`;
+}
+
+function resolveWebAssetPath(assetName: 'index.html' | 'web.js' | 'web.css'): string | null {
   const candidates = [
     path.join(HERE, 'web', assetName),
     path.join(HERE, 'web-server', 'web', assetName),
@@ -140,11 +94,62 @@ export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css')
     path.resolve(HERE, '../web', assetName)
   ];
   for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      return readTextSafe(p, '');
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function readWebTextAsset(
+  assetName: 'index.html' | 'web.js' | 'web.css'
+): { content: string; etag: string } {
+  if (EMBEDDED_ASSETS) {
+    const embedded =
+      assetName === 'index.html'
+        ? EMBEDDED_ASSETS.webHtml
+        : assetName === 'web.js'
+          ? EMBEDDED_ASSETS.webJs
+          : EMBEDDED_ASSETS.webCss;
+    if (embedded) {
+      return {
+        content: embedded,
+        etag: `W/"emb-${assetName}-${Buffer.byteLength(embedded, 'utf8').toString(36)}"`
+      };
     }
   }
-  return '';
+
+  const cached = textAssetCache.get(assetName);
+  let filePath = cached?.filePath || null;
+  if (filePath) {
+    try {
+      const st = fs.statSync(filePath);
+      if (st.mtimeMs === cached!.mtimeMs && st.size === cached!.size) {
+        return { content: cached!.content, etag: cached!.etag };
+      }
+      const content = fs.readFileSync(filePath, 'utf8');
+      const etag = makeWeakEtag(st.mtimeMs, st.size);
+      textAssetCache.set(assetName, { filePath, mtimeMs: st.mtimeMs, size: st.size, content, etag });
+      return { content, etag };
+    } catch {
+      textAssetCache.delete(assetName);
+      filePath = null;
+    }
+  }
+
+  filePath = resolveWebAssetPath(assetName);
+  if (!filePath) return { content: '', etag: 'W/"0"' };
+  try {
+    const st = fs.statSync(filePath);
+    const content = fs.readFileSync(filePath, 'utf8');
+    const etag = makeWeakEtag(st.mtimeMs, st.size);
+    textAssetCache.set(assetName, { filePath, mtimeMs: st.mtimeMs, size: st.size, content, etag });
+    return { content, etag };
+  } catch {
+    return { content: '', etag: 'W/"0"' };
+  }
+}
+
+export function readWebAssetText(assetName: 'index.html' | 'web.js' | 'web.css'): string {
+  return readWebTextAsset(assetName).content;
 }
 
 export function resolveWebLogoPath(): string | null {
@@ -162,6 +167,40 @@ export function resolveWebLogoPath(): string | null {
     }
   }
   return null;
+}
+
+export function readWebLogoAsset(): { bytes: Buffer; etag: string } | null {
+  if (logoAssetCache) {
+    try {
+      const st = fs.statSync(logoAssetCache.filePath);
+      if (st.mtimeMs === logoAssetCache.mtimeMs && st.size === logoAssetCache.size) {
+        return { bytes: logoAssetCache.bytes, etag: logoAssetCache.etag };
+      }
+      const bytes = fs.readFileSync(logoAssetCache.filePath);
+      const etag = makeWeakEtag(st.mtimeMs, st.size);
+      logoAssetCache = {
+        filePath: logoAssetCache.filePath,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        bytes,
+        etag
+      };
+      return { bytes, etag };
+    } catch {
+      logoAssetCache = null;
+    }
+  }
+  const logoPath = resolveWebLogoPath();
+  if (!logoPath) return null;
+  try {
+    const st = fs.statSync(logoPath);
+    const bytes = fs.readFileSync(logoPath);
+    const etag = makeWeakEtag(st.mtimeMs, st.size);
+    logoAssetCache = { filePath: logoPath, mtimeMs: st.mtimeMs, size: st.size, bytes, etag };
+    return { bytes, etag };
+  } catch {
+    return null;
+  }
 }
 
 function writeTextIfChanged(filePath: string, content: string): void {
@@ -262,17 +301,8 @@ export function readOfflineManifestSafe(cacheDir: string): OfflineSnapshotManife
   }
 }
 
-export async function openUrlInSystemBrowser(targetUrl: string): Promise<void> {
-  const cmd =
-    process.platform === 'darwin'
-      ? 'open'
-      : process.platform === 'win32'
-        ? 'rundll32'
-        : 'xdg-open';
-  const args =
-    process.platform === 'win32' ? ['url.dll,FileProtocolHandler', targetUrl] : [targetUrl];
-
-  await new Promise<void>((resolve, reject) => {
+function spawnDetached(cmd: string, args: string[]): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     let settled = false;
     const child = spawn(cmd, args, {
       detached: true,
@@ -295,51 +325,6 @@ export async function openUrlInSystemBrowser(targetUrl: string): Promise<void> {
   });
 }
 
-export async function openDirectoryInFileManager(rawPath: string): Promise<string> {
-  const resolved = path.resolve(rawPath);
-  if (!fs.existsSync(resolved)) {
-    throw new Error(`Directory does not exist: ${resolved}`);
-  }
-  const st = fs.statSync(resolved);
-  if (!st.isDirectory()) {
-    throw new Error(`Path is not a directory: ${resolved}`);
-  }
-
-  const cmd =
-    process.platform === 'darwin'
-      ? 'open'
-      : process.platform === 'win32'
-        ? 'explorer'
-        : 'xdg-open';
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const child = spawn(cmd, [resolved], {
-      detached: true,
-      stdio: 'ignore',
-      shell: false
-    });
-    child.once('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
-    child.once('spawn', () => {
-      child.unref();
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    });
-  });
-
-  return resolved;
-}
-
-const execFileAsync = promisify(execFile);
-const SAFE_GIT_BRANCH_RE = /^(?![-/])[A-Za-z0-9._/@+-]{1,256}$/;
-
 function assertExistingDirectory(rawPath: string): string {
   const resolved = path.resolve(rawPath);
   if (!fs.existsSync(resolved)) {
@@ -351,6 +336,33 @@ function assertExistingDirectory(rawPath: string): string {
   }
   return resolved;
 }
+
+export async function openUrlInSystemBrowser(targetUrl: string): Promise<void> {
+  const cmd =
+    process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'rundll32'
+        : 'xdg-open';
+  const args =
+    process.platform === 'win32' ? ['url.dll,FileProtocolHandler', targetUrl] : [targetUrl];
+  await spawnDetached(cmd, args);
+}
+
+export async function openDirectoryInFileManager(rawPath: string): Promise<string> {
+  const resolved = assertExistingDirectory(rawPath);
+  const cmd =
+    process.platform === 'darwin'
+      ? 'open'
+      : process.platform === 'win32'
+        ? 'explorer'
+        : 'xdg-open';
+  await spawnDetached(cmd, [resolved]);
+  return resolved;
+}
+
+const execFileAsync = promisify(execFile);
+const SAFE_GIT_BRANCH_RE = /^(?![-/])[A-Za-z0-9._/@+-]{1,256}$/;
 
 export async function openDirectoryInTerminal(rawPath: string): Promise<string> {
   const resolved = assertExistingDirectory(rawPath);
@@ -366,29 +378,7 @@ export async function openDirectoryInTerminal(rawPath: string): Promise<string> 
       : process.platform === 'win32'
         ? ['/c', 'start', '', '/D', resolved, 'cmd']
         : ['--working-directory', resolved];
-
-  await new Promise<void>((resolve, reject) => {
-    let settled = false;
-    const child = spawn(cmd, args, {
-      detached: true,
-      stdio: 'ignore',
-      shell: false
-    });
-    child.once('error', (err) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    });
-    child.once('spawn', () => {
-      child.unref();
-      if (!settled) {
-        settled = true;
-        resolve();
-      }
-    });
-  });
-
+  await spawnDetached(cmd, args);
   return resolved;
 }
 
@@ -438,7 +428,7 @@ export function registerWebAndRequestRoutes(
     );
 
     app.page('/web/', () => {
-      const html = readWebAssetText('index.html');
+      const { content: html, etag } = readWebTextAsset('index.html');
       if (!html) {
         return new ResponseCtor('Web console assets not built yet. Run `bun run build`.', {
           status: 503,
@@ -449,7 +439,7 @@ export function registerWebAndRequestRoutes(
         contentType: 'text/html; charset=utf-8',
         headers: {
           'Cache-Control': 'no-cache',
-          ETag: getWebAssetEtag('index.html', html)
+          ETag: etag
         }
       });
     });
@@ -457,12 +447,12 @@ export function registerWebAndRequestRoutes(
     app.api(
       '/web/web.js',
       () => {
-        const js = readWebAssetText('web.js');
+        const { content: js, etag } = readWebTextAsset('web.js');
         return new ResponseCtor(js, {
           contentType: 'application/javascript; charset=utf-8',
           headers: {
             'Cache-Control': 'no-cache',
-            ETag: getWebAssetEtag('web.js', js)
+            ETag: etag
           }
         });
       },
@@ -472,12 +462,12 @@ export function registerWebAndRequestRoutes(
     app.api(
       '/web/web.css',
       () => {
-        const css = readWebAssetText('web.css');
+        const { content: css, etag } = readWebTextAsset('web.css');
         return new ResponseCtor(css, {
           contentType: 'text/css; charset=utf-8',
           headers: {
             'Cache-Control': 'no-cache',
-            ETag: getWebAssetEtag('web.css', css)
+            ETag: etag
           }
         });
       },
@@ -487,16 +477,15 @@ export function registerWebAndRequestRoutes(
     app.api(
       '/web/logo.webp',
       () => {
-        const logoPath = resolveWebLogoPath();
-        if (!logoPath) {
+        const logo = readWebLogoAsset();
+        if (!logo) {
           return new ResponseCtor(new Uint8Array(), { contentType: 'image/webp', status: 404 });
         }
-        const bytes = fs.readFileSync(logoPath);
-        return new ResponseCtor(bytes, {
+        return new ResponseCtor(logo.bytes, {
           contentType: 'image/webp',
           headers: {
             'Cache-Control': 'public, max-age=86400',
-            ETag: getWebAssetEtag('logo.webp', bytes)
+            ETag: logo.etag
           }
         });
       },

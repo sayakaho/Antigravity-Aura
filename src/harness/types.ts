@@ -2,10 +2,8 @@ import type {
   ContextBreakdownData,
   ConversationSummary,
   HarnessDescriptor,
-  HarnessId,
-  TimedSpeedSample
+  HarnessId
 } from '../types';
-import type { CacheEntry } from '../server/analytics/types';
 
 export interface HarnessSessionEntry {
   conversationId: string;
@@ -80,17 +78,6 @@ export interface HarnessAdapter {
     conversationId: string,
     summary?: ConversationSummary
   ): HarnessSessionPayload | null;
-
-  loadSessionCacheEntry?(
-    conversationId: string,
-    signature: string,
-    summary?: ConversationSummary
-  ): CacheEntry | null;
-
-  loadTimedSamples?(
-    conversationId: string,
-    summary?: ConversationSummary
-  ): TimedSpeedSample[];
 
   loadContextBreakdown?(
     conversationId: string,

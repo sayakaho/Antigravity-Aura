@@ -2,17 +2,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  canonicalizeTool,
   computeStepCostUsd,
   getModelPricingRates,
   resolveCanonicalModelId
 } from '../../shared/catalog';
 import { ModelPricingRegistry } from '../../shared/pricing';
-import { buildSessionOverviewSeries, classifyCacheHealthTiers, type CacheHealthTier } from '../../shared/cache-health';
+import { buildSessionOverviewSeries, classifyCacheHealthTiers } from '../../shared/cache-health';
 import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { resolveSummaryProjectInfo } from '../../shared/project';
 import { isSubagentSummary, resolveSubagentAgentName, type SessionTreeIndex } from '../../shared/session';
 import { computeStepTps, computeWeightedTps } from '../../shared/tps';
+import {
+  buildRequestsAggSelectSql,
+  buildRequestsBucketSelectSql,
+  buildRequestsSummaryFromAggRow,
+  mapChartBucketRow,
+  mapRowToRequestItem,
+  normalizeCacheTier,
+  pickChartBucketSec
+} from '../../shared/analytics/request-query';
 import { formatHarnessLabel } from '../../harness/registry';
 import type { HarnessAdapter, HarnessSessionEntry } from '../../harness/types';
 import type {
@@ -25,15 +33,12 @@ import type {
   OfflineSnapshotManifest,
   RequestDetailResponse,
   RequestNeighborStep,
-  RequestRecordItem,
   RequestsChartPoint,
   RequestsFacetOptions,
   RequestsQueryParams,
   RequestsQueryResponse,
   RequestsQuerySummary,
   RequestSortBy,
-  RequestSortDir,
-  RequestToolBadge,
   SessionListItem,
   SessionsQueryResponse
 } from '../../types';
@@ -46,6 +51,7 @@ import {
 
 const INDEX_DB_FILENAME = 'aura_requests_index.db';
 const INDEX_SCHEMA_VERSION = '3';
+const SYNC_TX_BATCH_SIZE = 60;
 
 const SORT_COLUMN_MAP: Record<RequestSortBy, string> = {
   ts: 'ts',
@@ -57,8 +63,6 @@ const SORT_COLUMN_MAP: Record<RequestSortBy, string> = {
   in_tok: 'in_tok',
   out_tok: 'out_tok'
 };
-
-const CHART_BUCKET_CANDIDATES = [60, 300, 900, 1800, 3600, 14400, 86400] as const;
 
 function runStmt(stmt: SqliteStatement, ...params: unknown[]): void {
   if (typeof stmt.run === 'function') {
@@ -87,77 +91,6 @@ function findUserTurnIndex(sortedTurnStepIndices: number[], stepIdx: number): nu
     }
   }
   return match >= 0 ? match + 1 : 0;
-}
-
-function parseToolsJson(raw: unknown): RequestToolBadge[] {
-  if (typeof raw !== 'string' || !raw) return [];
-  try {
-    const arr = JSON.parse(raw) as unknown;
-    if (!Array.isArray(arr)) return [];
-    const out: RequestToolBadge[] = [];
-    for (const item of arr) {
-      if (typeof item === 'string' && item.trim()) {
-        const info = canonicalizeTool(item);
-        out.push({ rawName: item, name: info.name, category: info.category, color: info.color });
-      }
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
-function mapRowToRequestItem(row: Record<string, any>): RequestRecordItem {
-  const tools = parseToolsJson(row.tools_json);
-  const tierRaw = String(row.cache_tier || 'neutral');
-  const cacheTier: CacheHealthTier =
-    tierRaw === 'healthy' || tierRaw === 'degraded' || tierRaw === 'break' ? tierRaw : 'neutral';
-
-  return {
-    id: Number(row.id || 0),
-    requestId: String(row.request_id || ''),
-    conversationId: String(row.conversation_id || ''),
-    conversationTitle: String(row.conversation_title || ''),
-    parentConversationId: String(row.parent_conversation_id || ''),
-    isSubagent: Number(row.is_subagent || 0) === 1,
-    agentName: String(row.agent_name || ''),
-    source: String(row.source || 'app'),
-    projectKey: String(row.project_key || ''),
-    projectName: String(row.project_name || ''),
-    stepIdx: Number(row.step_idx || 0),
-    genSeq: Number(row.gen_seq || 0),
-    userTurnIdx: Number(row.user_turn_idx || 0),
-    ts: Number(row.ts || 0),
-    dateKey: String(row.date_key || ''),
-    hourKey: String(row.hour_key || ''),
-    account: String(row.account || ''),
-    modelId: String(row.model_id || ''),
-    modelName: String(row.model_name || ''),
-    inTok: Number(row.in_tok || 0),
-    outTok: Number(row.out_tok || 0),
-    cacheRead: Number(row.cache_read || 0),
-    ...(Number(row.cache_write || 0) > 0 ? { cacheWrite: Number(row.cache_write) } : {}),
-    thinkTok: Number(row.think_tok || 0),
-    respTok: Number(row.resp_tok || 0),
-    ctx: Number(row.ctx || 0),
-    ctxLimit: Number(row.ctx_limit || 0),
-    ctxPct: Number(row.ctx_pct || 0),
-    ttftSec: Number(row.ttft_sec || 0),
-    streamSec: Number(row.stream_sec || 0),
-    totDur: Number(row.tot_dur || 0),
-    tps: Number(row.tps || 0),
-    effOutTok: Number(row.eff_out_tok || 0),
-    effSec: Number(row.eff_sec || 0),
-    costUsd: Number(row.cost_usd || 0),
-    cacheHitPct:
-      row.cache_hit_pct === null || row.cache_hit_pct === undefined
-        ? null
-        : Number(row.cache_hit_pct),
-    cacheTier,
-    isCacheBreak: Number(row.is_cache_break || 0) === 1,
-    toolCount: Number(row.tool_count || 0),
-    tools
-  };
 }
 
 interface FilterSqlResult {
@@ -242,11 +175,55 @@ function buildWhereClause(
 export interface SyncSessionInput {
   entries: HarnessSessionEntry[];
   sessionTree: SessionTreeIndex;
-  resolveAdapter: (convId: string, source?: HarnessId) => HarnessAdapter | undefined;
+  resolveAdapter: (
+    convId: string,
+    source?: HarnessId,
+    knownSig?: string | null
+  ) => HarnessAdapter | undefined;
   accountTracker: AccountTracker;
   homeDir?: string;
   syncKey: string;
 }
+
+interface RequestsAggCacheEntry {
+  totalCount: number;
+  summary: RequestsQuerySummary;
+  chartSeries: RequestsChartPoint[];
+  facets: RequestsFacetOptions;
+}
+
+const BACKFILL_SESSIONS_SQL = `
+  INSERT OR REPLACE INTO sessions (
+    conversation_id, title, parent_conversation_id, is_subagent, agent_name,
+    source, project_key, project_name, last_ts, requests,
+    in_tok, out_tok, cache_read, think_tok, cost_usd,
+    sum_ttft, cnt_ttft, sum_eff_out, sum_eff_sec, break_count, models_csv
+  )
+  SELECT
+    conversation_id,
+    MAX(conversation_title),
+    MAX(parent_conversation_id),
+    MAX(is_subagent),
+    MAX(agent_name),
+    MAX(source),
+    MAX(project_key),
+    MAX(project_name),
+    COALESCE(MAX(ts), 0),
+    COUNT(*),
+    COALESCE(SUM(in_tok), 0),
+    COALESCE(SUM(out_tok), 0),
+    COALESCE(SUM(cache_read), 0),
+    COALESCE(SUM(think_tok), 0),
+    COALESCE(SUM(cost_usd), 0),
+    COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN ttft_sec ELSE 0 END), 0),
+    COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN 1 ELSE 0 END), 0),
+    COALESCE(SUM(eff_out_tok), 0),
+    COALESCE(SUM(eff_sec), 0),
+    COALESCE(SUM(CASE WHEN is_cache_break = 1 THEN 1 ELSE 0 END), 0),
+    COALESCE(GROUP_CONCAT(DISTINCT model_name), '')
+  FROM requests
+  GROUP BY conversation_id
+`;
 
 export class RequestIndexStore {
   private readonly dbPath: string;
@@ -255,28 +232,30 @@ export class RequestIndexStore {
   private lastRepricedPricingVersion = -1;
   private mutationVersion = 0;
   private readonly queryCache = new Map<string, unknown>();
+  private readonly aggCache = new Map<string, RequestsAggCacheEntry>();
 
-  private getCachedQuery<T>(key: string): T | undefined {
-    if (!this.queryCache.has(key)) return undefined;
-    const val = this.queryCache.get(key) as T;
-    this.queryCache.delete(key);
-    this.queryCache.set(key, val);
+  private getLru<T>(cache: Map<string, T>, key: string): T | undefined {
+    if (!cache.has(key)) return undefined;
+    const val = cache.get(key) as T;
+    cache.delete(key);
+    cache.set(key, val);
     return val;
   }
 
-  private setCachedQuery(key: string, val: unknown): void {
-    if (this.queryCache.has(key)) {
-      this.queryCache.delete(key);
-    } else if (this.queryCache.size >= 24) {
-      const oldest = this.queryCache.keys().next().value;
-      if (oldest !== undefined) this.queryCache.delete(oldest);
+  private setLru<T>(cache: Map<string, T>, key: string, val: T, maxSize = 24): void {
+    if (cache.has(key)) {
+      cache.delete(key);
+    } else if (cache.size >= maxSize) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
     }
-    this.queryCache.set(key, val);
+    cache.set(key, val);
   }
 
   private bumpMutationVersion(): void {
     this.mutationVersion += 1;
     this.queryCache.clear();
+    this.aggCache.clear();
   }
 
   constructor(baseDir: string) {
@@ -342,6 +321,30 @@ export class RequestIndexStore {
         tools_json TEXT NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS sessions (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        parent_conversation_id TEXT NOT NULL,
+        is_subagent INTEGER NOT NULL,
+        agent_name TEXT NOT NULL,
+        source TEXT NOT NULL,
+        project_key TEXT NOT NULL,
+        project_name TEXT NOT NULL,
+        last_ts INTEGER NOT NULL,
+        requests INTEGER NOT NULL,
+        in_tok INTEGER NOT NULL,
+        out_tok INTEGER NOT NULL,
+        cache_read INTEGER NOT NULL,
+        think_tok INTEGER NOT NULL,
+        cost_usd REAL NOT NULL,
+        sum_ttft REAL NOT NULL,
+        cnt_ttft INTEGER NOT NULL,
+        sum_eff_out INTEGER NOT NULL,
+        sum_eff_sec REAL NOT NULL,
+        break_count INTEGER NOT NULL,
+        models_csv TEXT NOT NULL
+      );
+
       CREATE UNIQUE INDEX IF NOT EXISTS idx_req_unique ON requests(conversation_id, gen_seq);
       CREATE INDEX IF NOT EXISTS idx_req_ts ON requests(ts DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_req_model_ts ON requests(model_id, ts DESC);
@@ -351,6 +354,9 @@ export class RequestIndexStore {
       CREATE INDEX IF NOT EXISTS idx_req_source_ts ON requests(source, ts DESC);
       CREATE INDEX IF NOT EXISTS idx_req_subagent_conv ON requests(is_subagent, conversation_id, ts DESC);
       CREATE INDEX IF NOT EXISTS idx_req_conv ON requests(conversation_id, step_idx, gen_seq);
+      CREATE INDEX IF NOT EXISTS idx_sess_sub_ts ON sessions(is_subagent, last_ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_sess_proj_ts ON sessions(project_key, is_subagent, last_ts DESC);
+      CREATE INDEX IF NOT EXISTS idx_sess_src_ts ON sessions(source, is_subagent, last_ts DESC);
     `;
 
     try {
@@ -374,20 +380,33 @@ export class RequestIndexStore {
       const colRows = db.prepare('PRAGMA table_info(requests)').all() as Array<{ name?: string }>;
       const hasRequestsTable = (colRows || []).length > 0;
       const hasCacheWrite = (colRows || []).some((c) => c.name === 'cache_write');
+      const sessCols = db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name?: string }>;
+      const hadSessionsTable = (sessCols || []).length > 0;
 
-      if (!verRow || verRow.value !== INDEX_SCHEMA_VERSION || (hasRequestsTable && !hasCacheWrite)) {
+      const needsRebuild =
+        !verRow || verRow.value !== INDEX_SCHEMA_VERSION || (hasRequestsTable && !hasCacheWrite);
+      if (needsRebuild) {
         db.exec(`
           DROP TABLE IF EXISTS requests;
+          DROP TABLE IF EXISTS sessions;
           DROP TABLE IF EXISTS session_sync_state;
         `);
       }
 
       db.exec(createTablesSql);
-      if (!verRow || verRow.value !== INDEX_SCHEMA_VERSION || (hasRequestsTable && !hasCacheWrite)) {
+      if (needsRebuild) {
         runStmt(
           db.prepare("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', ?)"),
           INDEX_SCHEMA_VERSION
         );
+      } else if (hasRequestsTable) {
+        const needsBackfill =
+          !hadSessionsTable ||
+          (!db.prepare('SELECT 1 FROM sessions LIMIT 1').get() &&
+            Boolean(db.prepare('SELECT 1 FROM requests LIMIT 1').get()));
+        if (needsBackfill) {
+          db.exec(BACKFILL_SESSIONS_SQL);
+        }
       }
 
       db.flushToDisk?.();
@@ -454,16 +473,21 @@ export class RequestIndexStore {
     }
 
     const selectRowsStmt = db.prepare(
-      'SELECT id, in_tok, out_tok, cache_read, cache_write FROM requests WHERE model_id = ? AND model_name = ? AND cost_usd <= 0 AND (in_tok + out_tok + cache_read) > 0'
+      'SELECT id, conversation_id, in_tok, out_tok, cache_read, cache_write FROM requests WHERE model_id = ? AND model_name = ? AND cost_usd <= 0 AND (in_tok + out_tok + cache_read) > 0'
     );
     const updateCostStmt = db.prepare('UPDATE requests SET cost_usd = ? WHERE id = ?');
+    const updateSessCostStmt = db.prepare(
+      'UPDATE sessions SET cost_usd = (SELECT COALESCE(SUM(cost_usd), 0) FROM requests WHERE requests.conversation_id = sessions.conversation_id) WHERE conversation_id = ?'
+    );
 
     let updated = 0;
+    const affectedConvIds = new Set<string>();
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const target of repriceTargets) {
         const rows = selectRowsStmt.all(target.modelId, target.modelName) as Array<{
           id: number;
+          conversation_id: string;
           in_tok: number;
           out_tok: number;
           cache_read: number;
@@ -480,9 +504,13 @@ export class RequestIndexStore {
           const rounded = Math.round(costUsd * 1_000_000) / 1_000_000;
           if (rounded > 0) {
             runStmt(updateCostStmt, rounded, r.id);
+            if (r.conversation_id) affectedConvIds.add(String(r.conversation_id));
             updated++;
           }
         }
+      }
+      for (const convId of affectedConvIds) {
+        runStmt(updateSessCostStmt, convId);
       }
       db.exec('COMMIT');
       this.lastRepricedPricingVersion = pricingVersion;
@@ -529,19 +557,19 @@ export class RequestIndexStore {
 
     const activeConvIds = new Set<string>();
     const deleteReqStmt = db.prepare('DELETE FROM requests WHERE conversation_id = ?');
-    const deleteTailReqStmt = db.prepare(
-      'DELETE FROM requests WHERE conversation_id = ? AND gen_seq >= ?'
-    );
-    const countReqStmt = db.prepare(
-      'SELECT COUNT(*) AS cnt, COALESCE(MAX(gen_seq), -1) AS maxSeq FROM requests WHERE conversation_id = ?'
-    );
-    const tailRowsStmt = db.prepare(
-      'SELECT gen_seq, step_idx, conversation_title, project_key, in_tok, out_tok, cache_read FROM requests WHERE conversation_id = ? ORDER BY gen_seq DESC LIMIT 2'
-    );
+    const deleteSessStmt = db.prepare('DELETE FROM sessions WHERE conversation_id = ?');
     const deleteSyncStmt = db.prepare('DELETE FROM session_sync_state WHERE conversation_id = ?');
     const upsertSyncStmt = db.prepare(
       'INSERT OR REPLACE INTO session_sync_state (conversation_id, source, sig, last_synced_ts) VALUES (?, ?, ?, ?)'
     );
+    const upsertSessStmt = db.prepare(`
+      INSERT OR REPLACE INTO sessions (
+        conversation_id, title, parent_conversation_id, is_subagent, agent_name,
+        source, project_key, project_name, last_ts, requests,
+        in_tok, out_tok, cache_read, think_tok, cost_usd,
+        sum_ttft, cnt_ttft, sum_eff_out, sum_eff_sec, break_count, models_csv
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
     const insertReqStmt = db.prepare(`
       INSERT INTO requests (
         request_id, conversation_id, conversation_title, parent_conversation_id, is_subagent,
@@ -554,134 +582,127 @@ export class RequestIndexStore {
     `);
 
     let anyMutated = false;
+    let inBatchTx = false;
+    let batchCount = 0;
 
-    for (const entry of input.entries) {
-      const summary = entry.summary;
-      const convId = entry.conversationId;
-      if (!convId) continue;
-      activeConvIds.add(convId);
-
-      const adapter = input.resolveAdapter(convId, entry.source);
-      if (!adapter) continue;
-      const source = entry.source;
-      if (entry.signature === null) continue;
-      const sig = entry.signature ?? adapter.getSessionSignature(convId);
-      if (!sig) continue;
-
-      const prev = syncedMap.get(convId);
-      if (prev && prev.sig === sig && prev.source === source) {
-        continue;
+    const beginBatchIfNeeded = () => {
+      if (!inBatchTx) {
+        db.exec('BEGIN IMMEDIATE');
+        inBatchTx = true;
       }
+    };
+    const commitBatchIfNeeded = () => {
+      if (inBatchTx) {
+        db.exec('COMMIT');
+        inBatchTx = false;
+        batchCount = 0;
+      }
+    };
 
-      const payload = adapter.loadSessionPayload(convId, summary);
-      if (!payload) continue;
+    try {
+      for (const entry of input.entries) {
+        const summary = entry.summary;
+        const convId = entry.conversationId;
+        if (!convId) continue;
+        activeConvIds.add(convId);
 
-      try {
-        const userTurnStepIndices = [...payload.userTurnStepIndices].sort((a, b) => a - b);
-        const parsedSteps = payload.steps.map((step, idx) => {
-          const genSeq = Number.isInteger(step.genSeq) ? step.genSeq : idx;
-          const tpsRes = computeStepTps(
-            step.outTok,
-            step.ttftSec,
-            step.streamSec,
-            step.totDur
-          );
-          const stepEffOut = step.outTok > 0 && tpsRes.effectiveSec > 0 ? step.outTok : 0;
-          const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
-          const tps =
-            stepEffSec > 0 && tpsRes.displayTps > 0 ? Math.round(tpsRes.displayTps) : 0;
-          const modelId = resolveCanonicalModelId(step.modelId, step.modelName);
-          const modelName = step.modelName || modelId;
-          const resolvedTs =
-            step.ts > 1_000_000_000
-              ? step.ts
-              : Math.floor((payload.lastModifiedMs ?? Date.now()) / 1000);
+        if (entry.signature === null) continue;
+        const adapter = input.resolveAdapter(convId, entry.source, entry.signature);
+        if (!adapter) continue;
+        const source = entry.source;
+        const sig = entry.signature ?? adapter.getSessionSignature(convId);
+        if (!sig) continue;
 
-          const metric: ConversationStepMetric = {
-            idx: step.stepIdx,
-            inTok: step.inTok,
-            outTok: step.outTok,
-            cacheRead: step.cacheRead,
-            ctx: step.ctx,
-            thinkTok: step.thinkTok,
-            respTok: step.respTok,
-            ttft: step.ttftSec,
-            stream: step.streamSec,
-            totDur: tpsRes.totDur
-          };
-
-          return {
-            genSeq,
-            stepIdx: step.stepIdx,
-            step,
-            tpsRes,
-            stepEffOut,
-            stepEffSec,
-            tps,
-            modelId,
-            modelName,
-            resolvedTs,
-            metric
-          };
-        });
-
-        const overviewSeries = buildSessionOverviewSeries(parsedSteps.map((s) => s.metric));
-        const tiers = classifyCacheHealthTiers(overviewSeries);
-
-        const isSub = isSubagentSummary(summary);
-        const agentName = isSub ? resolveSubagentAgentName(summary.agentName) : '';
-        const rootConvId = isSub
-          ? input.sessionTree.resolveRootConversationId(convId) || summary.parentConversationId || ''
-          : '';
-        const summaryForProject =
-          isSub && rootConvId
-            ? input.sessionTree.summaryById.get(rootConvId) || summary
-            : summary;
-        const projInfo = resolveSummaryProjectInfo(summaryForProject, homeDir);
-        const title = (summary.title || '').trim() || convId.slice(0, 8);
-
-        let startIdx = 0;
-        let tailDeleteFromSeq: number | null = null;
-        if (parsedSteps.length >= 2) {
-          const cntRow = countReqStmt.get(convId) as { cnt?: number; maxSeq?: number } | undefined;
-          const existingCnt = Number(cntRow?.cnt || 0);
-          const existingMaxSeq = Number(cntRow?.maxSeq ?? -1);
-          if (
-            existingCnt >= 2 &&
-            parsedSteps.length >= existingCnt &&
-            existingMaxSeq === parsedSteps[existingCnt - 1]?.genSeq
-          ) {
-            const tailRows = tailRowsStmt.all(convId) as Array<Record<string, any>>;
-            const lastRow = tailRows?.[0];
-            const prevRow = tailRows?.[1];
-            const prevStep = parsedSteps[existingCnt - 2];
-            if (
-              lastRow &&
-              prevRow &&
-              Number(lastRow.gen_seq) === existingMaxSeq &&
-              Number(prevRow.gen_seq) === prevStep.genSeq &&
-              Number(prevRow.step_idx) === prevStep.stepIdx &&
-              String(prevRow.conversation_title || '') === title &&
-              String(prevRow.project_key || '') === projInfo.projectKey &&
-              Number(prevRow.in_tok) === prevStep.step.inTok &&
-              Number(prevRow.out_tok) === prevStep.step.outTok &&
-              Number(prevRow.cache_read) === prevStep.step.cacheRead
-            ) {
-              startIdx = existingCnt - 1;
-              tailDeleteFromSeq = existingMaxSeq;
-            }
-          }
+        const prev = syncedMap.get(convId);
+        if (prev && prev.sig === sig && prev.source === source) {
+          continue;
         }
 
-        db.exec('BEGIN IMMEDIATE');
-        try {
-          if (tailDeleteFromSeq !== null) {
-            runStmt(deleteTailReqStmt, convId, tailDeleteFromSeq);
-          } else {
-            runStmt(deleteReqStmt, convId);
-          }
+        const payload = adapter.loadSessionPayload(convId, summary);
+        if (!payload) continue;
 
-          for (let i = startIdx; i < parsedSteps.length; i++) {
+        let preparedRows: unknown[][];
+        let preparedSessionRow: unknown[] | null = null;
+        try {
+          const userTurnStepIndices = [...payload.userTurnStepIndices].sort((a, b) => a - b);
+          const parsedSteps = payload.steps.map((step, idx) => {
+            const genSeq = Number.isInteger(step.genSeq) ? step.genSeq : idx;
+            const tpsRes = computeStepTps(
+              step.outTok,
+              step.ttftSec,
+              step.streamSec,
+              step.totDur
+            );
+            const stepEffOut = step.outTok > 0 && tpsRes.effectiveSec > 0 ? step.outTok : 0;
+            const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
+            const tps =
+              stepEffSec > 0 && tpsRes.displayTps > 0 ? Math.round(tpsRes.displayTps) : 0;
+            const modelId = resolveCanonicalModelId(step.modelId, step.modelName);
+            const modelName = step.modelName || modelId;
+            const resolvedTs =
+              step.ts > 1_000_000_000
+                ? step.ts
+                : Math.floor((payload.lastModifiedMs ?? Date.now()) / 1000);
+
+            const metric: ConversationStepMetric = {
+              idx: step.stepIdx,
+              inTok: step.inTok,
+              outTok: step.outTok,
+              cacheRead: step.cacheRead,
+              ctx: step.ctx,
+              thinkTok: step.thinkTok,
+              respTok: step.respTok,
+              ttft: step.ttftSec,
+              stream: step.streamSec,
+              totDur: tpsRes.totDur
+            };
+
+            return {
+              genSeq,
+              stepIdx: step.stepIdx,
+              step,
+              tpsRes,
+              stepEffOut,
+              stepEffSec,
+              tps,
+              modelId,
+              modelName,
+              resolvedTs,
+              metric
+            };
+          });
+
+          const overviewSeries = buildSessionOverviewSeries(parsedSteps.map((s) => s.metric));
+          const tiers = classifyCacheHealthTiers(overviewSeries);
+
+          const isSub = isSubagentSummary(summary);
+          const agentName = isSub ? resolveSubagentAgentName(summary.agentName) : '';
+          const rootConvId = isSub
+            ? input.sessionTree.resolveRootConversationId(convId) || summary.parentConversationId || ''
+            : '';
+          const summaryForProject =
+            isSub && rootConvId
+              ? input.sessionTree.summaryById.get(rootConvId) || summary
+              : summary;
+          const projInfo = resolveSummaryProjectInfo(summaryForProject, homeDir);
+          const title = (summary.title || '').trim() || convId.slice(0, 8);
+          const parentConvId = summary.parentConversationId || '';
+
+          preparedRows = [];
+          let lastTs = 0;
+          let sumIn = 0;
+          let sumOut = 0;
+          let sumCache = 0;
+          let sumThink = 0;
+          let sumCost = 0;
+          let sumTtft = 0;
+          let cntTtft = 0;
+          let sumEffOut = 0;
+          let sumEffSec = 0;
+          let breakCount = 0;
+          const modelNames = new Set<string>();
+
+          for (let i = 0; i < parsedSteps.length; i++) {
             const st = parsedSteps[i];
             const stepTools = st.step.tools.slice(0, 12);
 
@@ -702,6 +723,11 @@ export class RequestIndexStore {
               st.step.cacheRead,
               cacheWrite
             );
+            const roundedCost = Math.round(costUsd * 1_000_000) / 1_000_000;
+            const roundedTtft = Math.round(st.step.ttftSec * 1000) / 1000;
+            const roundedStream = Math.round(st.step.streamSec * 1000) / 1000;
+            const roundedDur = Math.round(st.tpsRes.totDur * 1000) / 1000;
+            const roundedEffSec = Math.round(st.stepEffSec * 1000) / 1000;
 
             const ctxLimit = st.step.ctxLimit > 0 ? st.step.ctxLimit : 0;
             const ctxPct =
@@ -717,12 +743,11 @@ export class RequestIndexStore {
             const isCacheBreak = overviewSeries[i]?.isCacheBreak ? 1 : 0;
             const userTurnIdx = findUserTurnIndex(userTurnStepIndices, st.stepIdx);
 
-            runStmt(
-              insertReqStmt,
+            preparedRows.push([
               `${convId}:${st.genSeq}`,
               convId,
               title,
-              summary.parentConversationId || '',
+              parentConvId,
               isSub ? 1 : 0,
               agentName,
               source,
@@ -746,36 +771,92 @@ export class RequestIndexStore {
               st.step.ctx,
               ctxLimit,
               ctxPct,
-              Math.round(st.step.ttftSec * 1000) / 1000,
-              Math.round(st.step.streamSec * 1000) / 1000,
-              Math.round(st.tpsRes.totDur * 1000) / 1000,
+              roundedTtft,
+              roundedStream,
+              roundedDur,
               st.tps,
               st.stepEffOut,
-              Math.round(st.stepEffSec * 1000) / 1000,
-              Math.round(costUsd * 1_000_000) / 1_000_000,
+              roundedEffSec,
+              roundedCost,
               cacheHitPct,
               cacheTier,
               isCacheBreak,
               stepTools.length,
               JSON.stringify(stepTools)
-            );
+            ]);
+
+            if (st.resolvedTs > lastTs) lastTs = st.resolvedTs;
+            sumIn += st.step.inTok;
+            sumOut += st.step.outTok;
+            sumCache += st.step.cacheRead;
+            sumThink += st.step.thinkTok;
+            sumCost += roundedCost;
+            if (roundedTtft > 0) {
+              sumTtft += roundedTtft;
+              cntTtft += 1;
+            }
+            sumEffOut += st.stepEffOut;
+            sumEffSec += roundedEffSec;
+            if (isCacheBreak) breakCount += 1;
+            if (st.modelName) modelNames.add(st.modelName);
           }
 
-          runStmt(upsertSyncStmt, convId, source, sig, Math.floor(Date.now() / 1000));
-          db.exec('COMMIT');
-          anyMutated = true;
-        } catch (err) {
-          try {
-            db.exec('ROLLBACK');
-          } catch {}
-          throw err;
+          if (parsedSteps.length > 0) {
+            preparedSessionRow = [
+              convId,
+              title,
+              parentConvId,
+              isSub ? 1 : 0,
+              agentName,
+              source,
+              projInfo.projectKey,
+              projInfo.name,
+              lastTs,
+              parsedSteps.length,
+              sumIn,
+              sumOut,
+              sumCache,
+              sumThink,
+              sumCost,
+              sumTtft,
+              cntTtft,
+              sumEffOut,
+              sumEffSec,
+              breakCount,
+              Array.from(modelNames).join(',')
+            ];
+          }
+        } catch {
+          continue;
         }
-      } catch {
-        // Skip malformed individual conversation without breaking global indexing
+
+        beginBatchIfNeeded();
+        runStmt(deleteReqStmt, convId);
+        for (const rowParams of preparedRows) {
+          runStmt(insertReqStmt, ...rowParams);
+        }
+        if (preparedSessionRow) {
+          runStmt(upsertSessStmt, ...preparedSessionRow);
+        } else {
+          runStmt(deleteSessStmt, convId);
+        }
+        runStmt(upsertSyncStmt, convId, source, sig, Math.floor(Date.now() / 1000));
+        anyMutated = true;
+        batchCount += 1;
+        if (batchCount >= SYNC_TX_BATCH_SIZE) {
+          commitBatchIfNeeded();
+        }
+      }
+      commitBatchIfNeeded();
+    } catch {
+      if (inBatchTx) {
+        try {
+          db.exec('ROLLBACK');
+        } catch {}
+        inBatchTx = false;
       }
     }
 
-    // Remove deleted sessions whose backing storage is gone
     const staleIds: string[] = [];
     for (const [oldConvId, oldInfo] of syncedMap.entries()) {
       if (!activeConvIds.has(oldConvId)) {
@@ -790,6 +871,7 @@ export class RequestIndexStore {
       try {
         for (const id of staleIds) {
           runStmt(deleteReqStmt, id);
+          runStmt(deleteSessStmt, id);
           runStmt(deleteSyncStmt, id);
         }
         db.exec('COMMIT');
@@ -852,10 +934,9 @@ export class RequestIndexStore {
     const sortBy: RequestSortBy =
       params.sortBy && params.sortBy in SORT_COLUMN_MAP ? params.sortBy : 'ts';
     const sortCol = SORT_COLUMN_MAP[sortBy];
-    const sortDir: RequestSortDir = params.sortDir === 'asc' ? 'ASC' as any : 'DESC' as any;
     const sqlDir = params.sortDir === 'asc' ? 'ASC' : 'DESC';
 
-    const cacheKey = `req:${this.mutationVersion}:${JSON.stringify([
+    const filterKey = JSON.stringify([
       params.startTs || 0,
       params.endTs || 0,
       params.modelId || '',
@@ -866,189 +947,108 @@ export class RequestIndexStore {
       params.cacheTier || '',
       params.minTtft || 0,
       params.minTotDur || 0,
-      params.search || '',
-      sortBy,
-      sqlDir,
-      params.cursor || '',
-      page,
-      pageSize
-    ])}`;
-    const cachedRes = this.getCachedQuery<RequestsQueryResponse>(cacheKey);
+      params.search || ''
+    ]);
+    const cacheKey = `req:${this.mutationVersion}:${filterKey}:${sortBy}:${sqlDir}:${params.cursor || ''}:${page}:${pageSize}`;
+    const cachedRes = this.getLru(this.queryCache, cacheKey) as RequestsQueryResponse | undefined;
     if (cachedRes) return cachedRes;
 
     const baseFilter = buildWhereClause(params);
-    const sumRow = db
-      .prepare(
-        `
-        SELECT
-          COUNT(*) AS totalCount,
-          COALESCE(SUM(in_tok), 0) AS sumIn,
-          COALESCE(SUM(out_tok), 0) AS sumOut,
-          COALESCE(SUM(cache_read), 0) AS sumCache,
-          COALESCE(SUM(think_tok), 0) AS sumThink,
-          COALESCE(SUM(cost_usd), 0) AS sumCost,
-          COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN ttft_sec ELSE 0 END), 0) AS sumTtft,
-          COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN 1 ELSE 0 END), 0) AS cntTtft,
-          COALESCE(SUM(CASE WHEN out_tok > 0 AND tot_dur > 0 THEN tot_dur ELSE 0 END), 0) AS sumDur,
-          COALESCE(SUM(CASE WHEN out_tok > 0 AND tot_dur > 0 THEN 1 ELSE 0 END), 0) AS cntDur,
-          COALESCE(SUM(eff_out_tok), 0) AS sumEffOut,
-          COALESCE(SUM(eff_sec), 0) AS sumEffSec,
-          COALESCE(SUM(CASE WHEN is_cache_break = 1 THEN 1 ELSE 0 END), 0) AS breakCount,
-          COALESCE(SUM(CASE WHEN cache_tier = 'degraded' THEN 1 ELSE 0 END), 0) AS degradedCount,
-          MIN(ts) AS minTs,
-          MAX(ts) AS maxTs
-        FROM requests
-        ${baseFilter.whereSql}
-      `
-      )
-      .get(...baseFilter.params) as Record<string, any> | undefined;
+    const aggCacheKey = `agg:${this.mutationVersion}:${filterKey}`;
+    let agg = this.getLru(this.aggCache, aggCacheKey);
+    if (!agg) {
+      const sumRow = db
+        .prepare(`${buildRequestsAggSelectSql()} FROM requests ${baseFilter.whereSql}`)
+        .get(...baseFilter.params) as Record<string, unknown> | undefined;
+      const summary = buildRequestsSummaryFromAggRow(sumRow);
+      const totalCount = summary.totalRequests;
 
-    const totalCount = Number(sumRow?.totalCount || 0);
-    const totalInputTok = Number(sumRow?.sumIn || 0);
-    const totalOutputTok = Number(sumRow?.sumOut || 0);
-    const totalCacheRead = Number(sumRow?.sumCache || 0);
-    const totalThinkTok = Number(sumRow?.sumThink || 0);
-    const totalRawPrompt = totalInputTok + totalCacheRead;
-    const cntTtft = Number(sumRow?.cntTtft || 0);
-    const cntDur = Number(sumRow?.cntDur || 0);
+      const modelFilter = buildWhereClause(params, 'model');
+      const accountFilter = buildWhereClause(params, 'account');
+      const projectFilter = buildWhereClause(params, 'project');
+      const sourceFilter = buildWhereClause(params, 'source');
 
-    const summary: RequestsQuerySummary = {
-      totalRequests: totalCount,
-      totalInputTok,
-      totalOutputTok,
-      totalCacheRead,
-      totalThinkTok,
-      totalTokens: totalInputTok + totalOutputTok + totalCacheRead,
-      totalCostUsd: Math.round(Number(sumRow?.sumCost || 0) * 10000) / 10000,
-      avgTtftSec: cntTtft > 0 ? Math.round((Number(sumRow?.sumTtft || 0) / cntTtft) * 100) / 100 : 0,
-      avgTotDurSec: cntDur > 0 ? Math.round((Number(sumRow?.sumDur || 0) / cntDur) * 100) / 100 : 0,
-      weightedTps: computeWeightedTps(Number(sumRow?.sumEffOut || 0), Number(sumRow?.sumEffSec || 0)),
-      cacheEfficiency:
-        totalRawPrompt > 0 ? Math.round((totalCacheRead / totalRawPrompt) * 1000) / 10 : 0,
-      breakCount: Number(sumRow?.breakCount || 0),
-      degradedCount: Number(sumRow?.degradedCount || 0)
-    };
+      const modelRows = db
+        .prepare(
+          `SELECT model_id, MAX(model_name) AS model_name, COUNT(*) AS cnt FROM requests ${modelFilter.whereSql} GROUP BY model_id ORDER BY cnt DESC LIMIT 40`
+        )
+        .all(...modelFilter.params) as Array<Record<string, unknown>>;
 
-    // Facets (scoped without the target dimension so users can switch cleanly)
-    const modelFilter = buildWhereClause(params, 'model');
-    const accountFilter = buildWhereClause(params, 'account');
-    const projectFilter = buildWhereClause(params, 'project');
-    const sourceFilter = buildWhereClause(params, 'source');
+      const accountRows = db
+        .prepare(
+          `SELECT account, COUNT(*) AS cnt FROM requests ${accountFilter.whereSql} GROUP BY account ORDER BY cnt DESC LIMIT 40`
+        )
+        .all(...accountFilter.params) as Array<Record<string, unknown>>;
 
-    const modelRows = db
-      .prepare(
-        `SELECT model_id, MAX(model_name) AS model_name, COUNT(*) AS cnt FROM requests ${modelFilter.whereSql} GROUP BY model_id ORDER BY cnt DESC LIMIT 40`
-      )
-      .all(...modelFilter.params) as Array<Record<string, any>>;
+      const projectRows = db
+        .prepare(
+          `SELECT project_key, MAX(project_name) AS project_name, COUNT(*) AS cnt FROM requests ${projectFilter.whereSql} GROUP BY project_key ORDER BY cnt DESC LIMIT 60`
+        )
+        .all(...projectFilter.params) as Array<Record<string, unknown>>;
 
-    const accountRows = db
-      .prepare(
-        `SELECT account, COUNT(*) AS cnt FROM requests ${accountFilter.whereSql} GROUP BY account ORDER BY cnt DESC LIMIT 40`
-      )
-      .all(...accountFilter.params) as Array<Record<string, any>>;
+      const sourceRows = db
+        .prepare(
+          `SELECT source, COUNT(*) AS cnt FROM requests ${sourceFilter.whereSql} GROUP BY source ORDER BY cnt DESC LIMIT 20`
+        )
+        .all(...sourceFilter.params) as Array<Record<string, unknown>>;
 
-    const projectRows = db
-      .prepare(
-        `SELECT project_key, MAX(project_name) AS project_name, COUNT(*) AS cnt FROM requests ${projectFilter.whereSql} GROUP BY project_key ORDER BY cnt DESC LIMIT 60`
-      )
-      .all(...projectFilter.params) as Array<Record<string, any>>;
+      const facets: RequestsFacetOptions = {
+        models: (modelRows || []).map((r) => ({
+          modelId: String(r.model_id || ''),
+          modelName: String(r.model_name || r.model_id || ''),
+          count: Number(r.cnt || 0)
+        })),
+        accounts: (accountRows || []).map((r) => ({
+          account: String(r.account || ''),
+          count: Number(r.cnt || 0)
+        })),
+        projects: (projectRows || []).map((r) => ({
+          projectKey: String(r.project_key || ''),
+          projectName: String(r.project_name || ''),
+          count: Number(r.cnt || 0)
+        })),
+        sources: (sourceRows || [])
+          .map((r) => {
+            const source = String(r.source || '').trim();
+            return {
+              source,
+              label: formatHarnessLabel(source),
+              count: Number(r.cnt || 0)
+            };
+          })
+          .filter((s) => Boolean(s.source))
+      };
 
-    const sourceRows = db
-      .prepare(
-        `SELECT source, COUNT(*) AS cnt FROM requests ${sourceFilter.whereSql} GROUP BY source ORDER BY cnt DESC LIMIT 20`
-      )
-      .all(...sourceFilter.params) as Array<Record<string, any>>;
+      const chartSeries: RequestsChartPoint[] = [];
+      const minTs = Number(sumRow?.min_ts || 0);
+      const maxTs = Number(sumRow?.max_ts || 0);
+      if (totalCount > 0 && maxTs > 0) {
+        const bucketSec = pickChartBucketSec(minTs, maxTs);
+        const chartFilterSql = baseFilter.whereSql
+          ? `${baseFilter.whereSql} AND ts > 0`
+          : 'WHERE ts > 0';
+        const bucketRows = db
+          .prepare(
+            `
+            ${buildRequestsBucketSelectSql()}
+            FROM requests
+            ${chartFilterSql}
+            GROUP BY bucket_start
+            ORDER BY bucket_start ASC
+            LIMIT 240
+          `
+          )
+          .all(bucketSec, bucketSec, ...baseFilter.params) as Array<Record<string, unknown>>;
 
-    const facets: RequestsFacetOptions = {
-      models: (modelRows || []).map((r) => ({
-        modelId: String(r.model_id || ''),
-        modelName: String(r.model_name || r.model_id || ''),
-        count: Number(r.cnt || 0)
-      })),
-      accounts: (accountRows || []).map((r) => ({
-        account: String(r.account || ''),
-        count: Number(r.cnt || 0)
-      })),
-      projects: (projectRows || []).map((r) => ({
-        projectKey: String(r.project_key || ''),
-        projectName: String(r.project_name || ''),
-        count: Number(r.cnt || 0)
-      })),
-      sources: (sourceRows || [])
-        .map((r) => {
-          const source = String(r.source || '').trim();
-          return {
-            source,
-            label: formatHarnessLabel(source),
-            count: Number(r.cnt || 0)
-          };
-        })
-        .filter((s) => Boolean(s.source))
-    };
-
-    // Server-side time bucket aggregation for charts (never sends raw N*10k rows)
-    const chartSeries: RequestsChartPoint[] = [];
-    const minTs = Number(sumRow?.minTs || 0);
-    const maxTs = Number(sumRow?.maxTs || 0);
-    if (totalCount > 0 && maxTs > 0) {
-      const span = Math.max(60, maxTs - minTs);
-      let bucketSec: number = CHART_BUCKET_CANDIDATES[CHART_BUCKET_CANDIDATES.length - 1];
-      for (const candidate of CHART_BUCKET_CANDIDATES) {
-        if (span / candidate <= 180) {
-          bucketSec = candidate;
-          break;
+        for (const br of bucketRows || []) {
+          chartSeries.push(mapChartBucketRow(br));
         }
       }
-      const chartFilterSql = baseFilter.whereSql
-        ? `${baseFilter.whereSql} AND ts > 0`
-        : 'WHERE ts > 0';
-      const bucketRows = db
-        .prepare(
-          `
-          SELECT
-            (CAST(ts / ${bucketSec} AS INTEGER) * ${bucketSec}) AS bucketStartTs,
-            COUNT(*) AS requests,
-            COALESCE(SUM(in_tok + out_tok + cache_read), 0) AS tokens,
-            COALESCE(SUM(cost_usd), 0) AS costUsd,
-            COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN ttft_sec ELSE 0 END), 0) AS sumTtft,
-            COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN 1 ELSE 0 END), 0) AS cntTtft,
-            COALESCE(SUM(CASE WHEN out_tok > 0 AND tot_dur > 0 THEN tot_dur ELSE 0 END), 0) AS sumDur,
-            COALESCE(SUM(CASE WHEN out_tok > 0 AND tot_dur > 0 THEN 1 ELSE 0 END), 0) AS cntDur,
-            COALESCE(SUM(eff_out_tok), 0) AS sumEffOut,
-            COALESCE(SUM(eff_sec), 0) AS sumEffSec,
-            COALESCE(SUM(in_tok), 0) AS sumIn,
-            COALESCE(SUM(cache_read), 0) AS sumCache,
-            COALESCE(SUM(CASE WHEN is_cache_break = 1 THEN 1 ELSE 0 END), 0) AS breakCount
-          FROM requests
-          ${chartFilterSql}
-          GROUP BY bucketStartTs
-          ORDER BY bucketStartTs ASC
-          LIMIT 240
-        `
-        )
-        .all(...baseFilter.params) as Array<Record<string, any>>;
 
-      for (const br of bucketRows || []) {
-        const bIn = Number(br.sumIn || 0);
-        const bCache = Number(br.sumCache || 0);
-        const bPrompt = bIn + bCache;
-        const bCntTtft = Number(br.cntTtft || 0);
-        const bCntDur = Number(br.cntDur || 0);
-        chartSeries.push({
-          bucketStartTs: Number(br.bucketStartTs || 0),
-          requests: Number(br.requests || 0),
-          tokens: Number(br.tokens || 0),
-          costUsd: Math.round(Number(br.costUsd || 0) * 10000) / 10000,
-          avgTtftSec: bCntTtft > 0 ? Math.round((Number(br.sumTtft || 0) / bCntTtft) * 100) / 100 : 0,
-          avgTotDurSec: bCntDur > 0 ? Math.round((Number(br.sumDur || 0) / bCntDur) * 100) / 100 : 0,
-          weightedTps: computeWeightedTps(Number(br.sumEffOut || 0), Number(br.sumEffSec || 0)),
-          cacheEfficiency: bPrompt > 0 ? Math.round((bCache / bPrompt) * 1000) / 10 : 0,
-          breakCount: Number(br.breakCount || 0)
-        });
-      }
+      agg = { totalCount, summary, chartSeries, facets };
+      this.setLru(this.aggCache, aggCacheKey, agg);
     }
 
-    // Keyset cursor pagination or indexed page offset
     let itemsWhere = baseFilter.whereSql;
     const itemParams = [...baseFilter.params];
     let useOffset = false;
@@ -1081,29 +1081,27 @@ export class RequestIndexStore {
         ${offsetSql}
       `
       )
-      .all(...itemParams, pageSize + 1) as Array<Record<string, any>>;
+      .all(...itemParams, pageSize + 1) as Array<Record<string, unknown>>;
 
     const hasMore = rows.length > pageSize;
     const pageRows = hasMore ? rows.slice(0, pageSize) : rows;
-    const items = pageRows.map(mapRowToRequestItem);
+    const items = pageRows.map((row) => mapRowToRequestItem(row));
     const lastRow = pageRows.length > 0 ? pageRows[pageRows.length - 1] : null;
     const nextCursor =
       hasMore && lastRow ? `${Number(lastRow[sortCol] ?? 0)}|${Number(lastRow.id)}` : null;
 
-    void sortDir;
-
     const reqResponse: RequestsQueryResponse = {
       items,
-      totalCount,
+      totalCount: agg.totalCount,
       page,
       pageSize,
       nextCursor,
       hasMore,
-      summary,
-      chartSeries,
-      facets
+      summary: agg.summary,
+      chartSeries: agg.chartSeries,
+      facets: agg.facets
     };
-    this.setCachedQuery(cacheKey, reqResponse);
+    this.setLru(this.queryCache, cacheKey, reqResponse);
     return reqResponse;
   }
 
@@ -1130,9 +1128,9 @@ export class RequestIndexStore {
 
     const sessStatsRow = db
       .prepare(
-        'SELECT COUNT(*) AS totalRequests, COALESCE(SUM(cost_usd), 0) AS totalCostUsd, COALESCE(SUM(in_tok + out_tok + cache_read), 0) AS totalTokens FROM requests WHERE conversation_id = ?'
+        'SELECT requests AS totalRequests, cost_usd AS totalCostUsd, (in_tok + out_tok + cache_read) AS totalTokens FROM sessions WHERE conversation_id = ? LIMIT 1'
       )
-      .get(conversationId) as Record<string, any> | undefined;
+      .get(conversationId) as Record<string, unknown> | undefined;
 
     let neighborRows: Array<Record<string, any>> = [];
     if (request.userTurnIdx > 0) {
@@ -1149,30 +1147,23 @@ export class RequestIndexStore {
         .all(conversationId, Math.max(0, genSeq - 4), genSeq + 4) as Array<Record<string, any>>;
     }
 
-    const turnSteps: RequestNeighborStep[] = (neighborRows || []).map((nr) => {
-      const rawTier = String(nr.cache_tier || 'neutral');
-      const cacheTier: CacheHealthTier =
-        rawTier === 'healthy' || rawTier === 'degraded' || rawTier === 'break'
-          ? rawTier
-          : 'neutral';
-      return {
-        genSeq: Number(nr.gen_seq || 0),
-        stepIdx: Number(nr.step_idx || 0),
-        ts: Number(nr.ts || 0),
-        modelName: String(nr.model_name || ''),
-        inTok: Number(nr.in_tok || 0),
-        outTok: Number(nr.out_tok || 0),
-        cacheRead: Number(nr.cache_read || 0),
-        cacheHitPct:
-          nr.cache_hit_pct === null || nr.cache_hit_pct === undefined
-            ? null
-            : Number(nr.cache_hit_pct),
-        cacheTier,
-        ttftSec: Number(nr.ttft_sec || 0),
-        totDur: Number(nr.tot_dur || 0),
-        tps: Number(nr.tps || 0)
-      };
-    });
+    const turnSteps: RequestNeighborStep[] = (neighborRows || []).map((nr) => ({
+      genSeq: Number(nr.gen_seq || 0),
+      stepIdx: Number(nr.step_idx || 0),
+      ts: Number(nr.ts || 0),
+      modelName: String(nr.model_name || ''),
+      inTok: Number(nr.in_tok || 0),
+      outTok: Number(nr.out_tok || 0),
+      cacheRead: Number(nr.cache_read || 0),
+      cacheHitPct:
+        nr.cache_hit_pct === null || nr.cache_hit_pct === undefined
+          ? null
+          : Number(nr.cache_hit_pct),
+      cacheTier: normalizeCacheTier(nr.cache_tier),
+      ttftSec: Number(nr.ttft_sec || 0),
+      totDur: Number(nr.tot_dur || 0),
+      tps: Number(nr.tps || 0)
+    }));
 
     // Lazy load raw context breakdown from the originating harness adapter
     let contextBreakdown: ContextBreakdownData | null = null;
@@ -1315,7 +1306,9 @@ export class RequestIndexStore {
       page,
       pageSize
     ])}`;
-    const cachedSess = this.getCachedQuery<SessionsQueryResponse>(sessCacheKey);
+    const cachedSess = this.getLru(this.queryCache, sessCacheKey) as
+      | SessionsQueryResponse
+      | undefined;
     if (cachedSess) return cachedSess;
 
     const clauses: string[] = [];
@@ -1339,7 +1332,7 @@ export class RequestIndexStore {
     if (params.search && params.search.trim()) {
       const q = `%${escapeLikePattern(params.search.trim())}%`;
       const searchCond =
-        "(conversation_title LIKE ? ESCAPE '\\' OR conversation_id LIKE ? ESCAPE '\\' OR project_name LIKE ? ESCAPE '\\')";
+        "(title LIKE ? ESCAPE '\\' OR conversation_id LIKE ? ESCAPE '\\' OR project_name LIKE ? ESCAPE '\\')";
       clauses.push(searchCond);
       values.push(q, q, q);
       facetClauses.push(searchCond);
@@ -1350,9 +1343,9 @@ export class RequestIndexStore {
 
     const sourceFacetRows = db
       .prepare(
-        `SELECT source, COUNT(DISTINCT conversation_id) AS cnt FROM requests ${facetWhereSql} GROUP BY source ORDER BY cnt DESC`
+        `SELECT source, COUNT(*) AS cnt FROM sessions ${facetWhereSql} GROUP BY source ORDER BY cnt DESC`
       )
-      .all(...facetValues) as Array<Record<string, any>>;
+      .all(...facetValues) as Array<Record<string, unknown>>;
     const sources = (sourceFacetRows || [])
       .map((r) => {
         const source = String(r.source || '').trim();
@@ -1365,44 +1358,22 @@ export class RequestIndexStore {
       .filter((s) => Boolean(s.source));
 
     const countRow = db
-      .prepare(`SELECT COUNT(DISTINCT conversation_id) AS cnt FROM requests ${whereSql}`)
+      .prepare(`SELECT COUNT(*) AS cnt FROM sessions ${whereSql}`)
       .get(...values) as { cnt?: number } | undefined;
     const totalCount = Number(countRow?.cnt || 0);
 
     const rows = db
       .prepare(
         `
-        SELECT
-          conversation_id,
-          MAX(conversation_title) AS title,
-          MAX(parent_conversation_id) AS parent_conversation_id,
-          MAX(is_subagent) AS is_subagent,
-          MAX(agent_name) AS agent_name,
-          MAX(source) AS source,
-          MAX(project_key) AS project_key,
-          MAX(project_name) AS project_name,
-          MAX(ts) AS last_ts,
-          COUNT(*) AS requests,
-          COALESCE(SUM(in_tok), 0) AS in_tok,
-          COALESCE(SUM(out_tok), 0) AS out_tok,
-          COALESCE(SUM(cache_read), 0) AS cache_read,
-          COALESCE(SUM(think_tok), 0) AS think_tok,
-          COALESCE(SUM(cost_usd), 0) AS cost_usd,
-          COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN ttft_sec ELSE 0 END), 0) AS sum_ttft,
-          COALESCE(SUM(CASE WHEN ttft_sec > 0 THEN 1 ELSE 0 END), 0) AS cnt_ttft,
-          COALESCE(SUM(eff_out_tok), 0) AS sum_eff_out,
-          COALESCE(SUM(eff_sec), 0) AS sum_eff_sec,
-          COALESCE(SUM(CASE WHEN is_cache_break = 1 THEN 1 ELSE 0 END), 0) AS break_count,
-          GROUP_CONCAT(DISTINCT model_name) AS models_csv
-        FROM requests
+        SELECT *
+        FROM sessions
         ${whereSql}
-        GROUP BY conversation_id
         ORDER BY last_ts DESC
         LIMIT ?
         OFFSET ?
       `
       )
-      .all(...values, pageSize + 1, (page - 1) * pageSize) as Array<Record<string, any>>;
+      .all(...values, pageSize + 1, (page - 1) * pageSize) as Array<Record<string, unknown>>;
 
     const subagentCountMap = new Map<string, number>();
     const summaryMap = new Map<string, ConversationSummary>();
@@ -1428,7 +1399,7 @@ export class RequestIndexStore {
 
       return {
         conversationId: convId,
-        title: String(r.title || convId.slice(0, 8)),
+        title: String(r.title || (meta?.title || '').trim() || convId.slice(0, 8)),
         parentConversationId: String(r.parent_conversation_id || ''),
         isSubagent: Number(r.is_subagent || 0) === 1,
         agentName: String(r.agent_name || ''),
@@ -1467,7 +1438,7 @@ export class RequestIndexStore {
       hasMore,
       sources
     };
-    this.setCachedQuery(sessCacheKey, sessResponse);
+    this.setLru(this.queryCache, sessCacheKey, sessResponse);
     return sessResponse;
   }
 
@@ -1504,8 +1475,8 @@ export class RequestIndexStore {
 
     const rows = db
       .prepare('SELECT * FROM requests ORDER BY ts DESC, id DESC LIMIT ?')
-      .all(maxRequests) as Array<Record<string, any>>;
-    const items = (rows || []).map(mapRowToRequestItem);
+      .all(maxRequests) as Array<Record<string, unknown>>;
+    const items = (rows || []).map((row) => mapRowToRequestItem(row));
 
     const chunks: OfflineSnapshotManifest['chunks'] = [];
     for (let i = 0; i < items.length; i += chunkSize) {

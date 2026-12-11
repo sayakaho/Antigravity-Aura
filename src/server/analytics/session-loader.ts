@@ -1,10 +1,8 @@
-import fs from 'node:fs';
 import { AccountTracker } from '../account-tracker';
 import { computeStepCostUsd, getModelPricingRates, resolveCanonicalModelId } from '../../shared/catalog';
 import { formatLocalDateAndHourKeys } from '../../shared/format';
 import { computeStepTps } from '../../shared/tps';
 import type {
-  AccountClientSource,
   AccountDailyStat,
   AccountHourlyStat,
   HarnessId,
@@ -13,12 +11,6 @@ import type {
   TurnLatencySample
 } from '../../types';
 import type { HarnessSessionPayload } from '../../harness/types';
-import {
-  extractGenMetadataStep,
-  extractTimestampFromStepMeta,
-  extractToolInfo,
-  openDb
-} from '../sqlite-proto';
 import type {
   AccountStepSample,
   CacheEntry,
@@ -211,7 +203,8 @@ export function accumulateAccountDailyStat(
   thinkTok: number,
   requests: number,
   cascadeId?: string,
-  cost = 0
+  cost = 0,
+  seen?: WeakMap<string[], Set<string>>
 ): void {
   if (!target[dateKey]) target[dateKey] = {};
   if (!target[dateKey][account]) {
@@ -233,8 +226,20 @@ export function accumulateAccountDailyStat(
   item.cacheRead += cacheRead;
   item.thinkTok += thinkTok;
   item.requests += requests;
-  if (cascadeId && !item.conversationIds.includes(cascadeId)) {
-    item.conversationIds.push(cascadeId);
+  if (cascadeId) {
+    if (seen) {
+      let set = seen.get(item.conversationIds);
+      if (!set) {
+        set = new Set(item.conversationIds);
+        seen.set(item.conversationIds, set);
+      }
+      if (!set.has(cascadeId)) {
+        set.add(cascadeId);
+        item.conversationIds.push(cascadeId);
+      }
+    } else if (!item.conversationIds.includes(cascadeId)) {
+      item.conversationIds.push(cascadeId);
+    }
   }
 }
 
@@ -274,15 +279,6 @@ export function parseEpochSecFromIso(isoStr?: string): number {
   if (!isoStr) return 0;
   const ms = Date.parse(isoStr);
   return Number.isFinite(ms) && ms > 1_000_000_000_000 ? Math.floor(ms / 1000) : 0;
-}
-
-export function getFileMtimeSec(filePath: string): number {
-  try {
-    const sec = Math.floor(fs.statSync(filePath).mtimeMs / 1000);
-    return sec > 1_000_000_000 ? sec : 0;
-  } catch {
-    return 0;
-  }
 }
 
 export function buildCacheEntryFromPayload(
@@ -327,7 +323,6 @@ export function buildCacheEntryFromPayload(
   let count = 0;
   let sEffOut = 0;
   let sEffSec = 0;
-  const sTpsList: number[] = [];
   let sTurnDurSum = 0;
   let sValidTurnCount = 0;
   const dailyBreakdown: Record<string, TokenBreakdown> = {};
@@ -367,7 +362,6 @@ export function buildCacheEntryFromPayload(
     if (hasValidTps) {
       sEffOut += stepEffOut;
       sEffSec += stepEffSec;
-      sTpsList.push(roundedTps);
     }
 
     const turnTs = step.ts > 1_000_000_000 ? step.ts : fallbackTsSec;
@@ -576,7 +570,6 @@ export function buildCacheEntryFromPayload(
     dailyLatencySamples,
     effOutTok: sEffOut,
     effSec: sEffSec,
-    tpsList: sTpsList,
     turnDurSum: sTurnDurSum,
     validTurnCount: sValidTurnCount
   };
@@ -603,355 +596,6 @@ export function extractTimedSamplesFromPayload(
       ts,
       modelId: modelKey,
       modelName: step.modelName,
-      effOutTok: stepEffOut,
-      effSec: stepEffSec
-    });
-  }
-  return samples;
-}
-
-export function parseSessionCacheEntry(
-  dbPath: string,
-  sig: string,
-  accountTracker: AccountTracker,
-  lastModifiedTime?: string,
-  source: AccountClientSource = 'app'
-): CacheEntry | null {
-  const db = openDb(dbPath);
-  if (!db) return null;
-
-  let stMtimeMs = Date.now();
-  try {
-    stMtimeMs = fs.statSync(dbPath).mtimeMs;
-  } catch {}
-
-  try {
-    const stepTimeMap = new Map<number, number>();
-    const tools: Record<string, number> = {};
-    const dailyTools: Record<string, Record<string, number>> = {};
-    const dailyUserTurns: Record<string, number> = {};
-    const hourlyUserTurns: Record<string, number> = {};
-    const fallbackDate = lastModifiedTime ? new Date(lastModifiedTime) : new Date(stMtimeMs);
-
-    try {
-      const stepRows = db.prepare('SELECT idx, step_type, metadata FROM steps').all();
-      for (const sr of stepRows || []) {
-        const ts = extractTimestampFromStepMeta(sr.metadata);
-        if (ts) stepTimeMap.set(Number(sr.idx), ts);
-
-        if (sr.step_type === 14) {
-          const stepDate = ts ? new Date(ts * 1000) : fallbackDate;
-          const { dateKey, hourKey } = formatLocalDateAndHourKeys(stepDate);
-          dailyUserTurns[dateKey] = (dailyUserTurns[dateKey] || 0) + 1;
-          hourlyUserTurns[hourKey] = (hourlyUserTurns[hourKey] || 0) + 1;
-        }
-      }
-
-      const toolRows = db
-        .prepare('SELECT idx, step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL')
-        .all();
-      for (const tr of toolRows || []) {
-        const toolName = extractToolInfo(tr.step_payload);
-        if (toolName) {
-          tools[toolName] = (tools[toolName] || 0) + 1;
-          const ts = stepTimeMap.get(Number(tr.idx));
-          const stepDate = ts ? new Date(ts * 1000) : fallbackDate;
-          const { dateKey } = formatLocalDateAndHourKeys(stepDate);
-          if (!dailyTools[dateKey]) dailyTools[dateKey] = {};
-          dailyTools[dateKey][toolName] = (dailyTools[dateKey][toolName] || 0) + 1;
-        }
-      }
-    } catch {}
-
-    const rows = db.prepare('SELECT data FROM gen_metadata ORDER BY idx ASC').all();
-
-    let sIn = 0;
-    let sOut = 0;
-    let sCache = 0;
-    let sThink = 0;
-    let sTtft = 0;
-    let sTtftCount = 0;
-    let sStream = 0;
-    let count = 0;
-    let sEffOut = 0;
-    let sEffSec = 0;
-    const sTpsList: number[] = [];
-    let sTurnDurSum = 0;
-    let sValidTurnCount = 0;
-    const dailyBreakdown: Record<string, TokenBreakdown> = {};
-    const hourlyBreakdown: Record<string, TokenBreakdown> = {};
-    const dailyLatencySamples: Record<string, TurnLatencySample[]> = {};
-    const models: Record<string, ModelBucket> = {};
-    const dailyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
-    const hourlyModelStats: Record<string, Record<string, ModelDailyStat>> = {};
-    const dailyAccountStats: Record<string, Record<string, AccountDailyStat>> = {};
-    const hourlyAccountStats: Record<string, Record<string, AccountHourlyStat>> = {};
-    const accountGroupTotals: Record<string, Record<string, GroupTokenCostTotal>> = {};
-    const recentAccountSteps: AccountStepSample[] = [];
-    const recentCutoffSec = Math.floor(Date.now() / 1000) - 10 * 86400;
-
-    for (const r of rows || []) {
-      const parsed = extractGenMetadataStep(r.data);
-      sIn += parsed.inTok;
-      sOut += parsed.outTok;
-      sCache += parsed.cacheRead;
-      sThink += parsed.thinkTok;
-      if (parsed.ttftSec > 0) {
-        sTtft += parsed.ttftSec;
-        sTtftCount++;
-      }
-      sStream += parsed.streamSec;
-      count++;
-
-      const tpsRes = computeStepTps(parsed.outTok, parsed.ttftSec, parsed.streamSec, parsed.totDur);
-      const stepEffOut = parsed.outTok > 0 && tpsRes.effectiveSec > 0 ? parsed.outTok : 0;
-      const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
-      const hasValidTps = stepEffSec > 0 && tpsRes.displayTps > 0;
-      const roundedTps = hasValidTps ? Math.round(tpsRes.displayTps) : 0;
-
-      if (parsed.outTok > 0 && tpsRes.totDur > 0) {
-        sTurnDurSum += tpsRes.totDur;
-        sValidTurnCount++;
-      }
-      if (hasValidTps) {
-        sEffOut += stepEffOut;
-        sEffSec += stepEffSec;
-        sTpsList.push(roundedTps);
-      }
-
-      const sec = parsed.stepIdx !== null ? stepTimeMap.get(parsed.stepIdx) : undefined;
-      const turnDate = sec ? new Date(sec * 1000) : fallbackDate;
-      const { dateKey, hourKey } = formatLocalDateAndHourKeys(turnDate);
-
-      const turnDur = tpsRes.totDur > 0 ? tpsRes.totDur : parsed.ttftSec + parsed.streamSec;
-      if (parsed.ttftSec > 0 && turnDur > 0) {
-        if (!dailyLatencySamples[dateKey]) dailyLatencySamples[dateKey] = [];
-        const turnTs = sec && sec > 1_000_000_000 ? sec : Math.floor(turnDate.getTime() / 1000);
-        dailyLatencySamples[dateKey].push({
-          ts: turnTs > 1_000_000_000 ? turnTs : 0,
-          ttft: Math.round(parsed.ttftSec * 100) / 100,
-          totDur: Math.round(turnDur * 100) / 100,
-          stream: Math.round(parsed.streamSec * 100) / 100,
-          outTok: parsed.outTok,
-          speed: Math.round(tpsRes.displayTps)
-        });
-      }
-
-      if (!dailyBreakdown[dateKey]) dailyBreakdown[dateKey] = createEmptyBreakdown();
-      recordStepIntoBreakdown(
-        dailyBreakdown[dateKey],
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        parsed.ttftSec,
-        stepEffOut,
-        stepEffSec,
-        hasValidTps,
-        roundedTps,
-        tpsRes.totDur
-      );
-
-      if (!hourlyBreakdown[hourKey]) hourlyBreakdown[hourKey] = createEmptyBreakdown();
-      recordStepIntoBreakdown(
-        hourlyBreakdown[hourKey],
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        parsed.ttftSec,
-        stepEffOut,
-        stepEffSec,
-        hasValidTps,
-        roundedTps,
-        tpsRes.totDur
-      );
-
-      const modelKey = resolveCanonicalModelId(parsed.rawModelId, parsed.modelName);
-      if (!models[modelKey]) {
-        models[modelKey] = {
-          modelId: modelKey,
-          modelName: parsed.modelName,
-          inTok: 0,
-          outTok: 0,
-          cacheRead: 0,
-          thinkTok: 0,
-          streamSec: 0,
-          ttftSec: 0,
-          effOutTok: 0,
-          effSec: 0,
-          count: 0
-        };
-      }
-      const mb = models[modelKey];
-      mb.inTok += parsed.inTok;
-      mb.outTok += parsed.outTok;
-      mb.cacheRead += parsed.cacheRead;
-      mb.thinkTok += parsed.thinkTok;
-      mb.streamSec += parsed.streamSec;
-      mb.ttftSec += parsed.ttftSec;
-      mb.effOutTok += stepEffOut;
-      mb.effSec += stepEffSec;
-      mb.count += 1;
-
-      accumulateModelDailyStat(
-        dailyModelStats,
-        dateKey,
-        modelKey,
-        modelKey,
-        parsed.modelName,
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        parsed.streamSec,
-        parsed.ttftSec,
-        stepEffOut,
-        stepEffSec,
-        1
-      );
-      accumulateModelDailyStat(
-        hourlyModelStats,
-        hourKey,
-        modelKey,
-        modelKey,
-        parsed.modelName,
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        parsed.streamSec,
-        parsed.ttftSec,
-        stepEffOut,
-        stepEffSec,
-        1
-      );
-
-      const stepTs = sec && sec > 1_000_000_000 ? sec : Math.floor(turnDate.getTime() / 1000);
-      const account = accountTracker.matchAccountForTimestamp(stepTs, source);
-      const modelRates = getModelPricingRates(modelKey, parsed.modelName);
-      const stepCost =
-        (parsed.inTok * modelRates.inputRate +
-          parsed.outTok * modelRates.outputRate +
-          parsed.cacheRead * modelRates.cacheRate) /
-        1_000_000;
-
-      accumulateAccountDailyStat(
-        dailyAccountStats,
-        dateKey,
-        account,
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        1,
-        undefined,
-        stepCost
-      );
-      accumulateAccountHourlyStat(
-        hourlyAccountStats,
-        hourKey,
-        account,
-        parsed.inTok,
-        parsed.outTok,
-        parsed.cacheRead,
-        parsed.thinkTok,
-        1,
-        stepCost
-      );
-      const stepTokens = parsed.inTok + parsed.outTok + parsed.cacheRead;
-      const groupBucket =
-        modelKey === 'unknown'
-          ? 'unknown'
-          : modelKey.toLowerCase().includes('gemini')
-            ? 'gemini'
-            : 'other';
-      if (!accountGroupTotals[account]) accountGroupTotals[account] = {};
-      if (!accountGroupTotals[account][groupBucket]) {
-        accountGroupTotals[account][groupBucket] = { tokens: 0, cost: 0 };
-      }
-      accountGroupTotals[account][groupBucket].tokens += stepTokens;
-      accountGroupTotals[account][groupBucket].cost += stepCost;
-
-      if (stepTs >= recentCutoffSec) {
-        recentAccountSteps.push({
-          ts: stepTs,
-          acc: account,
-          modelId: modelKey,
-          tokens: stepTokens,
-          cost: stepCost
-        });
-      }
-    }
-
-    capDailyLatencySamplesMap(dailyLatencySamples);
-
-    return {
-      sig,
-      source,
-      inTok: sIn,
-      outTok: sOut,
-      cacheRead: sCache,
-      thinkTok: sThink,
-      ttft: sTtftCount > 0 ? sTtft / sTtftCount : 0,
-      ttftSum: sTtft,
-      ttftCount: sTtftCount,
-      stream: sStream,
-      reqCount: count || (rows ? rows.length : 1),
-      lastModified: stMtimeMs,
-      dailyBreakdown,
-      hourlyBreakdown,
-      models,
-      dailyModelStats,
-      hourlyModelStats,
-      dailyAccountStats,
-      hourlyAccountStats,
-      accountGroupTotals,
-      recentAccountSteps,
-      tools,
-      dailyTools,
-      dailyUserTurns,
-      hourlyUserTurns,
-      dailyLatencySamples,
-      effOutTok: sEffOut,
-      effSec: sEffSec,
-      tpsList: sTpsList,
-      turnDurSum: sTurnDurSum,
-      validTurnCount: sValidTurnCount
-    };
-  } catch {
-    return null;
-  } finally {
-    try {
-      db.close();
-    } catch {}
-  }
-}
-
-export function extractTimedSamplesFromRows(
-  rows: Array<{ data: Buffer | Uint8Array }> | undefined,
-  stepTimeMap: Map<number, number>,
-  fallbackTsSec: number
-): TimedSpeedSample[] {
-  const samples: TimedSpeedSample[] = [];
-  for (const r of rows || []) {
-    const parsed = extractGenMetadataStep(r.data);
-    const tpsRes = computeStepTps(parsed.outTok, parsed.ttftSec, parsed.streamSec, parsed.totDur);
-    const stepEffOut = parsed.outTok > 0 && tpsRes.effectiveSec > 0 ? parsed.outTok : 0;
-    const stepEffSec = stepEffOut > 0 ? tpsRes.effectiveSec : 0;
-    if (stepEffOut <= 0 || stepEffSec <= 0 || tpsRes.displayTps <= 0) continue;
-
-    const modelKey = resolveCanonicalModelId(parsed.rawModelId, parsed.modelName);
-    if (modelKey === 'unknown' || parsed.modelName.toLowerCase().includes('unknown')) continue;
-
-    const stepTs = parsed.stepIdx !== null ? stepTimeMap.get(parsed.stepIdx) : undefined;
-    const ts = stepTs && stepTs > 1_000_000_000 ? stepTs : fallbackTsSec;
-    if (!ts || ts <= 1_000_000_000) continue;
-
-    samples.push({
-      ts,
-      modelId: modelKey,
-      modelName: parsed.modelName,
       effOutTok: stepEffOut,
       effSec: stepEffSec
     });

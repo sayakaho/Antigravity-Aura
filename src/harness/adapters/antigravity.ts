@@ -15,7 +15,7 @@ import {
   getDbSignature,
   openDb
 } from '../../server/sqlite-proto';
-import { getFileMtimeSec, parseEpochSecFromIso } from '../../server/analytics/session-loader';
+import { parseEpochSecFromIso } from '../../server/analytics/session-loader';
 import type {
   HarnessAdapter,
   HarnessSessionEntry,
@@ -180,13 +180,16 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     if (!db) return null;
 
     let lastModifiedMs = Date.now();
+    let mtimeSec = 0;
     try {
       lastModifiedMs = fs.statSync(dbPath).mtimeMs;
+      const sec = Math.floor(lastModifiedMs / 1000);
+      if (sec > 1_000_000_000) mtimeSec = sec;
     } catch {}
 
     const fallbackTsSec =
       parseEpochSecFromIso(summary?.lastModifiedTime) ||
-      getFileMtimeSec(dbPath) ||
+      mtimeSec ||
       Math.floor(lastModifiedMs / 1000);
 
     try {
@@ -198,57 +201,50 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
 
       try {
         const stepRows = db
-          .prepare('SELECT idx, step_type, metadata FROM steps ORDER BY idx ASC')
+          .prepare(
+            'SELECT idx, step_type, metadata, CASE WHEN step_type = 132 THEN step_payload ELSE NULL END AS step_payload FROM steps ORDER BY idx ASC'
+          )
           .all();
         for (const sr of stepRows || []) {
           const idxNum = Number(sr.idx);
+          const stepType = Number(sr.step_type);
           const ts = extractTimestampFromStepMeta(sr.metadata);
           if (ts) stepTimeMap.set(idxNum, ts);
-          if (Number(sr.step_type) === 14) {
+          if (stepType === 14) {
             sessionTurns += 1;
             userTurnStepIndices.push(idxNum);
             userTurnTimestamps.push(ts && ts > 1_000_000_000 ? ts : fallbackTsSec);
-          }
-        }
-
-        const toolRows = db
-          .prepare(
-            'SELECT idx, step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx ASC'
-          )
-          .all();
-        for (const tr of toolRows || []) {
-          const toolName = extractToolInfo(tr.step_payload);
-          if (toolName) {
-            const idxNum = Number(tr.idx);
-            const ts = stepTimeMap.get(idxNum);
-            toolEvents.push({
-              stepIdx: idxNum,
-              ts: ts && ts > 1_000_000_000 ? ts : fallbackTsSec,
-              rawName: toolName
-            });
+          } else if (stepType === 132 && sr.step_payload) {
+            const toolName = extractToolInfo(sr.step_payload);
+            if (toolName) {
+              toolEvents.push({
+                stepIdx: idxNum,
+                ts: ts && ts > 1_000_000_000 ? ts : fallbackTsSec,
+                rawName: toolName
+              });
+            }
           }
         }
       } catch {
         try {
-          const turnRow = db
-            .prepare('SELECT COUNT(*) AS cnt FROM steps WHERE step_type = 14')
-            .get();
-          sessionTurns = Number(turnRow?.cnt ?? 0);
-        } catch {}
-        try {
-          const toolRows = db
+          const fallbackRows = db
             .prepare(
-              'SELECT idx, step_payload FROM steps WHERE step_type = 132 AND step_payload IS NOT NULL ORDER BY idx ASC'
+              'SELECT idx, step_type, CASE WHEN step_type = 132 THEN step_payload ELSE NULL END AS step_payload FROM steps WHERE step_type IN (14, 132) ORDER BY idx ASC'
             )
             .all();
-          for (const tr of toolRows || []) {
-            const toolName = extractToolInfo(tr.step_payload);
-            if (toolName) {
-              toolEvents.push({
-                stepIdx: Number(tr.idx),
-                ts: fallbackTsSec,
-                rawName: toolName
-              });
+          for (const sr of fallbackRows || []) {
+            const stepType = Number(sr.step_type);
+            if (stepType === 14) {
+              sessionTurns += 1;
+            } else if (stepType === 132 && sr.step_payload) {
+              const toolName = extractToolInfo(sr.step_payload);
+              if (toolName) {
+                toolEvents.push({
+                  stepIdx: Number(sr.idx),
+                  ts: fallbackTsSec,
+                  rawName: toolName
+                });
+              }
             }
           }
         } catch {}
@@ -285,17 +281,22 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
         };
       });
 
-      // Attach per-step tool slice while preserving full toolEvents for session-level rollups
+      let tPtr = 0;
       for (let i = 0; i < rawSteps.length; i++) {
         const currIdx = rawSteps[i].stepIdx;
         const nextIdx =
           i + 1 < rawSteps.length ? rawSteps[i + 1].stepIdx : Number.MAX_SAFE_INTEGER;
-        for (const te of toolEvents) {
-          if (te.stepIdx >= currIdx && te.stepIdx < nextIdx) {
-            rawSteps[i].tools.push(te.rawName);
-            if (rawSteps[i].tools.length >= 12) break;
-          }
+        while (tPtr < toolEvents.length && toolEvents[tPtr].stepIdx < currIdx) {
+          tPtr++;
         }
+        let k = tPtr;
+        while (k < toolEvents.length && toolEvents[k].stepIdx < nextIdx) {
+          if (rawSteps[i].tools.length < 12) {
+            rawSteps[i].tools.push(toolEvents[k].rawName);
+          }
+          k++;
+        }
+        tPtr = k;
       }
 
       return {
@@ -321,13 +322,16 @@ export class AntigravityHarnessAdapter implements HarnessAdapter {
     genSeq = 0,
     ctxLimit?: number
   ): ContextBreakdownData | null {
+    if (!Number.isInteger(genSeq) || genSeq < 0) return null;
     const dbPath = this.getConversationDbPath(conversationId);
     const db = openDb(dbPath);
     if (!db) return null;
 
     try {
-      const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
-      const rowData = genRows[genSeq]?.data;
+      const row = db
+        .prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC LIMIT 1 OFFSET ?')
+        .get(genSeq);
+      const rowData = row?.data;
       if (!rowData) return null;
       return extractContextBreakdown(rowData, ctxLimit && ctxLimit > 0 ? ctxLimit : undefined);
     } catch {

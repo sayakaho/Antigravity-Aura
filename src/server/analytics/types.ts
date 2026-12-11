@@ -68,7 +68,6 @@ export interface CacheEntry {
   dailyLatencySamples?: Record<string, TurnLatencySample[]>;
   effOutTok?: number;
   effSec?: number;
-  tpsList?: number[];
   turnDurSum?: number;
   validTurnCount?: number;
   dailyAccountStats?: Record<string, Record<string, AccountDailyStat>>;

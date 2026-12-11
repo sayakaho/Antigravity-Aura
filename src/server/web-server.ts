@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -25,8 +24,8 @@ import { QuotaTracker } from './quota-tracker';
 import {
   materializeWebOfflineBundle,
   openDirectoryInFileManager,
+  readWebLogoAsset,
   registerWebAndRequestRoutes,
-  resolveWebLogoPath,
   type WebRouteAppLike
 } from './web-routes';
 
@@ -166,11 +165,17 @@ export async function startStandaloneWebServer(
   );
 
   getHandlers.set('/favicon.ico', () => {
-    const logoPath = resolveWebLogoPath();
-    if (!logoPath) {
+    const logo = readWebLogoAsset();
+    if (!logo) {
       return new StandaloneResponse(new Uint8Array(), { contentType: 'image/webp', status: 404 });
     }
-    return new StandaloneResponse(fs.readFileSync(logoPath), { contentType: 'image/webp' });
+    return new StandaloneResponse(logo.bytes, {
+      contentType: 'image/webp',
+      headers: {
+        'Cache-Control': 'public, max-age=86400',
+        ETag: logo.etag
+      }
+    });
   });
 
   getHandlers.set('/api/status', () => {
@@ -351,7 +356,12 @@ export async function startStandaloneWebServer(
           const respHeaders = result.headers || {};
           const etag = respHeaders.ETag || respHeaders.etag;
           const ifNoneMatch = req.headers['if-none-match'];
-          if (etag && typeof ifNoneMatch === 'string' && ifNoneMatch.split(',').some((t) => t.trim() === etag)) {
+          const stripWeak = (t: string) => t.trim().replace(/^W\//i, '');
+          if (
+            etag &&
+            typeof ifNoneMatch === 'string' &&
+            ifNoneMatch.split(',').some((t) => stripWeak(t) === stripWeak(etag))
+          ) {
             res.writeHead(304, {
               ...corsHeaders,
               ...respHeaders
@@ -382,19 +392,28 @@ export async function startStandaloneWebServer(
 
   const webUrl = `${webBaseUrl}/web/`;
   console.log(`[Aura Web Server] Listening on ${webUrl}`);
-  const warmupTimer = setTimeout(() => {
-    try {
-      const info = materializeWebOfflineBundle({
-        cacheDir: AURA_CACHE_DIR,
-        analyticsEngine,
-        accountTracker
-      });
-      console.log(`[Aura Web Server] Offline snapshot synced: ${info.offlineIndexPath}`);
-    } catch (err) {
-      console.warn('[Aura Web Server] Failed to sync offline snapshot:', err);
-    }
-  }, 50);
-  warmupTimer.unref?.();
+  let closed = false;
+  let warmupImmediate: ReturnType<typeof setImmediate> | null = null;
+  const warmupTimer =
+    process.env.AURA_DISABLE_OFFLINE_WARMUP === '1'
+      ? null
+      : setTimeout(() => {
+          warmupImmediate = setImmediate(() => {
+            warmupImmediate = null;
+            if (closed) return;
+            try {
+              const info = materializeWebOfflineBundle({
+                cacheDir: AURA_CACHE_DIR,
+                analyticsEngine,
+                accountTracker
+              });
+              console.log(`[Aura Web Server] Offline snapshot synced: ${info.offlineIndexPath}`);
+            } catch (err) {
+              console.warn('[Aura Web Server] Failed to sync offline snapshot:', err);
+            }
+          });
+        }, 5_000);
+  warmupTimer?.unref?.();
 
   return {
     port,
@@ -404,7 +423,9 @@ export async function startStandaloneWebServer(
     analyticsEngine,
     close: () =>
       new Promise<void>((resolve) => {
-        clearTimeout(warmupTimer);
+        closed = true;
+        if (warmupTimer) clearTimeout(warmupTimer);
+        if (warmupImmediate) clearImmediate(warmupImmediate);
         analyticsEngine.dispose();
         server.close(() => resolve());
       })

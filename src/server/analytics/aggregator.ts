@@ -49,6 +49,27 @@ export function mergeBreakdownPerf(target: RangePerfFields, src: RangePerfFields
   }
 }
 
+function addUniqueConvId(
+  list: string[],
+  id: string,
+  seen?: WeakMap<string[], Set<string>>
+): boolean {
+  if (seen) {
+    let set = seen.get(list);
+    if (!set) {
+      set = new Set(list);
+      seen.set(list, set);
+    }
+    if (set.has(id)) return false;
+    set.add(id);
+    list.push(id);
+    return true;
+  }
+  if (list.includes(id)) return false;
+  list.push(id);
+  return true;
+}
+
 export function accumulateDailyProjectStat(
   target: Record<string, Record<string, ProjectDailyStat>>,
   dateKey: string,
@@ -57,7 +78,8 @@ export function accumulateDailyProjectStat(
   inTok: number,
   outTok: number,
   cacheRead: number,
-  requests: number
+  requests: number,
+  seen?: WeakMap<string[], Set<string>>
 ): void {
   if (!dateKey || dateKey.startsWith('0001')) return;
   if (!target[dateKey]) target[dateKey] = {};
@@ -81,8 +103,8 @@ export function accumulateDailyProjectStat(
   stat.outTok += outTok;
   stat.cacheRead += cacheRead;
   stat.requests += requests;
-  if (rootConvId && !stat.conversationIds.includes(rootConvId)) {
-    stat.conversationIds.push(rootConvId);
+  if (rootConvId) {
+    addUniqueConvId(stat.conversationIds, rootConvId, seen);
   }
 }
 
@@ -95,7 +117,8 @@ export function accumulateDailySubagentStat(
   outTok: number,
   cacheRead: number,
   thinkTok: number,
-  requests: number
+  requests: number,
+  seen?: WeakMap<string[], Set<string>>
 ): void {
   if (!dateKey || dateKey.startsWith('0001')) return;
   if (!target[dateKey]) target[dateKey] = {};
@@ -117,8 +140,7 @@ export function accumulateDailySubagentStat(
   stat.cacheRead += cacheRead;
   stat.thinkTok += thinkTok;
   stat.requests += requests;
-  if (subConvId && !stat.conversationIds.includes(subConvId)) {
-    stat.conversationIds.push(subConvId);
+  if (subConvId && addUniqueConvId(stat.conversationIds, subConvId, seen)) {
     stat.runs = stat.conversationIds.length;
   }
 }
@@ -170,6 +192,7 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
   let globalTurnDurSum = 0;
   let globalValidTurnCount = 0;
 
+  const seenConvIds = new WeakMap<string[], Set<string>>();
   const globalRootSessionIds = new Set<string>();
   const projectRootSessionIds: Record<string, Set<string>> = {};
   const projectStats: Record<string, ProjectStatItem> = {};
@@ -207,18 +230,6 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     } else if (entry.ttft > 0) {
       ttftSum += entry.ttft;
       ttftCount++;
-    }
-    if (entry.tpsList && entry.tpsList.length > 0) {
-      for (let i = 0; i < entry.tpsList.length; i++) {
-        const v = Math.round(entry.tpsList[i]);
-        if (v >= 0 && v <= TPS_HIST_FAST_MAX) {
-          tpsCounts[v] += 1;
-        } else {
-          if (!tpsOverflow) tpsOverflow = new Map<number, number>();
-          tpsOverflow.set(v, (tpsOverflow.get(v) || 0) + 1);
-        }
-        totalTpsCount += 1;
-      }
     }
     if (entry.effSec && entry.effSec > 0) {
       globalEffOutTokens += entry.effOutTok || 0;
@@ -286,6 +297,19 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
 
     if (entry.dailyBreakdown && Object.keys(entry.dailyBreakdown).length > 0) {
       for (const [dateKey, d] of Object.entries(entry.dailyBreakdown)) {
+        if (d.tpsHist) {
+          for (const [k, cnt] of Object.entries(d.tpsHist)) {
+            const v = Math.round(Number(k));
+            if (!Number.isFinite(v) || v < 0 || cnt <= 0) continue;
+            if (v <= TPS_HIST_FAST_MAX) {
+              tpsCounts[v] += cnt;
+            } else {
+              if (!tpsOverflow) tpsOverflow = new Map<number, number>();
+              tpsOverflow.set(v, (tpsOverflow.get(v) || 0) + cnt);
+            }
+            totalTpsCount += cnt;
+          }
+        }
         accumulateDailyProjectStat(
           globalDailyProjectStats,
           dateKey,
@@ -294,7 +318,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
           d.inTok,
           d.outTok,
           d.cacheRead,
-          d.requests
+          d.requests,
+          seenConvIds
         );
         if (hasSubagentActivity) {
           accumulateDailySubagentStat(
@@ -306,7 +331,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             d.outTok,
             d.cacheRead,
             d.thinkTok || 0,
-            d.requests
+            d.requests,
+            seenConvIds
           );
         }
         if (!dateSeries[dateKey]) {
@@ -354,7 +380,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
         entry.inTok,
         entry.outTok,
         entry.cacheRead,
-        convReq
+        convReq,
+        seenConvIds
       );
       if (hasSubagentActivity) {
         accumulateDailySubagentStat(
@@ -366,7 +393,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
           entry.outTok,
           entry.cacheRead,
           entry.thinkTok,
-          convReq
+          convReq,
+          seenConvIds
         );
       }
       if (!dateSeries[dateKey]) {
@@ -584,7 +612,8 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
             st.thinkTok,
             st.requests,
             rootConvId || convId,
-            st.cost || 0
+            st.cost || 0,
+            seenConvIds
           );
         }
       }
@@ -618,36 +647,19 @@ export function buildGlobalOverview(opts: BuildOverviewOptions): GlobalAnalytics
     const targetIdx = Math.floor(totalTpsCount * 0.5);
     let seen = 0;
     let found = false;
-    if (tpsOverflow) {
-      const negKeys = Array.from(tpsOverflow.keys())
-        .filter((k) => k < 0)
-        .sort((a, b) => a - b);
-      for (const k of negKeys) {
-        seen += tpsOverflow.get(k) || 0;
+    for (let v = 0; v <= TPS_HIST_FAST_MAX; v++) {
+      const c = tpsCounts[v];
+      if (c > 0) {
+        seen += c;
         if (seen > targetIdx) {
-          p50Rate = k;
+          p50Rate = v;
           found = true;
           break;
         }
       }
     }
-    if (!found) {
-      for (let v = 0; v <= TPS_HIST_FAST_MAX; v++) {
-        const c = tpsCounts[v];
-        if (c > 0) {
-          seen += c;
-          if (seen > targetIdx) {
-            p50Rate = v;
-            found = true;
-            break;
-          }
-        }
-      }
-    }
     if (!found && tpsOverflow) {
-      const posKeys = Array.from(tpsOverflow.keys())
-        .filter((k) => k > TPS_HIST_FAST_MAX)
-        .sort((a, b) => a - b);
+      const posKeys = Array.from(tpsOverflow.keys()).sort((a, b) => a - b);
       for (const k of posKeys) {
         seen += tpsOverflow.get(k) || 0;
         if (seen > targetIdx) {

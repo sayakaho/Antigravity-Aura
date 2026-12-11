@@ -21,7 +21,12 @@ import {
 import { buildSessionSpeedTimeline, computeStepTps, computeWeightedTps } from '../shared/tps';
 import { AntigravityHarnessAdapter } from '../harness/adapters/antigravity';
 import { formatHarnessLabel, HarnessAdapterRegistry } from '../harness/registry';
-import type { HarnessAdapter, HarnessSessionEntry, HarnessWatchEvent } from '../harness/types';
+import type {
+  HarnessAdapter,
+  HarnessSessionEntry,
+  HarnessSessionPayload,
+  HarnessWatchEvent
+} from '../harness/types';
 import type {
   AccountClientSource,
   AccountTokenStat,
@@ -56,6 +61,7 @@ import {
   buildGlobalOverview
 } from './analytics/aggregator';
 import { RequestIndexStore } from './analytics/request-index';
+import { writeFileAtomicSync } from './paths';
 
 export type { CacheEntry, TokenBreakdown, ModelBucket };
 
@@ -185,27 +191,29 @@ export class GlobalAnalyticsEngine {
   private resolveAdapterForSession(
     convId: string,
     preferredSource?: HarnessId,
-    adapterMap?: Map<string, HarnessAdapter>
+    adapterMap?: Map<string, HarnessAdapter>,
+    knownSignature?: string | null
   ): HarnessAdapter | undefined {
-    if (preferredSource) {
-      const explicit = this.registry.get(preferredSource);
-      if (explicit && explicit.getSessionSignature(convId)) {
+    const explicit = preferredSource ? this.registry.get(preferredSource) : undefined;
+    const mapped = (adapterMap ?? this.summariesCache?.adapterByConvId)?.get(convId);
+
+    if (explicit) {
+      if (knownSignature || mapped === explicit || explicit.getSessionSignature(convId)) {
         return explicit;
       }
     }
-    const mapped = (adapterMap ?? this.summariesCache?.adapterByConvId)?.get(convId);
-    if (mapped && mapped.getSessionSignature(convId)) {
-      return mapped;
+    if (mapped && mapped !== explicit) {
+      if (knownSignature || mapped.getSessionSignature(convId)) {
+        return mapped;
+      }
     }
     for (const adapter of this.registry.listAdapters()) {
+      if (adapter === explicit || adapter === mapped) continue;
       if (adapter.getSessionSignature(convId)) {
         return adapter;
       }
     }
-    if (preferredSource) {
-      return this.registry.get(preferredSource) ?? mapped ?? this.registry.listAdapters()[0];
-    }
-    return mapped ?? this.registry.listAdapters()[0];
+    return explicit ?? mapped ?? this.registry.listAdapters()[0];
   }
 
   public getAccountTracker(): AccountTracker {
@@ -468,17 +476,10 @@ export class GlobalAnalyticsEngine {
       this.saveTimer = null;
     }
     if (!this.cacheDirty) return;
-    const tmpPath = `${this.cachePath}.tmp.${Date.now()}`;
     try {
-      fs.mkdirSync(path.dirname(this.cachePath), { recursive: true });
-      fs.writeFileSync(tmpPath, JSON.stringify(this.cache), 'utf8');
-      fs.renameSync(tmpPath, this.cachePath);
+      writeFileAtomicSync(this.cachePath, JSON.stringify(this.cache));
       this.cacheDirty = false;
-    } catch {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {}
-    }
+    } catch {}
   }
 
   private getSummariesWithTree(): {
@@ -534,29 +535,24 @@ export class GlobalAnalyticsEngine {
     convId: string,
     adapter: HarnessAdapter,
     sig: string,
-    summary?: ConversationSummary
+    summary?: ConversationSummary,
+    preloadedPayload?: HarnessSessionPayload | null
   ): CacheEntry | null {
     const source = adapter.descriptor.id;
     const existing = this.cache.sessions[convId];
     if (existing && existing.sig === sig && (existing.source || 'app') === source) {
       return existing;
     }
-    let parsed: CacheEntry | null = null;
-    if (adapter.loadSessionCacheEntry) {
-      parsed = adapter.loadSessionCacheEntry(convId, sig, summary);
-    } else {
-      const payload = adapter.loadSessionPayload(convId, summary);
-      if (payload) {
-        parsed = buildCacheEntryFromPayload(
-          payload,
-          sig,
-          this.accountTracker,
-          summary?.lastModifiedTime,
-          source
-        );
-      }
-    }
-    if (!parsed) return null;
+    const payload =
+      preloadedPayload !== undefined ? preloadedPayload : adapter.loadSessionPayload(convId, summary);
+    if (!payload) return null;
+    const parsed = buildCacheEntryFromPayload(
+      payload,
+      sig,
+      this.accountTracker,
+      summary?.lastModifiedTime,
+      source
+    );
     this.cache.sessions[convId] = parsed;
     return parsed;
   }
@@ -590,7 +586,12 @@ export class GlobalAnalyticsEngine {
 
     for (const item of sessionEntries) {
       const convId = item.conversationId;
-      const adapter = this.resolveAdapterForSession(convId, item.source, adapterByConvId);
+      const adapter = this.resolveAdapterForSession(
+        convId,
+        item.source,
+        adapterByConvId,
+        item.signature
+      );
       if (!adapter) continue;
       const sig = item.signature ?? adapter.getSessionSignature(convId);
       if (!sig) continue;
@@ -681,9 +682,8 @@ export class GlobalAnalyticsEngine {
 
   private getOrReadSubagentTimedSamples(
     subId: string,
-    adapter: HarnessAdapter,
     sig: string,
-    summary?: ConversationSummary
+    loadPayload: () => HarnessSessionPayload | null
   ): TimedSpeedSample[] {
     const cached = this.timedSamplesCache.get(subId);
     if (cached && cached.sig === sig) {
@@ -692,15 +692,8 @@ export class GlobalAnalyticsEngine {
       return cached.samples;
     }
 
-    let samples: TimedSpeedSample[] = [];
-    if (adapter.loadTimedSamples) {
-      samples = adapter.loadTimedSamples(subId, summary);
-    } else {
-      const payload = adapter.loadSessionPayload(subId, summary);
-      if (payload) {
-        samples = extractTimedSamplesFromPayload(payload);
-      }
-    }
+    const payload = loadPayload();
+    const samples = payload ? extractTimedSamplesFromPayload(payload) : [];
 
     if (this.timedSamplesCache.size >= 500) {
       const oldestKey = this.timedSamplesCache.keys().next().value;
@@ -724,10 +717,16 @@ export class GlobalAnalyticsEngine {
     }
 
     const descendantIds = sessionTree.collectDescendantIds(convId);
+    const resolvedDescendants: Array<{
+      subId: string;
+      subAdapter: HarnessAdapter | undefined;
+      subSig: string | null;
+    }> = [];
     const subSigParts: string[] = [];
     for (const subId of descendantIds) {
       const subAdapter = this.resolveAdapterForSession(subId, undefined, adapterByConvId);
       const subSig = subAdapter ? subAdapter.getSessionSignature(subId) : null;
+      resolvedDescendants.push({ subId, subAdapter, subSig });
       subSigParts.push(`${subId}:${subSig ?? 'missing'}`);
     }
     const compositeSig = `${convSource}|${mainSig}|${subSigParts.join(',')}`;
@@ -926,24 +925,34 @@ export class GlobalAnalyticsEngine {
     const processedSubConvIds = new Set<string>();
     let subagentCacheUpdated = false;
 
-    for (const subId of descendantIds) {
+    for (const { subId, subAdapter, subSig } of resolvedDescendants) {
       if (processedSubConvIds.has(subId)) continue;
       processedSubConvIds.add(subId);
+      if (!subAdapter || !subSig) continue;
 
       const subMeta = sessionTree.summaryById.get(subId);
-      const subAdapter = this.resolveAdapterForSession(subId, undefined, adapterByConvId);
-      if (!subAdapter) continue;
-      const subSig = subAdapter.getSessionSignature(subId);
-      if (!subSig) continue;
       this.recordObservedSessionSignature(subId, subSig);
 
-      const subSamples = this.getOrReadSubagentTimedSamples(subId, subAdapter, subSig, subMeta);
+      let loadedSubPayload: HarnessSessionPayload | null | undefined;
+      const getSubPayload = (): HarnessSessionPayload | null => {
+        if (loadedSubPayload === undefined) {
+          loadedSubPayload = subAdapter.loadSessionPayload(subId, subMeta);
+        }
+        return loadedSubPayload;
+      };
+
+      const subSamples = this.getOrReadSubagentTimedSamples(subId, subSig, getSubPayload);
       if (subSamples.length > 0) {
         allSpeedSamples.push(...subSamples);
       }
 
       const prevSubEntry = this.cache.sessions[subId];
-      const entry = this.buildOrLoadCacheEntry(subId, subAdapter, subSig, subMeta);
+      const entry =
+        prevSubEntry &&
+        prevSubEntry.sig === subSig &&
+        (prevSubEntry.source || 'app') === subAdapter.descriptor.id
+          ? prevSubEntry
+          : this.buildOrLoadCacheEntry(subId, subAdapter, subSig, subMeta, getSubPayload());
       if (!entry) continue;
       if (entry !== prevSubEntry) {
         subagentCacheUpdated = true;
@@ -1178,8 +1187,8 @@ export class GlobalAnalyticsEngine {
       {
         entries,
         sessionTree: tree,
-        resolveAdapter: (convId, source) =>
-          this.resolveAdapterForSession(convId, source, adapterByConvId),
+        resolveAdapter: (convId, source, knownSig) =>
+          this.resolveAdapterForSession(convId, source, adapterByConvId, knownSig),
         accountTracker: this.accountTracker,
         homeDir: os.homedir(),
         syncKey
