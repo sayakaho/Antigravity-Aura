@@ -35,6 +35,7 @@ class WasmStatement implements SqliteStatement {
   }
   all(...params: unknown[]): any[] {
     try {
+      this.stmt.reset();
       if (params.length > 0) {
         this.stmt.bind(params);
       }
@@ -47,47 +48,69 @@ class WasmStatement implements SqliteStatement {
       return [];
     } finally {
       try {
-        this.stmt.free();
+        this.stmt.reset();
       } catch {}
     }
   }
   get(...params: unknown[]): any {
     try {
+      this.stmt.reset();
       if (params.length > 0) {
         this.stmt.bind(params);
       }
-      let row: any = undefined;
-      if (this.stmt.step()) {
-        row = this.stmt.getAsObject();
-      }
-      return row;
+      return this.stmt.step() ? this.stmt.getAsObject() : undefined;
     } catch {
       return undefined;
     } finally {
       try {
-        this.stmt.free();
+        this.stmt.reset();
       } catch {}
     }
+  }
+  run(...params: unknown[]): unknown {
+    try {
+      this.stmt.reset();
+      if (params.length > 0) {
+        this.stmt.bind(params);
+      }
+      this.stmt.step();
+    } finally {
+      try {
+        this.stmt.reset();
+      } catch {}
+    }
+    return undefined;
+  }
+  free(): void {
+    try {
+      this.stmt.free();
+    } catch {}
   }
 }
 
 class WasmDatabase implements SqliteDatabase {
   private db: any;
+  private stmts: WasmStatement[] = [];
   constructor(db: any) {
     this.db = db;
   }
   prepare(sql: string): SqliteStatement {
     try {
-      const stmt = this.db.prepare(sql);
-      return new WasmStatement(stmt);
+      const raw = this.db.prepare(sql);
+      const wrapped = new WasmStatement(raw);
+      this.stmts.push(wrapped);
+      return wrapped;
     } catch {
       return {
         all: () => [],
-        get: () => undefined
+        get: () => undefined,
+        run: () => undefined
       };
     }
   }
   close(): void {
+    for (const s of this.stmts) s.free();
+    this.stmts = [];
     try {
       this.db.close();
     } catch {}
@@ -202,35 +225,26 @@ export function openWritableDb(filePath: string): WritableSqliteDatabase | null 
     try {
       const fileBuffer = fs.existsSync(filePath) ? fs.readFileSync(filePath) : undefined;
       const wasmDb = fileBuffer ? new sqlJsInstance.Database(fileBuffer) : new sqlJsInstance.Database();
+      const trackedStmts: WasmStatement[] = [];
       const flushToDisk = () => {
         const bytes: Uint8Array = wasmDb.export();
-        const tmp = `${filePath}.tmp.${Date.now()}`;
+        const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
         fs.writeFileSync(tmp, bytes);
         fs.renameSync(tmp, filePath);
       };
       return {
         prepare: (sql: string) => {
-          const stmt = wasmDb.prepare(sql);
-          return {
-            all: (...params: unknown[]) => new WasmStatement(stmt).all(...params),
-            get: (...params: unknown[]) => new WasmStatement(stmt).get(...params),
-            run: (...params: unknown[]) => {
-              try {
-                if (params.length > 0) stmt.bind(params);
-                stmt.step();
-              } finally {
-                try {
-                  stmt.free();
-                } catch {}
-              }
-            }
-          };
+          const wrapped = new WasmStatement(wasmDb.prepare(sql));
+          trackedStmts.push(wrapped);
+          return wrapped;
         },
         exec: (sql: string) => {
           wasmDb.run(sql);
         },
         flushToDisk,
         close: () => {
+          for (const s of trackedStmts) s.free();
+          trackedStmts.length = 0;
           try {
             flushToDisk();
           } catch {}
@@ -426,47 +440,51 @@ export function extractToolInfo(payloadBuf: Uint8Array | Buffer | null | undefin
   }
 }
 
-function extractChatMetadataTag(chatBuf: Buffer | null, targetKey: string): string {
-  if (!chatBuf || chatBuf.length === 0) return '';
+function scanProtoFields(
+  buf: Buffer | Uint8Array | null | undefined,
+  onField: (fieldNum: number, wireType: number, numVal: number, bytesVal: Buffer | null) => boolean | void
+): void {
+  if (!buf || buf.length === 0) return;
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
   let pos = 0;
-  while (pos < chatBuf.length) {
-    const tagRes = readVarintNumber(chatBuf, pos);
+
+  while (pos < b.length) {
+    const tagRes = readVarintNumber(b, pos);
     if (!tagRes) break;
     pos = tagRes.nextPos;
+
     const wireType = tagRes.value & 7;
     const fieldNum = tagRes.value >>> 3;
     if (fieldNum <= 0 || fieldNum > 10000) break;
 
     if (wireType === 0) {
-      const valRes = readVarintNumber(chatBuf, pos);
+      const valRes = readVarintNumber(b, pos);
       if (!valRes) break;
       pos = valRes.nextPos;
+      if (onField(fieldNum, 0, valRes.value, null) === false) break;
     } else if (wireType === 2) {
-      const lenRes = readVarintNumber(chatBuf, pos);
+      const lenRes = readVarintNumber(b, pos);
       if (!lenRes) break;
       pos = lenRes.nextPos;
       const len = lenRes.value;
-      if (!Number.isSafeInteger(len) || len < 0 || pos + len > chatBuf.length) break;
-      if (fieldNum === 20) {
-        const entry = parseProto(chatBuf.subarray(pos, pos + len));
-        const keyBuf = getProtoBytes(entry, 1);
-        if (keyBuf && keyBuf.toString('utf8') === targetKey) {
-          const valBuf = getProtoBytes(entry, 2);
-          return valBuf ? valBuf.toString('utf8').trim() : '';
-        }
-      }
+      if (!Number.isSafeInteger(len) || len < 0 || pos + len > b.length) break;
+      const sub = b.subarray(pos, pos + len);
       pos += len;
+      if (onField(fieldNum, 2, 0, sub) === false) break;
     } else if (wireType === 1) {
-      if (pos + 8 > chatBuf.length) break;
+      if (pos + 8 > b.length) break;
+      const sub = b.subarray(pos, pos + 8);
       pos += 8;
+      if (onField(fieldNum, 1, 0, sub) === false) break;
     } else if (wireType === 5) {
-      if (pos + 4 > chatBuf.length) break;
+      if (pos + 4 > b.length) break;
+      const sub = b.subarray(pos, pos + 4);
       pos += 4;
+      if (onField(fieldNum, 5, 0, sub) === false) break;
     } else {
       break;
     }
   }
-  return '';
 }
 
 export interface ParsedGenMetadataStep {
@@ -487,36 +505,93 @@ export interface ParsedGenMetadataStep {
 }
 
 export function extractGenMetadataStep(rowData: Buffer | Uint8Array): ParsedGenMetadataStep {
-  const top = parseProto(rowData);
-  const chatBuf = getProtoBytes(top, 1);
-  const chat = chatBuf ? parseProto(chatBuf) : new Map<number, ProtoValue>();
+  let chatBuf: Buffer | null = null;
+  let stepIdxField: Buffer | null = null;
+  scanProtoFields(rowData, (fieldNum, wireType, _num, bytes) => {
+    if (wireType === 2 && bytes) {
+      if (fieldNum === 1) chatBuf = bytes;
+      else if (fieldNum === 2) stepIdxField = bytes;
+    }
+  });
 
-  const usageBuf = getProtoBytes(chat, 4);
-  const usage = usageBuf ? parseProto(usageBuf) : new Map<number, ProtoValue>();
-  const ctxEnvelopeBuf = getProtoBytes(chat, 9);
-  const ctxEnvelope = ctxEnvelopeBuf ? parseProto(ctxEnvelopeBuf) : new Map<number, ProtoValue>();
-  const ctxBudgetBuf = getProtoBytes(ctxEnvelope, 10);
-  const ctxBudget = ctxBudgetBuf ? parseProto(ctxBudgetBuf) : new Map<number, ProtoValue>();
-  const ttftBuf = getProtoBytes(chat, 11);
-  const ttftMap = ttftBuf ? parseProto(ttftBuf) : new Map<number, ProtoValue>();
-  const streamBuf = getProtoBytes(chat, 12);
-  const streamMap = streamBuf ? parseProto(streamBuf) : new Map<number, ProtoValue>();
+  let inTok = 0;
+  let outTok = 0;
+  let cacheRead = 0;
+  let thinkTok = 0;
+  let respTok = 0;
+  let ctxLimit = 0;
+  let ttftSec = 0;
+  let streamSec = 0;
+  let rawModelId = 'unknown';
+  let rawModelName = '';
+  let modelEnum = '';
 
-  const rawModelIdBuf = getProtoBytes(chat, 19);
-  const rawModelNameBuf = getProtoBytes(chat, 21);
-  const rawModelId = rawModelIdBuf ? rawModelIdBuf.toString('utf8').trim() : 'unknown';
-  const rawModelName = rawModelNameBuf ? rawModelNameBuf.toString('utf8').trim() : '';
-  const modelEnum = extractChatMetadataTag(chatBuf, 'model_enum');
+  const readDuration = (buf: Buffer): number => {
+    let sec = 0;
+    let nanos = 0;
+    scanProtoFields(buf, (f, wt, num) => {
+      if (wt === 0) {
+        if (f === 1) sec = num;
+        else if (f === 2) nanos = num;
+      }
+    });
+    return sec + nanos / 1e9;
+  };
 
-  const inTok = getProtoNum(usage, 2);
-  const outTok = getProtoNum(usage, 3);
-  const cacheRead = getProtoNum(usage, 5);
-  const thinkTok = getProtoNum(usage, 9);
-  const respTok = getProtoNum(usage, 10);
-  const ctxLimit = getProtoNum(ctxBudget, 4);
-
-  const ttftSec = getProtoNum(ttftMap, 1) + getProtoNum(ttftMap, 2) / 1e9;
-  const streamSec = getProtoNum(streamMap, 1) + getProtoNum(streamMap, 2) / 1e9;
+  if (chatBuf) {
+    scanProtoFields(chatBuf, (fieldNum, wireType, _num, bytes) => {
+      if (wireType !== 2 || !bytes) return;
+      switch (fieldNum) {
+        case 4:
+          scanProtoFields(bytes, (uf, uwt, unum) => {
+            if (uwt !== 0) return;
+            if (uf === 2) inTok = unum;
+            else if (uf === 3) outTok = unum;
+            else if (uf === 5) cacheRead = unum;
+            else if (uf === 9) thinkTok = unum;
+            else if (uf === 10) respTok = unum;
+          });
+          break;
+        case 9:
+          scanProtoFields(bytes, (ef, ewt, _en, ebytes) => {
+            if (ef === 10 && ewt === 2 && ebytes) {
+              scanProtoFields(ebytes, (bf, bwt, bnum) => {
+                if (bf === 4 && bwt === 0) {
+                  ctxLimit = bnum;
+                  return false;
+                }
+              });
+              return false;
+            }
+          });
+          break;
+        case 11:
+          ttftSec = readDuration(bytes);
+          break;
+        case 12:
+          streamSec = readDuration(bytes);
+          break;
+        case 19:
+          rawModelId = bytes.toString('utf8').trim() || 'unknown';
+          break;
+        case 20:
+          if (!modelEnum) {
+            let tagKey = '';
+            let tagVal = '';
+            scanProtoFields(bytes, (tf, twt, _tn, tbytes) => {
+              if (twt !== 2 || !tbytes) return;
+              if (tf === 1) tagKey = tbytes.toString('utf8');
+              else if (tf === 2) tagVal = tbytes.toString('utf8').trim();
+            });
+            if (tagKey === 'model_enum') modelEnum = tagVal;
+          }
+          break;
+        case 21:
+          rawModelName = bytes.toString('utf8').trim();
+          break;
+      }
+    });
+  }
 
   return {
     inTok,
@@ -532,7 +607,7 @@ export function extractGenMetadataStep(rowData: Buffer | Uint8Array): ParsedGenM
     rawModelId,
     modelEnum,
     modelName: canonicalModelName(rawModelId, rawModelName),
-    stepIdx: extractStepIdx(top.get(2))
+    stepIdx: stepIdxField ? extractStepIdx(stepIdxField) : null
   };
 }
 

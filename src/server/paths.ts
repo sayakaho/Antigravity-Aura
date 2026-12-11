@@ -39,6 +39,83 @@ export const ANTIGRAVITY_CLI_DATA_DIR =
 export const CLAUDE_CODE_DATA_DIR =
   process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), '.claude');
 export const CONVERSATIONS_DIR = path.join(ANTIGRAVITY_DATA_DIR, 'conversations');
+export const UUID_RE = /^[0-9a-f-]{36}$/i;
+export const DEFAULT_CORE_WEB_PORT = 51980;
+
+export function resolveAntigravityAppSupportDir(
+  platform: NodeJS.Platform = process.platform,
+  env: Record<string, string | undefined> = process.env,
+  homeDir: string = os.homedir()
+): string {
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Antigravity');
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA || path.join(homeDir, 'AppData', 'Roaming');
+    return path.join(appData, 'Antigravity');
+  }
+  const configHome = env.XDG_CONFIG_HOME || path.join(homeDir, '.config');
+  return path.join(configHome, 'Antigravity');
+}
+
+export function resolveCoreWebPort(env: Record<string, string | undefined> = process.env): number {
+  const raw = Number(env.AURA_WEB_PORT || DEFAULT_CORE_WEB_PORT);
+  return Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_CORE_WEB_PORT;
+}
+
+export function resolveCoreServerEntryPath(baseDir: string = HERE): string | null {
+  const candidates = [
+    path.join(baseDir, 'web-server', 'cli.mjs'),
+    path.resolve(baseDir, '../../../server/cli.mjs'),
+    path.resolve(baseDir, '../../../../server/cli.mjs'),
+    path.resolve(baseDir, '../../dist/server/cli.mjs')
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return null;
+}
+
+export async function isCoreWebServerAlive(port: number, timeoutMs = 500): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: controller.signal });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function writeFileAtomicSync(
+  filePath: string,
+  content: string | Uint8Array,
+  mode?: number
+): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  try {
+    const opts: fs.WriteFileOptions =
+      typeof content === 'string'
+        ? mode !== undefined
+          ? { encoding: 'utf8', mode }
+          : 'utf8'
+        : mode !== undefined
+          ? { mode }
+          : {};
+    fs.writeFileSync(tmpPath, content, opts);
+    fs.renameSync(tmpPath, filePath);
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+}
 
 export function detectRuntimeClientSource(
   env: Record<string, string | undefined> = process.env
@@ -87,22 +164,32 @@ export function readCssWithImportsSafe(filePath: string, fallback = ''): string 
   }
 }
 
+const cssImportPathCache = new Map<string, { sig: string; imports: string[] }>();
+
 export function getFileMtimeSig(filePath: string): string {
   try {
-    if (!fs.existsSync(filePath)) return '0:0';
     const st = fs.statSync(filePath);
-    let sig = `${st.mtimeMs}:${st.size}`;
-    if (filePath.endsWith('.css')) {
+    const rootSig = `${st.mtimeMs}:${st.size}`;
+    if (!filePath.endsWith('.css')) return rootSig;
+
+    let cached = cssImportPathCache.get(filePath);
+    if (!cached || cached.sig !== rootSig) {
       const content = fs.readFileSync(filePath, 'utf8');
       const baseDir = path.dirname(filePath);
-      const imports = content.matchAll(/@import\s+['"]([^'"]+)['"];?/g);
-      for (const m of imports) {
-        const subPath = path.resolve(baseDir, m[1]);
-        if (fs.existsSync(subPath)) {
-          const subSt = fs.statSync(subPath);
-          sig += `;${subSt.mtimeMs}:${subSt.size}`;
-        }
+      const imports: string[] = [];
+      for (const m of content.matchAll(/@import\s+['"]([^'"]+)['"];?/g)) {
+        imports.push(path.resolve(baseDir, m[1]));
       }
+      cached = { sig: rootSig, imports };
+      cssImportPathCache.set(filePath, cached);
+    }
+
+    let sig = rootSig;
+    for (const subPath of cached.imports) {
+      try {
+        const subSt = fs.statSync(subPath);
+        sig += `;${subSt.mtimeMs}:${subSt.size}`;
+      } catch {}
     }
     return sig;
   } catch {
