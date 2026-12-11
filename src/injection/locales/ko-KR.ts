@@ -1793,52 +1793,70 @@ export const koKR: LocalePackage = {
     },
     {
       id: "see_all",
-      pattern: /^See all\s+(\d+)\s+(.+)$/i,
-      replace: "총 $1개의 $2 모두 보기",
+      pattern: /^See all\s*\((\d+)\)$/i,
+      replace: "모두 보기 ($1)",
     },
     {
       id: "show_breakdowns",
-      pattern: /^Show\s+(\d+)\s+more\s+breakdowns?$/i,
-      replace: "$1개 더보기",
+      pattern: /^Show\s+(\d+)\s+(?:more\s+)?breakdowns?$/i,
+      replace: "세부 정보 보기 ($1개)",
     },
     {
       id: "perm_delete",
-      pattern: /^Permanently delete\s+(\d+)\s+(.+)$/i,
-      replace: "$1개의 $2 영구 삭제",
+      pattern: /^Permanently delete\s+(.*)\s+including\s+(\d+)\s+active\s+conversations?\.?$/i,
+      replace: "$1 및 활성 대화 $2개를 영구 삭제합니다.",
     },
     {
       id: "worked_for",
-      pattern: /^Worked for\s+(\d+)\s+(seconds?|minutes?|hours?)$/i,
-      replace: (_: string, n: string, unit: string) => {
-        const u = unit.startsWith("second")
-          ? "초"
-          : unit.startsWith("minute")
-            ? "분"
-            : "시간";
-        return `${n}${u} 동안 작업함`;
+      pattern: /^Worked for\s+(\d+(?:[smhd]|\s+(?:seconds?|minutes?|hours?|days?)))$/i,
+      replace: (_: string, dur: string) => {
+        const formatted = dur
+          .replace(/\s*seconds?/i, "초")
+          .replace(/\s*minutes?/i, "분")
+          .replace(/\s*hours?/i, "시간")
+          .replace(/\s*days?/i, "일");
+        return `${formatted} 동안 작업함`;
       },
     },
     {
       id: "thought_for",
-      pattern: /^Thought for\s+(\d+)\s+(seconds?|minutes?|hours?)$/i,
-      replace: (_: string, n: string, unit: string) => {
-        const u = unit.startsWith("second")
-          ? "초"
-          : unit.startsWith("minute")
-            ? "분"
-            : "시간";
-        return `${n}${u} 동안 생각함`;
+      pattern: /^Thought for\s+(\d+(?:[smhd]|\s+(?:seconds?|minutes?|hours?|days?)))$/i,
+      replace: (_: string, dur: string) => {
+        const formatted = dur
+          .replace(/\s*seconds?/i, "초")
+          .replace(/\s*minutes?/i, "분")
+          .replace(/\s*hours?/i, "시간")
+          .replace(/\s*days?/i, "일");
+        return `${formatted} 동안 생각함`;
       },
     },
     {
       id: "used_limit",
-      pattern: /^Used\s+([\d.]+%)\s+of\s+([\w\s]+)\s+limit$/i,
-      replace: "$2 한도의 $1 사용됨",
+      pattern: /^You have used (some|all|most) of your (weekly|5-hour|five-hour|daily) limit,?\s*it will fully refresh in (.*)\.?$/i,
+      replace: (_: string, degreeRaw: string, limitTypeRaw: string, timeRaw: string) => {
+        const degMap: Record<string, string> = { some: "일부", all: "모두", most: "대부분" };
+        const limMap: Record<string, string> = { weekly: "주간", "5-hour": "5시간", "five-hour": "5시간", daily: "일간" };
+        const degree = degMap[degreeRaw.toLowerCase()] || degreeRaw;
+        const limitType = limMap[limitTypeRaw.toLowerCase()] || limitTypeRaw;
+        const timeStr = timeRaw
+          .replace(/\.$/, "")
+          .replace(/(\d+)\s*days?/gi, "$1일")
+          .replace(/(\d+)\s*hours?/gi, "$1시간")
+          .replace(/(\d+)\s*minutes?/gi, "$1분")
+          .replace(/(\d+)\s*seconds?/gi, "$1초")
+          .replace(/,\s*/g, " ")
+          .trim();
+        return `${limitType} 한도의 ${degree}을(를) 사용했으며, ${timeStr} 후 완전히 초기화됩니다.`;
+      },
     },
     {
-      id: "used_all_limit",
-      pattern: /^Used all\s+([\w\s]+)\s+limit$/i,
-      replace: "$1 한도 모두 소진됨",
+      id: "not_used_limit",
+      pattern: /^You have not used any of your (weekly|5-hour|five-hour|daily) limit\.?$/i,
+      replace: (_: string, limitTypeRaw: string) => {
+        const limMap: Record<string, string> = { weekly: "주간", "5-hour": "5시간", "five-hour": "5시간", daily: "일간" };
+        const limitType = limMap[limitTypeRaw.toLowerCase()] || limitTypeRaw;
+        return `${limitType} 한도를 아직 사용하지 않았습니다.`;
+      },
     },
   ],
   attributePatterns: [

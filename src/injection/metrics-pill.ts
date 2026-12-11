@@ -1,22 +1,30 @@
 import type { AuraConfig, LiveMetricsPayload, SelectorsConfig } from '../types';
+import {
+  createRafScheduler,
+  positionAnchoredSurface,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type RafScheduler
+} from './dom-hub';
+import {
+  closeSidePanel,
+  extractActiveCascadeId,
+  findHostRuntime,
+  getInstalledSidecarViews,
+  getSidePanelConversationPane,
+  isInLeftSidebar,
+  launchSidecarView,
+  openSidePanelTab,
+  resolveActivePanelScope
+} from './host-bridge';
 import { readOriginalElementText } from './i18n';
 import { getLocalePackage, type LocalePackage } from './locales';
 import { renderOverviewContextSection } from './overview-context';
 import { agGlobal } from './types';
 
 function extractCascadeId(): string {
-  try {
-    const selected = document.querySelector('[data-testid=conversation-row-sidebar][data-selected=true]');
-    const cid = selected?.getAttribute('data-cascade-id');
-    if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid;
-    const q = new URLSearchParams(window.location.search).get('cascadeId');
-    if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
-    const m = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
-    if (m) return m[1];
-  } catch {
-    // Ignore malformed query string
-  }
-  return '';
+  return extractActiveCascadeId({ fallbackWatched: false });
 }
 
 function extractActiveModelLabel(): string {
@@ -127,25 +135,18 @@ function hideMetricsTooltipNow(restoreFocus = false): void {
 }
 
 function positionTriggerTooltip(trigger: HTMLElement, tt: HTMLElement): void {
-  const r = trigger.getBoundingClientRect?.();
-  if (!r) return;
-  const vw = window.innerWidth || 800;
-  const vh = window.innerHeight || 600;
-  const rect = tt.getBoundingClientRect?.();
-  const ttWidth = Math.min(304, Math.max(268, rect?.width || tt.offsetWidth || 284));
-  const ttHeight = rect?.height || tt.offsetHeight || 190;
-
-  const left = Math.max(10, Math.min(r.left, vw - ttWidth - 10));
-  const preferTop = r.top - ttHeight - 10;
-  const flippedDown = preferTop < 10 && vh - r.bottom > ttHeight + 18;
-  const top = flippedDown
-    ? Math.min(vh - ttHeight - 10, r.bottom + 10)
-    : Math.max(10, preferTop);
-
-  tt.style.left = `${Math.round(left)}px`;
-  tt.style.top = `${Math.round(top)}px`;
-  tt.style.bottom = 'auto';
-  tt.setAttribute('data-placement', flippedDown ? 'bottom' : 'top');
+  const pos = positionAnchoredSurface(tt, trigger, {
+    preferredPlacement: 'top',
+    align: 'start',
+    gap: 10,
+    margin: 10,
+    minWidth: 268,
+    maxWidth: 304,
+    fallbackWidth: 284,
+    fallbackHeight: 190
+  });
+  if (!pos) return;
+  tt.setAttribute('data-placement', pos.placement);
   tt.setAttribute('data-align', 'left');
   tt.setAttribute('data-ag-card', 'metrics');
 }
@@ -266,39 +267,22 @@ const TOGGLE_OVERVIEW_BUTTON_SELECTOR = [
   'button[aria-label="切换概览面板"]'
 ].join(', ');
 
-const RIGHT_AUX_PANEL_SELECTOR =
-  '[data-side-panel-body], [class*="aux-pane"], [class*="side-panel"], [class*="auxiliary"]';
-
 let cancelPendingSidecarActivation: (() => void) | null = null;
 
-function isInLeftSidebar(el: Element): boolean {
-  return (el.tagName || '').toUpperCase() === 'ASIDE' || Boolean(el.closest?.('aside'));
-}
-
 function isElementVisible(el: HTMLElement | null | undefined): boolean {
-  if (!el) return false;
-  if (el.hasAttribute?.('hidden') || el.getAttribute?.('aria-hidden') === 'true') {
+  if (!el || el.hasAttribute?.('hidden') || el.getAttribute?.('aria-hidden') === 'true') {
     return false;
   }
   let isFixed = false;
   if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
     try {
       const style = window.getComputedStyle(el);
-      if (style?.display === 'none' || style?.visibility === 'hidden') {
-        return false;
-      }
+      if (style?.display === 'none' || style?.visibility === 'hidden') return false;
       isFixed = style?.position === 'fixed';
-    } catch {
-      // Partial DOM test stubs may throw inside global getComputedStyle
-    }
+    } catch {}
   }
-  if ((el.offsetWidth ?? 0) <= 0 || (el.offsetHeight ?? 0) <= 0) {
-    return false;
-  }
-  if (!isFixed && 'offsetParent' in el && el.offsetParent === null) {
-    return false;
-  }
-  return true;
+  if ((el.offsetWidth ?? 0) <= 0 || (el.offsetHeight ?? 0) <= 0) return false;
+  return isFixed || !('offsetParent' in el) || el.offsetParent !== null;
 }
 
 function findHeaderToggleButton(selector: string): HTMLButtonElement | null {
@@ -308,84 +292,55 @@ function findHeaderToggleButton(selector: string): HTMLButtonElement | null {
   return candidates.find(isElementVisible) ?? candidates[0] ?? null;
 }
 
-function findToggleSidePanelButton(): HTMLButtonElement | null {
-  return findHeaderToggleButton(TOGGLE_PANEL_BUTTON_SELECTOR);
-}
-
-function findToggleOverviewPanelButton(): HTMLButtonElement | null {
-  return findHeaderToggleButton(TOGGLE_OVERVIEW_BUTTON_SELECTOR);
-}
-
-function isAuraTabElement(tab: HTMLElement): boolean {
-  const tabId = tab.getAttribute?.('data-tab-id') ?? '';
-  const title = tab.getAttribute?.('title') ?? '';
-  const origTitle = tab.getAttribute?.('data-ag-orig-title') ?? '';
-  const ariaLabel = tab.getAttribute?.('aria-label') ?? '';
-  const origAriaLabel = tab.getAttribute?.('data-ag-orig-aria-label') ?? '';
-  const text = (tab.innerText || tab.textContent || '').trim();
-  return (
-    tabId === AURA_TAB_ID ||
-    tabId.includes('aura-dashboard') ||
-    text.includes('Aura Dashboard') ||
-    title.includes('Aura Dashboard') ||
-    origTitle.includes('Aura Dashboard') ||
-    ariaLabel.includes('Aura Dashboard') ||
-    origAriaLabel.includes('Aura Dashboard')
-  );
-}
-
 function findAuraAuxTab(): HTMLElement | null {
-  const exactTab = document.querySelector<HTMLElement>(`.agy-aux-tab[data-tab-id="${AURA_TAB_ID}"]`);
-  if (exactTab && !isInLeftSidebar(exactTab)) {
-    return exactTab;
-  }
-  const auxTabs = Array.from(document.querySelectorAll<HTMLElement>('.agy-aux-tab, button.agy-aux-tab')).filter(
-    (tab) => !isInLeftSidebar(tab) && isAuraTabElement(tab)
+  const exact = document.querySelector<HTMLElement>(`.agy-aux-tab[data-tab-id="${AURA_TAB_ID}"]`);
+  if (exact && !isInLeftSidebar(exact)) return exact;
+  const tabs = Array.from(document.querySelectorAll<HTMLElement>('.agy-aux-tab, button.agy-aux-tab')).filter(
+    (tab) => {
+      if (isInLeftSidebar(tab)) return false;
+      const tabId = tab.getAttribute?.('data-tab-id') ?? '';
+      return (
+        tabId === AURA_TAB_ID ||
+        tabId.includes('aura-dashboard') ||
+        (tab.innerText || tab.textContent || tab.getAttribute?.('title') || tab.getAttribute?.('aria-label') || '').includes('Aura Dashboard')
+      );
+    }
   );
-  return auxTabs.find(isElementVisible) ?? auxTabs[0] ?? null;
-}
-
-function isAuraTabSelected(tab: HTMLElement | null): boolean {
-  if (!tab) return false;
-  return Boolean(tab.classList?.contains('bg-secondary') || tab.getAttribute?.('aria-selected') === 'true');
+  return tabs.find(isElementVisible) ?? tabs[0] ?? null;
 }
 
 function getSidecarUiState() {
-  const toggleBtn = findToggleSidePanelButton();
+  const toggleBtn = findHeaderToggleButton(TOGGLE_PANEL_BUTTON_SELECTOR);
   const auraTab = findAuraAuxTab();
   const auraIframeVisible = Array.from(
     document.querySelectorAll<HTMLIFrameElement>('iframe[src*="aura-dashboard"]')
   ).some(isElementVisible);
-
-  const explicitOpenAttr = Array.from(
+  const explicitOpen = Array.from(
     document.querySelectorAll<HTMLElement>('[data-aux-pane-open="true"], [data-side-panel-open="true"]')
   ).some((el) => !isInLeftSidebar(el));
-
   const visibleSlots = Array.from(
     document.querySelectorAll<HTMLElement>('[data-testid="sidecar-iframe-slot"][data-visible="true"]')
   ).filter((el) => !isInLeftSidebar(el) && isElementVisible(el));
-
-  const rightPanelVisible = Array.from(document.querySelectorAll<HTMLElement>(RIGHT_AUX_PANEL_SELECTOR)).some(
-    (el) => !isInLeftSidebar(el) && isElementVisible(el)
-  );
-
-  const isToggleExpanded = toggleBtn?.getAttribute?.('aria-expanded') === 'true';
   const isPanelOpen =
-    explicitOpenAttr || isToggleExpanded || visibleSlots.length > 0 || rightPanelVisible || auraIframeVisible;
+    explicitOpen || toggleBtn?.getAttribute?.('aria-expanded') === 'true' || visibleSlots.length > 0 || auraIframeVisible;
 
   const auraSlotActive = visibleSlots.some((el) =>
     (el.getAttribute?.('data-sidecar-id') ?? '').includes('aura-dashboard')
   );
   const auraHeaderActive = Array.from(document.querySelectorAll<HTMLElement>('[data-active-tab-id]')).some((el) => {
-    const activeTabId = el.getAttribute?.('data-active-tab-id') ?? '';
-    return activeTabId === AURA_TAB_ID || activeTabId.includes('aura-dashboard');
+    const id = el.getAttribute?.('data-active-tab-id') ?? '';
+    return id === AURA_TAB_ID || id.includes('aura-dashboard');
   });
+  const auraTabSelected = Boolean(
+    auraTab && (auraTab.classList?.contains('bg-secondary') || auraTab.getAttribute?.('aria-selected') === 'true')
+  );
 
-  // `[data-active-tab-id]` persists while the pane is collapsed, so require `isPanelOpen`.
-  const isAuraActive =
-    isPanelOpen && (auraIframeVisible || auraSlotActive || auraHeaderActive || isAuraTabSelected(auraTab));
-
-  return { toggleBtn, auraTab, isPanelOpen, isAuraActive };
+  return {
+    toggleBtn,
+    auraTab,
+    isPanelOpen,
+    isAuraActive: isPanelOpen && (auraIframeVisible || auraSlotActive || auraHeaderActive || auraTabSelected)
+  };
 }
 
 function navigateToAuraTabRoute(): void {
@@ -405,41 +360,49 @@ function navigateToAuraTabRoute(): void {
           ? new Event('popstate')
           : ({ type: 'popstate' } as Event);
     window.dispatchEvent?.(popEvent);
-  } catch {
-    // Ignore invalid URL environments
-  }
+  } catch {}
 }
 
-function scheduleNextFrame(cb: () => void): () => void {
-  if (typeof requestAnimationFrame === 'function') {
-    const rafId = requestAnimationFrame(cb);
-    return () => {
-      if (typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafId);
-      }
-    };
+function tryToggleAuraViaRedux(): boolean {
+  const runtime = findHostRuntime();
+  if (!runtime.store) return false;
+  const scope = resolveActivePanelScope(runtime.store);
+  if (!scope) return false;
+
+  const pane = getSidePanelConversationPane(runtime.store, scope);
+  const isAuraActive =
+    pane.isOpen && (pane.activeTabId === AURA_TAB_ID || pane.activeTabId.includes('aura-dashboard'));
+  if (isAuraActive) {
+    return closeSidePanel(runtime, scope);
   }
-  const timerId = setTimeout(cb, 16);
-  return () => clearTimeout(timerId);
+
+  const existingTab = pane.tabs.find((t) => t.id === AURA_TAB_ID || t.id.includes('aura-dashboard'));
+  if (existingTab) {
+    return openSidePanelTab(runtime, scope, existingTab.content, { tabId: existingTab.id });
+  }
+
+  const views = getInstalledSidecarViews(runtime.featureManager, scope.cascadeId);
+  const auraView = views.find((v) => v.sidecarId === AURA_SIDECAR_ID || v.sidecarId.includes('aura-dashboard'));
+  return auraView ? launchSidecarView(runtime, scope, scope.cascadeId, auraView) : false;
 }
 
-function scheduleAuraTabActivation(remainingAttempts = 3): void {
+function scheduleAuraTabActivation(): void {
   let cancelled = false;
-  let clickedTab = false;
-  let retriedRouteWhileOpen = false;
-  let cancelPendingStep: (() => void) | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  const stepScheduler = createRafScheduler(() => attempt(3));
 
   const cancel = () => {
     cancelled = true;
-    cancelPendingStep?.();
-    cancelPendingStep = null;
+    stepScheduler.cancel();
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
   };
   cancelPendingSidecarActivation = cancel;
 
   const finish = () => {
-    if (cancelPendingSidecarActivation === cancel) {
-      cancelPendingSidecarActivation = null;
-    }
+    if (cancelPendingSidecarActivation === cancel) cancelPendingSidecarActivation = null;
   };
 
   const attempt = (left: number) => {
@@ -449,33 +412,22 @@ function scheduleAuraTabActivation(remainingAttempts = 3): void {
       finish();
       return;
     }
-    if (state.isPanelOpen) {
-      if (state.auraTab && !clickedTab) {
-        clickedTab = true;
-        state.auraTab.click();
-        finish();
-        return;
-      }
-      if (!state.auraTab && !retriedRouteWhileOpen) {
-        retriedRouteWhileOpen = true;
-        navigateToAuraTabRoute();
-      }
+    if (state.isPanelOpen && state.auraTab) {
+      state.auraTab.click();
+      finish();
+      return;
     }
     if (left <= 1) {
       finish();
       return;
     }
-    const timerId = setTimeout(() => {
-      cancelPendingStep = null;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
       attempt(left - 1);
     }, 35);
-    cancelPendingStep = () => clearTimeout(timerId);
   };
 
-  cancelPendingStep = scheduleNextFrame(() => {
-    cancelPendingStep = null;
-    attempt(remainingAttempts);
-  });
+  stepScheduler.schedule();
 }
 
 export function toggleAuraSidecar(): void {
@@ -484,36 +436,27 @@ export function toggleAuraSidecar(): void {
       cancelPendingSidecarActivation();
       cancelPendingSidecarActivation = null;
     }
+    if (tryToggleAuraViaRedux()) return;
 
     const { toggleBtn, auraTab, isPanelOpen, isAuraActive } = getSidecarUiState();
-
     if (isPanelOpen) {
-      if (isAuraActive) {
-        toggleBtn?.click();
-      } else if (auraTab) {
-        auraTab.click();
-      } else {
-        navigateToAuraTabRoute();
-      }
+      if (isAuraActive) toggleBtn?.click();
+      else if (auraTab) auraTab.click();
+      else navigateToAuraTabRoute();
       return;
     }
 
-    // Set the target sidecar route before expanding so host opens directly onto Aura when supported.
     navigateToAuraTabRoute();
     if (!toggleBtn) return;
     toggleBtn.click();
     scheduleAuraTabActivation();
-  } catch {
-    // Non-fatal UI toggle failure
-  }
+  } catch {}
 }
 
 export function toggleOverviewPanel(): void {
   try {
-    findToggleOverviewPanelButton()?.click();
-  } catch {
-    // Non-fatal UI toggle failure
-  }
+    findHeaderToggleButton(TOGGLE_OVERVIEW_BUTTON_SELECTOR)?.click();
+  } catch {}
 }
 
 function getTriggerAriaLabel(localeOrPkg?: LocalePackage | string | null): string {
@@ -840,6 +783,40 @@ function syncNativeContextUi(
   syncNativeContextPopover(activePayload, enabled);
 }
 
+let metricsMountScheduler: RafScheduler | null = null;
+
+export function uninstallMetricsCapsule(): void {
+  unregisterCleanup('metrics-pill');
+  metricsMountScheduler?.cancel();
+  metricsMountScheduler = null;
+  if (cancelPendingSidecarActivation) {
+    cancelPendingSidecarActivation();
+    cancelPendingSidecarActivation = null;
+  }
+  if (agGlobal.__ag_metrics_dom_observer) {
+    try {
+      agGlobal.__ag_metrics_dom_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_metrics_dom_observer = null;
+  }
+  if (agGlobal.__ag_sidebar_selection_observer) {
+    try {
+      agGlobal.__ag_sidebar_selection_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_sidebar_selection_observer = null;
+  }
+  if (agGlobal.__ag_metrics_route_watcher) {
+    clearInterval(agGlobal.__ag_metrics_route_watcher);
+    agGlobal.__ag_metrics_route_watcher = null;
+  }
+  if (typeof document !== 'undefined') {
+    document.getElementById(METRICS_PILL_ID)?.remove();
+    document.getElementById(LEGACY_CONTEXT_PILL_ID)?.remove();
+    document.getElementById(TOOLTIP_ID)?.remove();
+    clearNativeContextEnhancements();
+  }
+}
+
 export function initMetricsCapsule(
   enabled: boolean,
   selectors: SelectorsConfig,
@@ -864,31 +841,26 @@ export function initMetricsCapsule(
     bindTriggerHandlers(existingPill);
   }
 
-  if (agGlobal.__ag_pill_resize_observer) {
-    try {
-      agGlobal.__ag_pill_resize_observer.disconnect();
-    } catch {}
-    agGlobal.__ag_pill_resize_observer = null;
-  }
-  if (agGlobal.__ag_metrics_ro) {
-    try {
-      agGlobal.__ag_metrics_ro.disconnect();
-    } catch {}
-    agGlobal.__ag_metrics_ro = null;
-  }
+  metricsMountScheduler?.cancel();
+  metricsMountScheduler = null;
   if (agGlobal.__ag_metrics_dom_observer) {
     try {
       agGlobal.__ag_metrics_dom_observer.disconnect();
     } catch {}
     agGlobal.__ag_metrics_dom_observer = null;
   }
+  if (agGlobal.__ag_sidebar_selection_observer) {
+    try {
+      agGlobal.__ag_sidebar_selection_observer.disconnect();
+    } catch {}
+    agGlobal.__ag_sidebar_selection_observer = null;
+  }
 
   const ensureFooterTrigger = (
     leftGroup: HTMLElement,
     id: string,
     textId: string,
-    lang: AuraConfig['language'],
-    forceLayout: boolean
+    lang: AuraConfig['language']
   ): HTMLElement => {
     let el = document.getElementById(id);
     if (!el) {
@@ -901,16 +873,16 @@ export function initMetricsCapsule(
       bindTriggerHandlers(el);
       if (el.dataset) el.dataset.agBoundLang = lang;
     }
-    el.setAttribute('data-ag-row-mode', 'middle');
-    if (forceLayout || el.parentElement !== leftGroup) {
-      if (el.parentElement !== leftGroup) {
-        leftGroup.appendChild(el);
-      }
+    if (el.getAttribute('data-ag-row-mode') !== 'middle') {
+      el.setAttribute('data-ag-row-mode', 'middle');
+    }
+    if (el.parentElement !== leftGroup) {
+      leftGroup.appendChild(el);
     }
     return el;
   };
 
-  const ensureMetricsPill = (forceLayout = false): HTMLElement | null => {
+  const ensureMetricsPill = (_forceLayout = false): HTMLElement | null => {
     const cfg = agGlobal.__ag_metrics_config;
     if (!cfg || !cfg.enabled) {
       setPillsDisplay('none');
@@ -933,8 +905,7 @@ export function initMetricsCapsule(
       leftGroup,
       METRICS_PILL_ID,
       'ag-live-metrics-text',
-      cfg.language ?? 'default',
-      forceLayout
+      cfg.language ?? 'default'
     );
   };
 
@@ -955,7 +926,7 @@ export function initMetricsCapsule(
       const currentId = extractCascadeId();
       syncNativeContextUi(payload, currentId);
 
-      const pill = ensureMetricsPill(false);
+      const pill = ensureMetricsPill();
       const ttEl = ensureMetricsTooltip();
       if (!pill) return;
 
@@ -968,32 +939,24 @@ export function initMetricsCapsule(
       }
 
       if (!payload || !payload.hasData || payload.cascadeId !== currentId) {
-        let changedPending = false;
         const textEl = pill.querySelector('#ag-live-metrics-text');
         if (textEl && textEl.innerHTML !== PENDING_METRICS_HTML) {
           textEl.innerHTML = PENDING_METRICS_HTML;
-          changedPending = true;
         }
         pill.setAttribute('data-ag-state', 'pending');
         if (pill.style.display !== 'inline-flex') {
           pill.style.display = 'inline-flex';
-          changedPending = true;
         }
         cachedTooltipHtml = '';
         hideMetricsTooltipNow();
-        if (changedPending) {
-          ensureMetricsPill(true);
-        }
         return;
       }
 
       pill.setAttribute('data-ag-state', 'ready');
 
       const textEl = pill.querySelector('#ag-live-metrics-text');
-      let changed = false;
       if (textEl && typeof payload.inlineHtml === 'string' && textEl.innerHTML !== payload.inlineHtml) {
         textEl.innerHTML = payload.inlineHtml;
-        changed = true;
       }
 
       cachedTooltipHtml = typeof payload.tooltipHtml === 'string' ? payload.tooltipHtml : '';
@@ -1011,14 +974,8 @@ export function initMetricsCapsule(
 
       if (pill.style.display !== 'inline-flex') {
         pill.style.display = 'inline-flex';
-        changed = true;
       }
-      if (changed) {
-        ensureMetricsPill(true);
-      }
-    } catch {
-      // Avoid breaking host frame
-    }
+    } catch {}
   };
 
   const checkRouteAndMountMetrics = (explicitCid?: string) => {
@@ -1083,26 +1040,28 @@ export function initMetricsCapsule(
             agGlobal.__agRequestMetrics?.(cid);
           } catch {}
         }
-        const pill = ensureMetricsPill(false);
+        const pill = ensureMetricsPill();
         if (pill && pill.style.display !== 'inline-flex') {
           agGlobal.__ag_render_metrics?.(cachedForCid ?? { cascadeId: cid, hasData: false });
         } else {
           syncNativeContextUi(cachedForCid ?? agGlobal.__ag_last_metrics ?? null, cid);
         }
       }
-    } catch {
-      // Safe no-op on transient DOM states
-    }
+    } catch {}
   };
+
+  agGlobal.__ag_check_route_fn = checkRouteAndMountMetrics;
 
   if (!agGlobal.__ag_history_hook_installed) {
     agGlobal.__ag_history_hook_installed = true;
     const triggerRouteCheck = () => {
-      requestAnimationFrame(() => {
-        setTimeout(() => {
-          agGlobal.__ag_check_route_fn?.();
-        }, 0);
-      });
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          setTimeout(() => {
+            agGlobal.__ag_check_route_fn?.();
+          }, 0);
+        });
+      }
       setTimeout(() => {
         agGlobal.__ag_check_route_fn?.();
       }, 120);
@@ -1130,7 +1089,7 @@ export function initMetricsCapsule(
       const targetCid = targetRow?.getAttribute?.('data-cascade-id');
       if (targetCid && /^[0-9a-f-]{36}$/i.test(targetCid)) {
         if (targetCid !== agGlobal.__ag_watched_cascade_id) {
-          checkRouteAndMountMetrics(targetCid);
+          agGlobal.__ag_check_route_fn?.(targetCid);
         }
         triggerRouteCheck();
         return;
@@ -1163,37 +1122,6 @@ export function initMetricsCapsule(
     window.addEventListener('resize', () => agGlobal.__ag_hide_metrics_tooltip_fn?.());
     window.addEventListener('blur', () => agGlobal.__ag_hide_metrics_tooltip_fn?.());
 
-    if (!agGlobal.__ag_sidebar_selection_observer && typeof MutationObserver !== 'undefined' && document.body) {
-      try {
-        const selObserver = new MutationObserver((mutations) => {
-          for (const m of mutations) {
-            if (m.type === 'attributes' && m.attributeName === 'data-selected') {
-              const el = m.target as HTMLElement;
-              if (el?.getAttribute?.('data-selected') === 'true') {
-                const newCid = el.getAttribute?.('data-cascade-id');
-                if (newCid && /^[0-9a-f-]{36}$/i.test(newCid) && newCid !== agGlobal.__ag_watched_cascade_id) {
-                  checkRouteAndMountMetrics(newCid);
-                  break;
-                }
-              }
-            }
-          }
-        });
-
-        const sidebarTarget =
-          document.querySelector('aside') ||
-          document.querySelector('[class*="sidebar"]') ||
-          document.body;
-
-        selObserver.observe(sidebarTarget, {
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['data-selected']
-        });
-        agGlobal.__ag_sidebar_selection_observer = selObserver;
-      } catch {}
-    }
-
     window.addEventListener('focus', () => {
       if (document.hidden) return;
       const cid = extractCascadeId();
@@ -1219,63 +1147,45 @@ export function initMetricsCapsule(
     });
   }
 
-  agGlobal.__ag_check_route_fn = checkRouteAndMountMetrics;
-
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    try {
-      let mountRafPending = false;
-      const scheduleImmediateMountCheck = () => {
-        if (mountRafPending) return;
-        mountRafPending = true;
-        scheduleNextFrame(() => {
-          mountRafPending = false;
-          agGlobal.__ag_check_route_fn?.();
-        });
-      };
-      const isOwnNode = (node: Node): boolean => {
-        const id = (node as Element | null)?.id;
-        return (
-          id === METRICS_PILL_ID ||
-          id === LEGACY_CONTEXT_PILL_ID ||
-          id === CONTEXT_PENDING_PILL_ID ||
-          id === NATIVE_CONTEXT_PCT_ID ||
-          id === NATIVE_CONTEXT_PANEL_ID ||
-          id === TOOLTIP_ID ||
-          id === 'ag-overview-context-section'
-        );
-      };
-      const domObserver = new MutationObserver((mutations) => {
-        for (let i = 0; i < mutations.length; i++) {
-          const m = mutations[i];
-          if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
-          const target = m.target as Element | null;
-          if (
-            target?.closest?.(
-              `#${METRICS_PILL_ID}, #${CONTEXT_PENDING_PILL_ID}, #${NATIVE_CONTEXT_PCT_ID}, #${NATIVE_CONTEXT_PANEL_ID}, #${TOOLTIP_ID}, #ag-overview-context-section, .prose, .markdown, [contenteditable="true"]`
-            )
-          ) {
-            continue;
+    agGlobal.__ag_sidebar_selection_observer = subscribeBodyMutations(
+      (mutations) => {
+        for (const m of mutations) {
+          const el = m.target as HTMLElement;
+          if (el?.getAttribute?.('data-selected') === 'true') {
+            const newCid = el.getAttribute?.('data-cascade-id');
+            if (newCid && /^[0-9a-f-]{36}$/i.test(newCid) && newCid !== agGlobal.__ag_watched_cascade_id) {
+              agGlobal.__ag_check_route_fn?.(newCid);
+              break;
+            }
           }
-          const onlyOwnChanges =
-            Array.from(m.addedNodes).every(isOwnNode) &&
-            Array.from(m.removedNodes).every(isOwnNode);
-          if (onlyOwnChanges) continue;
-          syncNativeContextUi();
-          scheduleImmediateMountCheck();
-          return;
         }
-      });
-      domObserver.observe(document.body, { childList: true, subtree: true });
-      agGlobal.__ag_metrics_dom_observer = domObserver;
-    } catch {}
+      },
+      { childList: false, attributes: true, attributeFilter: ['data-selected'], filterOwn: true }
+    );
+
+    metricsMountScheduler = createRafScheduler(() => {
+      agGlobal.__ag_check_route_fn?.();
+    });
+
+    agGlobal.__ag_metrics_dom_observer = subscribeBodyMutations(
+      () => {
+        syncNativeContextUi();
+        metricsMountScheduler?.schedule();
+      },
+      { childList: true, filterOwn: true, ignoreProse: true }
+    );
   }
 
   if (agGlobal.__ag_metrics_route_watcher) {
     clearInterval(agGlobal.__ag_metrics_route_watcher);
     agGlobal.__ag_metrics_route_watcher = null;
   }
-  agGlobal.__ag_metrics_route_watcher = setInterval(checkRouteAndMountMetrics, 1500);
+  agGlobal.__ag_metrics_route_watcher = setInterval(() => {
+    agGlobal.__ag_check_route_fn?.();
+  }, 3000);
   checkRouteAndMountMetrics();
 
+  registerCleanup('metrics-pill', uninstallMetricsCapsule);
   return ensureMetricsPill;
 }

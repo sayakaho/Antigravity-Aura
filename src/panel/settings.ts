@@ -6,6 +6,121 @@ let currentConfig: PanelConfigDTO | null = null;
 let systemFontsList: string[] = [];
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
+type PatchableSection = 'presets' | 'composer' | 'typography' | 'telemetry' | 'modules' | 'advanced';
+
+interface ToggleBinding {
+  id: string;
+  section: PatchableSection;
+  field: string;
+  defaultTrue?: boolean;
+  requiresReload?: boolean;
+}
+
+interface SelectBinding {
+  id: string;
+  section: PatchableSection;
+  field: string;
+  fallback: string;
+  requiresReload?: boolean;
+}
+
+interface SegmentedBinding {
+  id: string;
+  read: (cfg: PanelConfigDTO) => string | number;
+  apply: (rawVal: string) => DeepPartial<AuraConfig> | null;
+}
+
+interface FontFieldBinding {
+  selectId: string;
+  rowId: string;
+  inputId: string;
+  selectField: 'primarySans' | 'fallbackSans' | 'mono';
+  customField: 'customPrimarySans' | 'customFallbackSans' | 'customMono';
+}
+
+const TOGGLE_BINDINGS: readonly ToggleBinding[] = [
+  { id: 'toggle-wax-seal', section: 'composer', field: 'waxSeal', defaultTrue: true },
+  { id: 'toggle-hide-arrows', section: 'composer', field: 'hideArrows', defaultTrue: true },
+  { id: 'toggle-auto-open-overview', section: 'modules', field: 'autoOpenOverview', defaultTrue: true },
+  { id: 'toggle-metrics', section: 'telemetry', field: 'enabled', defaultTrue: true },
+  { id: 'toggle-labs-dev-mode', section: 'advanced', field: 'labsDeveloperMode', defaultTrue: true, requiresReload: true },
+  { id: 'toggle-byoa', section: 'advanced', field: 'isByoa', requiresReload: true },
+  { id: 'toggle-enterprise-disabled', section: 'advanced', field: 'isEnterpriseDisabled', requiresReload: true },
+  { id: 'toggle-cde', section: 'advanced', field: 'cde', requiresReload: true },
+  { id: 'toggle-enable-microphone', section: 'advanced', field: 'enableMicrophone', requiresReload: true }
+];
+
+const SELECT_BINDINGS: readonly SelectBinding[] = [
+  { id: 'select-release-channel', section: 'advanced', field: 'releaseChannel', fallback: 'stable', requiresReload: true },
+  { id: 'select-host-variant', section: 'advanced', field: 'hostVariant', fallback: 'default', requiresReload: true }
+];
+
+const FONT_BINDINGS: readonly FontFieldBinding[] = [
+  {
+    selectId: 'select-font-sans-primary',
+    rowId: 'row-custom-sans-primary',
+    inputId: 'input-custom-sans-primary',
+    selectField: 'primarySans',
+    customField: 'customPrimarySans'
+  },
+  {
+    selectId: 'select-font-sans-fallback',
+    rowId: 'row-custom-sans-fallback',
+    inputId: 'input-custom-sans-fallback',
+    selectField: 'fallbackSans',
+    customField: 'customFallbackSans'
+  },
+  {
+    selectId: 'select-font-mono',
+    rowId: 'row-custom-mono',
+    inputId: 'input-custom-mono',
+    selectField: 'mono',
+    customField: 'customMono'
+  }
+];
+
+const SEGMENTED_BINDINGS: readonly SegmentedBinding[] = [
+  {
+    id: 'preset-light-segmented',
+    read: (cfg) => cfg.presets?.light || 'high-contrast',
+    apply: (raw) => {
+      const val = raw || 'high-contrast';
+      if (detectEffectiveTheme() === 'light') syncPreset(val);
+      return patchSection('presets', { light: val });
+    }
+  },
+  {
+    id: 'preset-dark-segmented',
+    read: (cfg) => cfg.presets?.dark || 'claude-dark',
+    apply: (raw) => {
+      const val = raw || 'claude-dark';
+      if (detectEffectiveTheme() === 'dark') syncPreset(val);
+      return patchSection('presets', { dark: val });
+    }
+  },
+  {
+    id: 'font-size-segmented',
+    read: (cfg) => cfg.typography?.fontSize || 15,
+    apply: (raw) => {
+      const val = Number(raw);
+      return Number.isFinite(val) ? patchSection('typography', { fontSize: val }) : null;
+    }
+  },
+  {
+    id: 'composer-align-segmented',
+    read: (cfg) => (cfg.composer?.collinear !== false ? 'collinear' : 'native'),
+    apply: (raw) => patchSection('composer', { collinear: (raw || 'collinear') === 'collinear' })
+  },
+  {
+    id: 'metrics-interval-segmented',
+    read: (cfg) => cfg.telemetry?.interval || 2000,
+    apply: (raw) => {
+      const val = Number(raw);
+      return Number.isFinite(val) ? patchSection('telemetry', { interval: val }) : null;
+    }
+  }
+];
+
 export function showToast(msg: string): void {
   const toastEl = document.getElementById('toast');
   if (!toastEl) return;
@@ -30,7 +145,6 @@ export async function saveConfig(patch: DeepPartial<AuraConfig>): Promise<void> 
       method: 'POST',
       body: JSON.stringify(patch)
     });
-    // 根源防竞态：丢弃过期乱序响应，确保只有最新一次有效保存才更新当前视图与状态
     if (currentSeq !== activeSaveSeq) return;
     if (res.ok) {
       const data = (await res.json()) as { config?: PanelConfigDTO };
@@ -46,9 +160,10 @@ export async function saveConfig(patch: DeepPartial<AuraConfig>): Promise<void> 
   }
 }
 
-function patchSection<
-  K extends 'presets' | 'composer' | 'typography' | 'telemetry' | 'modules' | 'advanced'
->(section: K, partial: Partial<AuraConfig[K]>): DeepPartial<AuraConfig> {
+function patchSection<K extends PatchableSection>(
+  section: K,
+  partial: Partial<AuraConfig[K]>
+): DeepPartial<AuraConfig> {
   if (currentConfig?.[section]) {
     currentConfig = {
       ...currentConfig,
@@ -65,6 +180,11 @@ export function updateSegmentedUI(containerId: string, activeVal: string | numbe
   container.querySelectorAll('.segment-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-val') === target);
   });
+}
+
+function showReloadBanner(): void {
+  const banner = document.getElementById('advanced-reload-banner');
+  if (banner) banner.style.display = 'flex';
 }
 
 function populateFontSelect(
@@ -109,35 +229,21 @@ function populateFontSelect(
   customOpt.textContent = 'Custom font name...';
   select.appendChild(customOpt);
 
-  if (!selectedVal || selectedVal === 'default') {
-    select.value = 'default';
-  } else if (selectedVal === 'custom') {
-    select.value = 'custom';
-  } else {
-    select.value = selectedVal;
-  }
+  select.value = !selectedVal || selectedVal === 'default' ? 'default' : selectedVal;
 }
 
 function syncTypographyControls(config: PanelConfigDTO): void {
   const typo = config.typography;
-  populateFontSelect('select-font-sans-primary', 'Default', systemFontsList, typo?.primarySans);
-  populateFontSelect('select-font-sans-fallback', 'Default', systemFontsList, typo?.fallbackSans);
-  populateFontSelect('select-font-mono', 'Default', systemFontsList, typo?.mono);
-
-  syncCustomFontField(
-    'select-font-sans-primary',
-    'row-custom-sans-primary',
-    'input-custom-sans-primary',
-    typo?.customPrimarySans
-  );
-  syncCustomFontField(
-    'select-font-sans-fallback',
-    'row-custom-sans-fallback',
-    'input-custom-sans-fallback',
-    typo?.customFallbackSans
-  );
-  syncCustomFontField('select-font-mono', 'row-custom-mono', 'input-custom-mono', typo?.customMono);
-
+  for (const spec of FONT_BINDINGS) {
+    populateFontSelect(spec.selectId, 'Default', systemFontsList, typo?.[spec.selectField]);
+    const select = document.getElementById(spec.selectId) as HTMLSelectElement | null;
+    const row = document.getElementById(spec.rowId);
+    const input = document.getElementById(spec.inputId) as HTMLInputElement | null;
+    if (select && row) {
+      row.style.display = select.value === 'custom' ? 'flex' : 'none';
+      if (input) input.value = typo?.[spec.customField] || '';
+    }
+  }
   updateSegmentedUI('font-size-segmented', typo?.fontSize || 15);
 }
 
@@ -158,21 +264,6 @@ export async function loadSystemFonts(): Promise<void> {
   }
 }
 
-function syncCustomFontField(
-  selectId: string,
-  rowId: string,
-  inputId: string,
-  customValue: string | undefined
-): void {
-  const select = document.getElementById(selectId) as HTMLSelectElement | null;
-  const row = document.getElementById(rowId);
-  const input = document.getElementById(inputId) as HTMLInputElement | null;
-  if (select && row) {
-    row.style.display = select.value === 'custom' ? 'flex' : 'none';
-    if (input) input.value = customValue || '';
-  }
-}
-
 export async function loadConfig(): Promise<void> {
   try {
     const res = await window.sidecar.fetch('/api/config', { method: 'GET' });
@@ -186,8 +277,9 @@ export async function loadConfig(): Promise<void> {
     const langSelect = document.getElementById('select-language') as HTMLSelectElement | null;
     if (langSelect) langSelect.value = config.language || 'default';
 
-    updateSegmentedUI('preset-light-segmented', config.presets?.light || 'high-contrast');
-    updateSegmentedUI('preset-dark-segmented', config.presets?.dark || 'claude-dark');
+    for (const seg of SEGMENTED_BINDINGS) {
+      updateSegmentedUI(seg.id, seg.read(config));
+    }
 
     const initialPreset =
       detectEffectiveTheme() === 'dark'
@@ -195,55 +287,29 @@ export async function loadConfig(): Promise<void> {
         : config.presets?.light || 'high-contrast';
     syncPreset(initialPreset);
 
-    const waxToggle = document.getElementById('toggle-wax-seal') as HTMLInputElement | null;
-    if (waxToggle) waxToggle.checked = config.composer?.waxSeal !== false;
-
     syncTypographyControls(config);
 
-    const alignVal = config.composer?.collinear !== false ? 'collinear' : 'native';
-    updateSegmentedUI('composer-align-segmented', alignVal);
-    const arrowsToggle = document.getElementById('toggle-hide-arrows') as HTMLInputElement | null;
-    if (arrowsToggle) arrowsToggle.checked = config.composer?.hideArrows !== false;
+    for (const spec of TOGGLE_BINDINGS) {
+      const el = document.getElementById(spec.id) as HTMLInputElement | null;
+      if (!el) continue;
+      const sectionObj = config[spec.section] as unknown as Record<string, unknown> | undefined;
+      const raw = sectionObj?.[spec.field];
+      el.checked = spec.defaultTrue ? raw !== false : raw === true;
+    }
 
-    const autoOverviewToggle = document.getElementById('toggle-auto-open-overview') as HTMLInputElement | null;
-    if (autoOverviewToggle) autoOverviewToggle.checked = config.modules?.autoOpenOverview !== false;
-
-    const metricsToggle = document.getElementById('toggle-metrics') as HTMLInputElement | null;
-    if (metricsToggle) metricsToggle.checked = config.telemetry?.enabled !== false;
-    updateSegmentedUI('metrics-interval-segmented', config.telemetry?.interval || 2000);
-
-    const labsToggle = document.getElementById('toggle-labs-dev-mode') as HTMLInputElement | null;
-    if (labsToggle) labsToggle.checked = config.advanced?.labsDeveloperMode !== false;
-
-    const channelSelect = document.getElementById('select-release-channel') as HTMLSelectElement | null;
-    if (channelSelect) channelSelect.value = config.advanced?.releaseChannel || 'stable';
-
-    const byoaToggle = document.getElementById('toggle-byoa') as HTMLInputElement | null;
-    if (byoaToggle) byoaToggle.checked = config.advanced?.isByoa === true;
-
-    const entToggle = document.getElementById('toggle-enterprise-disabled') as HTMLInputElement | null;
-    if (entToggle) entToggle.checked = config.advanced?.isEnterpriseDisabled === true;
-
-    const cdeToggle = document.getElementById('toggle-cde') as HTMLInputElement | null;
-    if (cdeToggle) cdeToggle.checked = config.advanced?.cde === true;
-
-    const hostSelect = document.getElementById('select-host-variant') as HTMLSelectElement | null;
-    if (hostSelect) hostSelect.value = config.advanced?.hostVariant || 'default';
-
-    const micToggle = document.getElementById('toggle-enable-microphone') as HTMLInputElement | null;
-    if (micToggle) micToggle.checked = config.advanced?.enableMicrophone === true;
+    for (const spec of SELECT_BINDINGS) {
+      const el = document.getElementById(spec.id) as HTMLSelectElement | null;
+      if (!el) continue;
+      const sectionObj = config[spec.section] as unknown as Record<string, unknown> | undefined;
+      const raw = sectionObj?.[spec.field];
+      el.value = typeof raw === 'string' && raw ? raw : spec.fallback;
+    }
   } catch (err) {
     console.error('loadConfig failed:', err);
   }
 }
 
-function bindFontSelectAndCustomInput(opts: {
-  selectId: string;
-  rowId: string;
-  inputId: string;
-  selectField: 'primarySans' | 'fallbackSans' | 'mono';
-  customField: 'customPrimarySans' | 'customFallbackSans' | 'customMono';
-}): void {
+function bindFontSelectAndCustomInput(opts: FontFieldBinding): void {
   const select = document.getElementById(opts.selectId) as HTMLSelectElement | null;
   const row = document.getElementById(opts.rowId);
   const input = document.getElementById(opts.inputId) as HTMLInputElement | null;
@@ -286,10 +352,8 @@ export function bindSettingsControls(): void {
     const val = langSelect.value;
     const language: AuraConfig['language'] =
       val === 'zh-CN' || val === 'ja-JP' || val === 'ko-KR' ? val : 'default';
-    // 面板内部 DOM 树立即可逆翻译，提供零延迟直觉响应
     applyPanelTranslations(language);
 
-    // 优雅防抖：抑制连续快速滚动/点击引发的密集 CDP 注入与后端文件冲突
     if (langDebounceTimer) clearTimeout(langDebounceTimer);
     langDebounceTimer = setTimeout(() => {
       langDebounceTimer = null;
@@ -297,112 +361,40 @@ export function bindSettingsControls(): void {
     }, 150);
   });
 
-  document
-    .getElementById('preset-light-segmented')
-    ?.querySelectorAll('.segment-btn')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const val = btn.getAttribute('data-val') || 'high-contrast';
-        updateSegmentedUI('preset-light-segmented', val);
-        if (detectEffectiveTheme() === 'light') {
-          syncPreset(val);
-        }
-        void saveConfig(patchSection('presets', { light: val }));
+  for (const seg of SEGMENTED_BINDINGS) {
+    document
+      .getElementById(seg.id)
+      ?.querySelectorAll('.segment-btn')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const raw = btn.getAttribute('data-val') ?? '';
+          const patch = seg.apply(raw);
+          if (!patch) return;
+          updateSegmentedUI(seg.id, raw);
+          void saveConfig(patch);
+        });
       });
+  }
+
+  for (const fontSpec of FONT_BINDINGS) {
+    bindFontSelectAndCustomInput(fontSpec);
+  }
+
+  for (const spec of TOGGLE_BINDINGS) {
+    const el = document.getElementById(spec.id) as HTMLInputElement | null;
+    el?.addEventListener('change', () => {
+      if (spec.requiresReload) showReloadBanner();
+      void saveConfig(patchSection(spec.section, { [spec.field]: el.checked } as Partial<AuraConfig[typeof spec.section]>));
     });
+  }
 
-  document
-    .getElementById('preset-dark-segmented')
-    ?.querySelectorAll('.segment-btn')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const val = btn.getAttribute('data-val') || 'claude-dark';
-        updateSegmentedUI('preset-dark-segmented', val);
-        if (detectEffectiveTheme() === 'dark') {
-          syncPreset(val);
-        }
-        void saveConfig(patchSection('presets', { dark: val }));
-      });
+  for (const spec of SELECT_BINDINGS) {
+    const el = document.getElementById(spec.id) as HTMLSelectElement | null;
+    el?.addEventListener('change', () => {
+      if (spec.requiresReload) showReloadBanner();
+      void saveConfig(patchSection(spec.section, { [spec.field]: el.value } as Partial<AuraConfig[typeof spec.section]>));
     });
-
-  const waxToggle = document.getElementById('toggle-wax-seal') as HTMLInputElement | null;
-  waxToggle?.addEventListener('change', () => {
-    void saveConfig(patchSection('composer', { waxSeal: waxToggle.checked }));
-  });
-
-  bindFontSelectAndCustomInput({
-    selectId: 'select-font-sans-primary',
-    rowId: 'row-custom-sans-primary',
-    inputId: 'input-custom-sans-primary',
-    selectField: 'primarySans',
-    customField: 'customPrimarySans'
-  });
-
-  bindFontSelectAndCustomInput({
-    selectId: 'select-font-sans-fallback',
-    rowId: 'row-custom-sans-fallback',
-    inputId: 'input-custom-sans-fallback',
-    selectField: 'fallbackSans',
-    customField: 'customFallbackSans'
-  });
-
-  bindFontSelectAndCustomInput({
-    selectId: 'select-font-mono',
-    rowId: 'row-custom-mono',
-    inputId: 'input-custom-mono',
-    selectField: 'mono',
-    customField: 'customMono'
-  });
-
-  document
-    .getElementById('font-size-segmented')
-    ?.querySelectorAll('.segment-btn')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const val = Number(btn.getAttribute('data-val'));
-        if (!Number.isFinite(val)) return;
-        updateSegmentedUI('font-size-segmented', val);
-        void saveConfig(patchSection('typography', { fontSize: val }));
-      });
-    });
-
-  document
-    .getElementById('composer-align-segmented')
-    ?.querySelectorAll('.segment-btn')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const val = btn.getAttribute('data-val') || 'collinear';
-        updateSegmentedUI('composer-align-segmented', val);
-        void saveConfig(patchSection('composer', { collinear: val === 'collinear' }));
-      });
-    });
-
-  const arrowsToggle = document.getElementById('toggle-hide-arrows') as HTMLInputElement | null;
-  arrowsToggle?.addEventListener('change', () => {
-    void saveConfig(patchSection('composer', { hideArrows: arrowsToggle.checked }));
-  });
-
-  const autoOverviewToggle = document.getElementById('toggle-auto-open-overview') as HTMLInputElement | null;
-  autoOverviewToggle?.addEventListener('change', () => {
-    void saveConfig(patchSection('modules', { autoOpenOverview: autoOverviewToggle.checked }));
-  });
-
-  const metricsToggle = document.getElementById('toggle-metrics') as HTMLInputElement | null;
-  metricsToggle?.addEventListener('change', () => {
-    void saveConfig(patchSection('telemetry', { enabled: metricsToggle.checked }));
-  });
-
-  document
-    .getElementById('metrics-interval-segmented')
-    ?.querySelectorAll('.segment-btn')
-    .forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const val = Number(btn.getAttribute('data-val'));
-        if (!Number.isFinite(val)) return;
-        updateSegmentedUI('metrics-interval-segmented', val);
-        void saveConfig(patchSection('telemetry', { interval: val }));
-      });
-    });
+  }
 
   const advBtn = document.getElementById('btn-toggle-advanced-settings');
   const advContent = document.getElementById('advanced-settings-content');
@@ -414,51 +406,4 @@ export function bindSettingsControls(): void {
       advContent.style.display = isExpanded ? 'none' : 'block';
     });
   }
-
-  const showReloadBanner = () => {
-    const banner = document.getElementById('advanced-reload-banner');
-    if (banner) banner.style.display = 'flex';
-  };
-
-  const labsToggle = document.getElementById('toggle-labs-dev-mode') as HTMLInputElement | null;
-  labsToggle?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { labsDeveloperMode: labsToggle.checked }));
-  });
-
-  const channelSelect = document.getElementById('select-release-channel') as HTMLSelectElement | null;
-  channelSelect?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { releaseChannel: channelSelect.value as any }));
-  });
-
-  const byoaToggle = document.getElementById('toggle-byoa') as HTMLInputElement | null;
-  byoaToggle?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { isByoa: byoaToggle.checked }));
-  });
-
-  const entToggle = document.getElementById('toggle-enterprise-disabled') as HTMLInputElement | null;
-  entToggle?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { isEnterpriseDisabled: entToggle.checked }));
-  });
-
-  const cdeToggle = document.getElementById('toggle-cde') as HTMLInputElement | null;
-  cdeToggle?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { cde: cdeToggle.checked }));
-  });
-
-  const hostSelect = document.getElementById('select-host-variant') as HTMLSelectElement | null;
-  hostSelect?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { hostVariant: hostSelect.value as any }));
-  });
-
-  const micToggle = document.getElementById('toggle-enable-microphone') as HTMLInputElement | null;
-  micToggle?.addEventListener('change', () => {
-    showReloadBanner();
-    void saveConfig(patchSection('advanced', { enableMicrophone: micToggle.checked }));
-  });
 }

@@ -76,12 +76,10 @@ describe('setupExperiments & StorageEvent synchronization', () => {
 
     const envRaw = mockStorage.getItem('jetski.developer.featureEnvironmentOverride');
     const flagsRaw = mockStorage.getItem('jetski.developer.customFlagOverrides');
-    expect(envRaw).not.toBeNull();
+    expect(envRaw).toBeNull();
     expect(flagsRaw).not.toBeNull();
 
-    const envObj = JSON.parse(envRaw!);
     const flagsObj = JSON.parse(flagsRaw!);
-    expect(envObj).toEqual({ enabled: true, userCohort: 'google' });
     expect(flagsObj['enable-developer-mode']).toBe(true);
     expect(flagsObj['enable-sidebar-inbox-mode']).toBe(true);
     expect(flagsObj['enable-plugin-themes']).toBe(true);
@@ -96,13 +94,10 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     expect(flagsObj['labs-concierge-agent']).toBeUndefined();
     expect(flagsObj['context-window-selector']).toBeUndefined();
 
-    expect(dispatchedEvents.length).toBe(2);
-    expect(dispatchedEvents[0]?.key).toBe('jetski.developer.featureEnvironmentOverride');
+    expect(dispatchedEvents.length).toBe(1);
+    expect(dispatchedEvents[0]?.key).toBe('jetski.developer.customFlagOverrides');
     expect(dispatchedEvents[0]?.storageArea).toBe(mockStorage);
-    expect(dispatchedEvents[0]?.newValue).toBe(envRaw);
-    expect(dispatchedEvents[1]?.key).toBe('jetski.developer.customFlagOverrides');
-    expect(dispatchedEvents[1]?.storageArea).toBe(mockStorage);
-    expect(dispatchedEvents[1]?.newValue).toBe(flagsRaw);
+    expect(dispatchedEvents[0]?.newValue).toBe(flagsRaw);
 
     // Repeating the same config in the same window must not emit redundant StorageEvents
     dispatchedEvents = [];
@@ -116,9 +111,7 @@ describe('setupExperiments & StorageEvent synchronization', () => {
   test('dispatches initial StorageEvent even when localStorage already holds matching overrides', async () => {
     const { setupExperiments } = await import('../src/injection/experiments');
 
-    const preEnv = JSON.stringify({ enabled: true, userCohort: 'google' });
     const preFlags = JSON.stringify({ ...DEFAULT_EXPERIMENTAL_FLAGS });
-    mockStorage.setItem('jetski.developer.featureEnvironmentOverride', preEnv);
     mockStorage.setItem('jetski.developer.customFlagOverrides', preFlags);
 
     setupExperiments({
@@ -126,11 +119,8 @@ describe('setupExperiments & StorageEvent synchronization', () => {
       experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
     });
 
-    expect(dispatchedEvents.length).toBe(2);
-    expect(dispatchedEvents.map((e) => e.key)).toEqual([
-      'jetski.developer.featureEnvironmentOverride',
-      'jetski.developer.customFlagOverrides'
-    ]);
+    expect(dispatchedEvents.length).toBe(1);
+    expect(dispatchedEvents.map((e) => e.key)).toEqual(['jetski.developer.customFlagOverrides']);
   });
 
   test('cleans managed overrides while preserving manual overrides and notifies React when turned off', async () => {
@@ -138,7 +128,7 @@ describe('setupExperiments & StorageEvent synchronization', () => {
 
     mockStorage.setItem(
       'jetski.developer.featureEnvironmentOverride',
-      JSON.stringify({ enabled: true, os: 'linux', userCohort: 'google' })
+      JSON.stringify({ enabled: true, os: 'linux' })
     );
     mockStorage.setItem(
       'jetski.developer.customFlagOverrides',
@@ -157,14 +147,11 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     expect(JSON.parse(mockStorage.getItem('jetski.developer.customFlagOverrides')!)).toEqual({
       'custom-user-flag': true
     });
-    expect(dispatchedEvents.length).toBe(2);
+    expect(dispatchedEvents.length).toBe(1);
 
-    // Turning off without manual overrides cleans storage cleanly with newValue: null
+    // Turning off without manual flag overrides cleans storage cleanly with newValue: null
     dispatchedEvents = [];
-    mockStorage.setItem(
-      'jetski.developer.featureEnvironmentOverride',
-      JSON.stringify({ enabled: true, userCohort: 'google' })
-    );
+    mockStorage.removeItem('jetski.developer.featureEnvironmentOverride');
     mockStorage.setItem(
       'jetski.developer.customFlagOverrides',
       JSON.stringify({ ...DEFAULT_EXPERIMENTAL_FLAGS })
@@ -177,7 +164,7 @@ describe('setupExperiments & StorageEvent synchronization', () => {
 
     expect(mockStorage.getItem('jetski.developer.featureEnvironmentOverride')).toBeNull();
     expect(mockStorage.getItem('jetski.developer.customFlagOverrides')).toBeNull();
-    expect(dispatchedEvents.length).toBe(2);
+    expect(dispatchedEvents.length).toBe(1);
     expect(dispatchedEvents.every((e) => e.newValue === null && e.storageArea === mockStorage)).toBe(true);
   });
 
@@ -254,11 +241,8 @@ describe('setupExperiments & StorageEvent synchronization', () => {
       experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
     });
 
-    expect(nativeStorageUpdates.length).toBe(2);
-    expect(nativeStorageUpdates[0]?.['jetski.developer.featureEnvironmentOverride']).toBe(
-      JSON.stringify({ enabled: true, userCohort: 'google' })
-    );
-    expect(nativeStorageUpdates[1]?.['jetski.developer.customFlagOverrides']).toContain(
+    expect(nativeStorageUpdates.length).toBe(1);
+    expect(nativeStorageUpdates[0]?.['jetski.developer.customFlagOverrides']).toContain(
       '"enable-developer-mode":true'
     );
 
@@ -269,9 +253,8 @@ describe('setupExperiments & StorageEvent synchronization', () => {
       experimentalFlags: { ...DEFAULT_EXPERIMENTAL_FLAGS }
     });
 
-    expect(nativeStorageUpdates.length).toBe(2);
-    expect(nativeStorageUpdates[0]?.['jetski.developer.featureEnvironmentOverride']).toBeNull();
-    expect(nativeStorageUpdates[1]?.['jetski.developer.customFlagOverrides']).toBeNull();
+    expect(nativeStorageUpdates.length).toBe(1);
+    expect(nativeStorageUpdates[0]?.['jetski.developer.customFlagOverrides']).toBeNull();
   });
 
   test('prevents host code from tampering __APP_CONFIG__ properties via direct assignment or Object.assign', async () => {
@@ -348,10 +331,7 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     storage.clear();
 
     expect(storage.getItem('ephemeral-key')).toBeNull();
-    expect(JSON.parse(storage.getItem('jetski.developer.featureEnvironmentOverride')!)).toEqual({
-      enabled: true,
-      userCohort: 'google'
-    });
+    expect(storage.getItem('jetski.developer.featureEnvironmentOverride')).toBeNull();
     expect(
       JSON.parse(storage.getItem('jetski.developer.customFlagOverrides')!)['enable-developer-mode']
     ).toBe(true);
@@ -388,7 +368,7 @@ describe('setupExperiments & StorageEvent synchronization', () => {
       updateItems: (items: Record<string, string | null>) => void;
     };
 
-    // Host attempts to wipe flags via nativeStorage.updateItems
+    // Host attempts to wipe flags via nativeStorage.updateItems; host env override stays untouched
     native.updateItems({
       'jetski.developer.customFlagOverrides': null,
       'jetski.developer.featureEnvironmentOverride': JSON.stringify({ enabled: false })
@@ -398,8 +378,8 @@ describe('setupExperiments & StorageEvent synchronization', () => {
     expect(mergedFlags['enable-developer-mode']).toBe(true);
     expect(mergedFlags['labs-concierge-agent']).toBeUndefined();
 
-    const mergedEnv = JSON.parse(String(backing['jetski.developer.featureEnvironmentOverride']));
-    expect(mergedEnv).toEqual({ enabled: true, userCohort: 'google' });
+    const hostEnv = JSON.parse(String(backing['jetski.developer.featureEnvironmentOverride']));
+    expect(hostEnv).toEqual({ enabled: false });
 
     // getItems also merges active overrides dynamically
     backing['jetski.developer.customFlagOverrides'] = JSON.stringify({ 'host-flag': true });

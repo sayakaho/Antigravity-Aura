@@ -1,8 +1,3 @@
-/**
- * Aura Dashboard · Native Host Theme Synchronization Engine
- * W3C Relative Luminance Detection + PostMessage Bridge Sync
- */
-
 import { loadPanelThemeState, savePanelThemeState } from './panel-state';
 
 let hostColorMode: 'dark' | 'light' | null = null;
@@ -12,7 +7,7 @@ export function getLuminance(r: number, g: number, b: number): number {
     const o = n / 255;
     return o <= 0.03928 ? o / 12.92 : Math.pow((o + 0.055) / 1.055, 2.4);
   };
-  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.7222 * f(b);
 }
 
 export function parseColor(
@@ -58,23 +53,21 @@ export function detectEffectiveTheme(): 'dark' | 'light' {
     return hostColorMode;
   }
 
-  const probe = document.createElement('div');
-  probe.setAttribute('aria-hidden', 'true');
-  probe.style.cssText =
-    'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden;background-color:var(--background, var(--vscode-editor-background, transparent))';
-  (document.body || document.documentElement).appendChild(probe);
   try {
-    const computedBg = window.getComputedStyle(probe).backgroundColor;
-    const parsed = parseColor(computedBg);
-    if (parsed && parsed.alpha > 0) {
-      const lum = getLuminance(parsed.r, parsed.g, parsed.b);
-      return lum > 0.179 ? 'light' : 'dark';
+    const rootStyle = window.getComputedStyle(document.documentElement);
+    const candidates = [
+      rootStyle.getPropertyValue('--background'),
+      rootStyle.getPropertyValue('--vscode-editor-background'),
+      document.body ? window.getComputedStyle(document.body).backgroundColor : '',
+      rootStyle.backgroundColor
+    ];
+    for (const raw of candidates) {
+      const parsed = parseColor(raw);
+      if (parsed && parsed.alpha > 0) {
+        return getLuminance(parsed.r, parsed.g, parsed.b) > 0.179 ? 'light' : 'dark';
+      }
     }
-  } catch {
-    // Ignore restricted style probe
-  } finally {
-    probe.remove();
-  }
+  } catch {}
 
   const cachedTheme = loadPanelThemeState();
   if (cachedTheme) {
@@ -114,10 +107,19 @@ export function syncTheme(forcedTheme?: 'dark' | 'light'): void {
 }
 
 let isApplyingThemeSync = false;
-let themeSyncPending = false;
+let activeListenerCleanup: (() => void) | null = null;
 
-export function initThemeListener(): void {
-  window.addEventListener('message', (event) => {
+export function initThemeListener(): () => void {
+  if (activeListenerCleanup) {
+    activeListenerCleanup();
+    activeListenerCleanup = null;
+  }
+
+  let themeSyncPending = false;
+  let rafId: number | null = null;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+
+  const onMessage = (event: MessageEvent) => {
     const msg = event.data as { type?: string; payload?: Record<string, unknown> } | undefined;
     if (!msg) return;
 
@@ -151,11 +153,13 @@ export function initThemeListener(): void {
       }
       syncTheme(hostColorMode || undefined);
     }
-  });
+  };
+  window.addEventListener('message', onMessage);
 
+  let media: MediaQueryList | null = null;
+  const onMediaChange = () => syncTheme();
   if (window.matchMedia) {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const onMediaChange = () => syncTheme();
+    media = window.matchMedia('(prefers-color-scheme: dark)');
     if (typeof media.addEventListener === 'function') {
       media.addEventListener('change', onMediaChange);
     } else if (typeof media.addListener === 'function') {
@@ -163,12 +167,15 @@ export function initThemeListener(): void {
     }
   }
 
+  let observer: MutationObserver | null = null;
   if (typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver(() => {
+    observer = new MutationObserver(() => {
       if (isApplyingThemeSync || themeSyncPending) return;
       themeSyncPending = true;
       const run = () => {
         themeSyncPending = false;
+        rafId = null;
+        timerId = null;
         isApplyingThemeSync = true;
         try {
           syncTheme();
@@ -177,9 +184,9 @@ export function initThemeListener(): void {
         }
       };
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(run);
+        rafId = requestAnimationFrame(run);
       } else {
-        setTimeout(run, 16);
+        timerId = setTimeout(run, 16);
       }
     });
     observer.observe(document.documentElement, {
@@ -188,5 +195,31 @@ export function initThemeListener(): void {
     });
   }
 
+  const cleanup = () => {
+    window.removeEventListener('message', onMessage);
+    if (media) {
+      if (typeof media.removeEventListener === 'function') {
+        media.removeEventListener('change', onMediaChange);
+      } else if (typeof media.removeListener === 'function') {
+        media.removeListener(onMediaChange);
+      }
+    }
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+    observer?.disconnect();
+    observer = null;
+    if (activeListenerCleanup === cleanup) {
+      activeListenerCleanup = null;
+    }
+  };
+
+  activeListenerCleanup = cleanup;
   syncTheme();
+  return cleanup;
 }

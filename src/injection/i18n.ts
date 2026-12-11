@@ -1,3 +1,9 @@
+import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup
+} from './dom-hub';
 import { LOCALES, type LocalePackage } from './locales';
 import { agGlobal } from './types';
 
@@ -86,25 +92,22 @@ export function restoreAllTranslations(root: Element | null = document.body): vo
         rec.lastVal = rec.origRaw;
       }
     }
-    const attrEls = root.querySelectorAll(
-      '[data-ag-orig-title], [data-ag-orig-placeholder], [data-ag-orig-aria-label]'
-    );
+    const attrEls = root.querySelectorAll('[data-ag-orig-title], [data-ag-orig-placeholder]');
     for (let i = 0; i < attrEls.length; i++) {
       const el = attrEls[i];
       const origTitle = el.getAttribute('data-ag-orig-title');
       if (origTitle !== null) {
-        el.setAttribute('title', origTitle);
-        el.setAttribute('data-ag-orig-title-last', origTitle);
+        if (el.getAttribute('title') !== origTitle) el.setAttribute('title', origTitle);
+        if (el.getAttribute('data-ag-orig-title-last') !== origTitle) {
+          el.setAttribute('data-ag-orig-title-last', origTitle);
+        }
       }
       const origPlaceholder = el.getAttribute('data-ag-orig-placeholder');
       if (origPlaceholder !== null) {
-        el.setAttribute('placeholder', origPlaceholder);
-        el.setAttribute('data-ag-orig-placeholder-last', origPlaceholder);
-      }
-      const origAria = el.getAttribute('data-ag-orig-aria-label');
-      if (origAria !== null) {
-        el.setAttribute('aria-label', origAria);
-        el.setAttribute('data-ag-orig-aria-label-last', origAria);
+        if (el.getAttribute('placeholder') !== origPlaceholder) el.setAttribute('placeholder', origPlaceholder);
+        if (el.getAttribute('data-ag-orig-placeholder-last') !== origPlaceholder) {
+          el.setAttribute('data-ag-orig-placeholder-last', origPlaceholder);
+        }
       }
     }
   } catch {
@@ -261,11 +264,14 @@ export function initI18n(
       : typeof dict[trimmed] === 'string'
         ? dict[trimmed]
         : null;
+    const lastAttr = `${origDataAttr}-last`;
     if (typeof nextVal === 'string') {
       if (savedOrig === null) {
         el.setAttribute(origDataAttr, origVal);
       }
-      el.setAttribute(`${origDataAttr}-last`, nextVal);
+      if (el.getAttribute(lastAttr) !== nextVal) {
+        el.setAttribute(lastAttr, nextVal);
+      }
       if (cur !== nextVal) {
         el.setAttribute(attrName, nextVal);
       }
@@ -273,8 +279,19 @@ export function initI18n(
       if (cur !== savedOrig) {
         el.setAttribute(attrName, savedOrig);
       }
-      el.setAttribute(`${origDataAttr}-last`, savedOrig);
+      if (el.getAttribute(lastAttr) !== savedOrig) {
+        el.setAttribute(lastAttr, savedOrig);
+      }
     }
+  }
+
+  function hasTranslatableAttr(el: Element): boolean {
+    return (
+      el.hasAttribute('title') ||
+      el.hasAttribute('placeholder') ||
+      el.hasAttribute('data-ag-orig-title') ||
+      el.hasAttribute('data-ag-orig-placeholder')
+    );
   }
 
   function translateElementAttrs(el: Element): void {
@@ -286,10 +303,10 @@ export function initI18n(
     acceptNode(node: Node): number {
       if (node.nodeType === Node.ELEMENT_NODE) {
         const el = node as Element;
-        if (el.matches(excludeSelector)) {
+        if (el.getAttribute('data-ag-no-i18n') === 'true' || el.matches(excludeSelector)) {
           return NodeFilter.FILTER_REJECT;
         }
-        if (el.hasAttribute('title') || el.hasAttribute('placeholder')) {
+        if (hasTranslatableAttr(el)) {
           translateElementAttrs(el);
         }
         return NodeFilter.FILTER_SKIP;
@@ -311,23 +328,7 @@ export function initI18n(
     const rootEl = root as Element;
     if (isExcludedElement(rootEl)) return;
 
-    // 显式批量刷新所有已知被翻译过或含有待翻译属性的元素，确保无层级遗漏
-    try {
-      const attrEls = rootEl.querySelectorAll(
-        '[title], [placeholder], [data-ag-orig-title], [data-ag-orig-placeholder]'
-      );
-      for (let i = 0; i < attrEls.length; i++) {
-        const el = attrEls[i];
-        if (!isExcludedElement(el)) {
-          translateElementAttrs(el);
-        }
-      }
-    } catch {}
-
-    if (
-      rootEl.hasAttribute('title') ||
-      rootEl.hasAttribute('placeholder')
-    ) {
+    if (hasTranslatableAttr(rootEl)) {
       translateElementAttrs(rootEl);
     }
 
@@ -340,18 +341,8 @@ export function initI18n(
   scanAndTranslate(document.body || document.documentElement);
 
   const dirtyRoots = new Set<Node>();
-  let pending = false;
-  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
-
-  let rafId: number | null = null;
 
   function flushTranslations(): void {
-    pending = false;
-    rafId = null;
-    if (fallbackTimer) {
-      clearTimeout(fallbackTimer);
-      fallbackTimer = null;
-    }
     if (dirtyRoots.size === 0) return;
 
     const roots = Array.from(dirtyRoots);
@@ -387,70 +378,67 @@ export function initI18n(
     }
   }
 
-  function scheduleFlush(): void {
-    if (pending) return;
-    pending = true;
-    rafId = requestAnimationFrame(flushTranslations);
-    fallbackTimer = setTimeout(flushTranslations, 80);
-  }
+  const flushScheduler = createRafScheduler(flushTranslations, 80);
 
-  agGlobal.__ag_i18n_cleanup = () => {
-    if (fallbackTimer) {
-      clearTimeout(fallbackTimer);
-      fallbackTimer = null;
-    }
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
+  const cleanupI18n = () => {
+    unregisterCleanup('i18n');
+    flushScheduler.cancel();
     dirtyRoots.clear();
-    pending = false;
+    if (agGlobal.__ag_i18n_observer) {
+      try {
+        agGlobal.__ag_i18n_observer.disconnect();
+      } catch {}
+      agGlobal.__ag_i18n_observer = null;
+    }
   };
 
-  agGlobal.__ag_i18n_observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.type === 'characterData') {
-        const t = m.target as Text;
-        if (t.parentElement && !isExcludedElement(t.parentElement)) {
-          dirtyRoots.add(t);
-        }
-      } else if (m.type === 'attributes') {
-        const el = m.target;
-        if (el instanceof Element && !isExcludedElement(el)) {
-          try {
-            translateElementAttrs(el);
-          } catch {}
-        }
-      } else if (m.type === 'childList' && m.addedNodes.length > 0) {
-        if (m.target instanceof Element && isExcludedElement(m.target)) {
-          continue;
-        }
-        for (let j = 0; j < m.addedNodes.length; j++) {
-          const n = m.addedNodes[j];
-          if (n.nodeType === Node.ELEMENT_NODE) {
-            if (!isExcludedElement(n as Element)) {
-              dirtyRoots.add(n);
+  agGlobal.__ag_i18n_cleanup = cleanupI18n;
+  registerCleanup('i18n', cleanupI18n);
+
+  if (document.body || document.documentElement) {
+    agGlobal.__ag_i18n_observer = subscribeBodyMutations(
+      (mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'characterData') {
+            const t = m.target as Text;
+            if (t.parentElement && !isExcludedElement(t.parentElement)) {
+              dirtyRoots.add(t);
             }
-          } else if (n.nodeType === Node.TEXT_NODE) {
-            dirtyRoots.add(n);
+          } else if (m.type === 'attributes') {
+            const el = m.target;
+            if (el instanceof Element && !isExcludedElement(el)) {
+              try {
+                translateElementAttrs(el);
+              } catch {}
+            }
+          } else if (m.type === 'childList' && m.addedNodes.length > 0) {
+            if (m.target instanceof Element && isExcludedElement(m.target)) {
+              continue;
+            }
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              const n = m.addedNodes[j];
+              if (n.nodeType === Node.ELEMENT_NODE) {
+                if (!isExcludedElement(n as Element)) {
+                  dirtyRoots.add(n);
+                }
+              } else if (n.nodeType === Node.TEXT_NODE) {
+                dirtyRoots.add(n);
+              }
+            }
           }
         }
+        if (dirtyRoots.size > 0) {
+          flushScheduler.schedule();
+        }
+      },
+      {
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['title', 'placeholder'],
+        filterOwn: false
       }
-    }
-    if (dirtyRoots.size > 0) {
-      scheduleFlush();
-    }
-  });
-
-  const targetNode = document.body || document.documentElement;
-  if (targetNode) {
-    agGlobal.__ag_i18n_observer.observe(targetNode, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ['title', 'placeholder']
-    });
+    );
   }
 
   return dict;

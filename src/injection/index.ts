@@ -1,16 +1,31 @@
 import { initHostAccountBridge } from './account-bar';
-import { initActivitySummary, uninstallActivitySummary } from './activity-summary';
+import { initActivitySummary } from './activity-summary';
+import { runAllCleanups } from './dom-hub';
 import { setupExperiments } from './experiments';
 import { installHealers } from './healer';
+import { invalidateHostRuntimeCache } from './host-bridge';
 import { initI18n, restoreAllTranslations } from './i18n';
 import { getLocalePackage } from './locales';
 import { initMetricsCapsule } from './metrics-pill';
-import { initOverviewContext, uninstallOverviewContext } from './overview-context';
-import { initOverviewWorkspace, uninstallOverviewWorkspace } from './overview-workspace';
-import { initSessionMention, uninstallSessionMention } from './session-mention';
+import { initOverviewContext } from './overview-context';
+import { initOverviewWorkspace } from './overview-workspace';
+import { initSessionMention } from './session-mention';
 import { initThemePresetSync } from './theme-preset';
-import { initTitlebarQuickActions, uninstallTitlebarQuickActions } from './titlebar-actions';
+import { initTitlebarQuickActions } from './titlebar-actions';
 import { agGlobal } from './types';
+
+function injectStyleTag(id: string, cssText: string): void {
+  const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
+  let style = document.getElementById(id) as HTMLStyleElement | null;
+  if (!style) {
+    style = document.createElement('style');
+    style.id = id;
+    headTarget?.appendChild(style);
+  }
+  if (style.textContent !== cssText) {
+    style.textContent = cssText;
+  }
+}
 
 function applyThemeVars(varsObj: Record<string, string>): void {
   const prevKeys = Array.isArray(agGlobal.__ag_applied_theme_vars) ? agGlobal.__ag_applied_theme_vars : [];
@@ -44,7 +59,20 @@ function applyThemeVars(varsObj: Record<string, string>): void {
   agGlobal.__ag_applied_theme_vars = nextKeys;
 }
 
+function applyBaseTheme(
+  boot: NonNullable<typeof agGlobal.__AG_BOOT_PAYLOAD__>
+): { themeVars: Record<string, string>; syncPreset: () => void } {
+  injectStyleTag('ag-custom-fonts', boot.cssText || '');
+  const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
+  applyThemeVars(themeVars);
+  const syncPreset = initThemePresetSync(boot.presets, boot.themeMode);
+  return { themeVars, syncPreset };
+}
+
 function uninstallRuntime(patchVersion: string): void {
+  runAllCleanups();
+  invalidateHostRuntimeCache();
+
   document.getElementById('ag-custom-fonts')?.remove();
   document.getElementById('antigravity-user-custom-style')?.remove();
   document.getElementById('ag-live-metrics-pill')?.remove();
@@ -54,35 +82,6 @@ function uninstallRuntime(patchVersion: string): void {
   document.getElementById('ag-native-context-panel')?.remove();
   document.querySelector('button[data-testid="context-usage-indicator"]')?.removeAttribute('data-ag-ctx-tone');
   document.getElementById('ag-live-metrics-tooltip')?.remove();
-
-  if (agGlobal.__ag_i18n_observer) {
-    try {
-      agGlobal.__ag_i18n_observer.disconnect();
-    } catch {}
-    agGlobal.__ag_i18n_observer = null;
-  }
-  if (agGlobal.__ag_sidebar_selection_observer) {
-    try {
-      agGlobal.__ag_sidebar_selection_observer.disconnect();
-    } catch {}
-    agGlobal.__ag_sidebar_selection_observer = null;
-  }
-  if (agGlobal.__ag_metrics_dom_observer) {
-    try {
-      agGlobal.__ag_metrics_dom_observer.disconnect();
-    } catch {}
-    agGlobal.__ag_metrics_dom_observer = null;
-  }
-  if (agGlobal.__ag_metrics_route_watcher) {
-    clearInterval(agGlobal.__ag_metrics_route_watcher);
-    agGlobal.__ag_metrics_route_watcher = null;
-  }
-
-  uninstallActivitySummary();
-  uninstallOverviewWorkspace();
-  uninstallOverviewContext();
-  uninstallTitlebarQuickActions();
-  uninstallSessionMention();
 
   applyThemeVars({});
   const root = document.documentElement;
@@ -121,25 +120,14 @@ function mountThemeOnlyForSubframe(boot: NonNullable<typeof agGlobal.__AG_BOOT_P
   const apply = () => {
     const patchVersion = boot.version || '0.1.0';
     if (boot.enabled === false) {
+      runAllCleanups();
       document.getElementById('ag-custom-fonts')?.remove();
       document.getElementById('antigravity-user-custom-style')?.remove();
       applyThemeVars({});
       agGlobal.__ag_patch_version = `${patchVersion}-disabled`;
       return;
     }
-    const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
-    let style = document.getElementById('ag-custom-fonts') as HTMLStyleElement | null;
-    if (!style) {
-      style = document.createElement('style');
-      style.id = 'ag-custom-fonts';
-      headTarget?.appendChild(style);
-    }
-    if (style.textContent !== (boot.cssText || '')) {
-      style.textContent = boot.cssText || '';
-    }
-    const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
-    applyThemeVars(themeVars);
-    initThemePresetSync(boot.presets, boot.themeMode);
+    applyBaseTheme(boot);
     agGlobal.__ag_patch_version = patchVersion;
   };
 
@@ -182,36 +170,15 @@ function bootstrap(): void {
     const modules = boot.modules;
     const presetsCfg = boot.presets;
     const selectors = boot.selectors;
-    const themeVars = boot.themeVars && typeof boot.themeVars === 'object' ? boot.themeVars : {};
 
-    // 2. 注入主题 CSS 与用户自定义 CSS
-    const headTarget = document.head || document.getElementsByTagName('head')[0] || document.documentElement;
-    let style = document.getElementById('ag-custom-fonts') as HTMLStyleElement | null;
-    if (!style) {
-      style = document.createElement('style');
-      style.id = 'ag-custom-fonts';
-      headTarget?.appendChild(style);
-    }
-    if (style.textContent !== (boot.cssText || '')) {
-      style.textContent = boot.cssText || '';
-    }
+    const { themeVars, syncPreset } = applyBaseTheme(boot);
 
     const customCssText = boot.customCss || '';
-    let userStyle = document.getElementById('antigravity-user-custom-style') as HTMLStyleElement | null;
     if (modules.customCss && customCssText.trim()) {
-      if (!userStyle) {
-        userStyle = document.createElement('style');
-        userStyle.id = 'antigravity-user-custom-style';
-        headTarget?.appendChild(userStyle);
-      }
-      if (userStyle.textContent !== customCssText) {
-        userStyle.textContent = customCssText;
-      }
+      injectStyleTag('antigravity-user-custom-style', customCssText);
     } else {
-      userStyle?.remove();
+      document.getElementById('antigravity-user-custom-style')?.remove();
     }
-
-    applyThemeVars(themeVars);
 
     const root = document.documentElement;
     root.setAttribute('data-ag-wax-seal', modules.composerWaxSeal === false ? 'off' : 'on');
@@ -223,11 +190,7 @@ function bootstrap(): void {
       (/Win/i.test(navigator.platform || '') ? 'win32' : /Mac/i.test(navigator.platform || '') ? 'darwin' : 'linux');
     root.setAttribute('data-ag-os', detectedOs);
 
-    // 3. 安装死锁与快捷键修复器
     installHealers(modules.deadlockHealer !== false, detectedOs);
-
-    // 4. 预设状态联动
-    const syncPreset = initThemePresetSync(presetsCfg, boot.themeMode);
     agGlobal.__ag_patch_version = patchVersion;
 
     // 5. 解析当前语言包

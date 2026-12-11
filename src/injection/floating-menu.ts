@@ -1,3 +1,5 @@
+import { positionAnchoredSurface } from './dom-hub';
+
 export const FLOATING_MENU_BACKDROP_ID = 'ag-floating-menu-backdrop';
 
 export interface FloatingMenuOptions {
@@ -55,48 +57,6 @@ export function closeFloatingMenu(restoreFocus = false): void {
   if (restoreFocus && current.trigger.isConnected) {
     current.trigger.focus({ preventScroll: true });
   }
-}
-
-function positionMenu(
-  panel: HTMLElement,
-  trigger: HTMLElement,
-  align: 'start' | 'end' | 'match-width',
-  minWidth: number,
-  maxWidth: number
-): void {
-  const rect = trigger.getBoundingClientRect();
-  const gap = 6;
-  const margin = 8;
-
-  if (align === 'match-width') {
-    const targetW = Math.min(maxWidth, Math.max(minWidth, Math.round(rect.width)));
-    panel.style.width = `${targetW}px`;
-  } else {
-    panel.style.minWidth = `${minWidth}px`;
-    panel.style.maxWidth = `${maxWidth}px`;
-  }
-
-  const panelRect = panel.getBoundingClientRect();
-  const width = panelRect.width || minWidth;
-  const height = panelRect.height || 140;
-
-  let left = rect.left;
-  if (align === 'end') {
-    left = rect.right - width;
-  }
-  left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
-
-  const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
-  const spaceAbove = rect.top - gap - margin;
-  let top = rect.bottom + gap;
-  if (height > spaceBelow && spaceAbove > spaceBelow) {
-    top = Math.max(margin, rect.top - gap - height);
-  } else if (top + height > window.innerHeight - margin) {
-    top = Math.max(margin, window.innerHeight - height - margin);
-  }
-
-  panel.style.top = `${Math.round(top)}px`;
-  panel.style.left = `${Math.round(left)}px`;
 }
 
 export function openFloatingMenu(opts: FloatingMenuOptions): void {
@@ -213,13 +173,15 @@ export function openFloatingMenu(opts: FloatingMenuOptions): void {
   document.body.appendChild(backdrop);
   document.body.appendChild(panel);
 
-  positionMenu(
-    panel,
-    opts.trigger,
-    opts.align ?? 'start',
-    opts.minWidth ?? 188,
-    opts.maxWidth ?? 280
-  );
+  positionAnchoredSurface(panel, opts.trigger, {
+    align: opts.align ?? 'start',
+    preferredPlacement: 'bottom',
+    gap: 6,
+    margin: 8,
+    minWidth: opts.minWidth ?? 188,
+    maxWidth: opts.maxWidth ?? 280,
+    fallbackHeight: 140
+  });
 
   opts.trigger.setAttribute('aria-expanded', 'true');
   opts.trigger.classList.add('is-open', 'is-menu-open');

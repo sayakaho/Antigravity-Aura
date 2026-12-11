@@ -8,11 +8,6 @@
 export const PANEL_BASE_KEYS = {
   "* Client-side toggle only. Backend routing & independent API key rely on server-side entitlements and may not be functional.": "* Client-side toggle only. Backend routing & independent API key rely on server-side entitlements and may not be functional.",
   "* Client-side toggles only. Feature availability depends on Google server-side support.": "* Client-side toggles only. Feature availability depends on Google server-side support.",
-  "14px": "14px",
-  "15px": "15px",
-  "16px": "16px",
-  "17px": "17px",
-  "18px": "18px",
   "Absolute Collinear": "Absolute Collinear",
   "Activate Cloud Development Environment container and terminal integration.": "Activate Cloud Development Environment container and terminal integration.",
   "Active color scheme when the system is in dark appearance.": "Active color scheme when the system is in dark appearance.",

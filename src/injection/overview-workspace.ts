@@ -1,6 +1,13 @@
 import { escapeHtml } from '../shared/format';
 import type { AuraConfig } from '../types';
 import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type Disconnectable
+} from './dom-hub';
+import {
   closeFloatingMenu,
   isFloatingMenuOpen,
   openFloatingMenu
@@ -430,21 +437,14 @@ export function renderOverviewWorkspaceSection(): void {
   section.innerHTML = buildOverviewWorkspaceHtml(items, wsState.language);
 }
 
-let wsRafId: number | null = null;
+const wsScheduler = createRafScheduler(() => {
+  maybeAutoOpenOverviewPanel();
+  renderOverviewWorkspaceSection();
+  ensureWorkspaceStoreSubscription();
+}, 25);
 
 function scheduleWorkspaceRender(): void {
-  if (wsRafId !== null) return;
-  const run = () => {
-    wsRafId = null;
-    maybeAutoOpenOverviewPanel();
-    renderOverviewWorkspaceSection();
-    ensureWorkspaceStoreSubscription();
-  };
-  if (typeof requestAnimationFrame === 'function') {
-    wsRafId = requestAnimationFrame(run);
-  } else {
-    wsRafId = setTimeout(run, 25) as unknown as number;
-  }
+  wsScheduler.schedule();
 }
 
 function ensureWorkspaceStoreSubscription(): void {
@@ -590,20 +590,10 @@ export function initOverviewWorkspace(
 
   document.addEventListener('click', onClick, true);
 
-  let observer: MutationObserver | null = null;
+  let observer: Disconnectable | null = null;
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    observer = new MutationObserver((mutations) => {
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
-        const target = m.target as Element | null;
-        if (
-          target?.closest?.(
-            `#${OVERVIEW_WORKSPACE_SECTION_ID}, #${OVERVIEW_WS_MENU_ID}, #ag-floating-menu-backdrop, #ag-overview-context-section, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill`
-          )
-        ) {
-          continue;
-        }
+    observer = subscribeBodyMutations(
+      () => {
         const urlCid = extractUrlCascadeId();
         if (
           document.getElementById(OVERVIEW_WORKSPACE_SECTION_ID) ||
@@ -612,18 +602,13 @@ export function initOverviewWorkspace(
         ) {
           scheduleWorkspaceRender();
         }
-        return;
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+      },
+      { childList: true, filterOwn: true, ignoreProse: true }
+    );
   }
 
   agGlobal.__ag_overview_workspace_cleanup = () => {
-    if (wsRafId !== null) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(wsRafId);
-      else clearTimeout(wsRafId);
-      wsRafId = null;
-    }
+    wsScheduler.cancel();
     if (wsState.storeUnsubscribe) {
       try {
         wsState.storeUnsubscribe();
@@ -637,12 +622,14 @@ export function initOverviewWorkspace(
     document.removeEventListener('click', onClick, true);
   };
 
+  registerCleanup('overview-workspace', uninstallOverviewWorkspace);
   maybeAutoOpenOverviewPanel();
   renderOverviewWorkspaceSection();
   ensureWorkspaceStoreSubscription();
 }
 
 export function uninstallOverviewWorkspace(): void {
+  unregisterCleanup('overview-workspace');
   if (agGlobal.__ag_overview_workspace_cleanup) {
     try {
       agGlobal.__ag_overview_workspace_cleanup();

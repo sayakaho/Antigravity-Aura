@@ -1,3 +1,11 @@
+import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type RafScheduler
+} from './dom-hub';
+import { findReactFiber } from './host-bridge';
 import { getLocalePackage, type LocalePackage } from './locales';
 import { agGlobal } from './types';
 
@@ -104,9 +112,7 @@ export function extractActivityCountsFromSegment(segment: unknown): ActivityCoun
 
 export function findSegmentFromButton(btn: HTMLElement): unknown | null {
   try {
-    const fiberKey = Object.keys(btn).find((k) => k.startsWith('__reactFiber$'));
-    if (!fiberKey) return null;
-    let curr: Record<string, unknown> | undefined = (btn as unknown as Record<string, Record<string, unknown>>)[fiberKey];
+    let curr: Record<string, unknown> | undefined = findReactFiber(btn);
     for (let i = 0; i < 20 && curr; i++) {
       const p = curr.memoizedProps as { segment?: unknown } | undefined;
       if (p?.segment) {
@@ -152,19 +158,15 @@ export function updateButtonSummary(btn: HTMLElement, localeOrPkg?: LocalePackag
 }
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let rafId: number | null = null;
+let summaryScheduler: RafScheduler | null = null;
 
 function cancelScheduledUpdate(): void {
   if (debounceTimer !== null) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
   }
-  if (rafId !== null) {
-    if (typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = null;
-  }
+  summaryScheduler?.cancel();
+  summaryScheduler = null;
 }
 
 export function initActivitySummary(enabled: boolean, localeOrPkg?: LocalePackage | string | null): void {
@@ -177,25 +179,19 @@ export function initActivitySummary(enabled: boolean, localeOrPkg?: LocalePackag
     btns.forEach((b) => updateButtonSummary(b as HTMLElement, pkg));
   };
 
+  summaryScheduler = createRafScheduler(updateAll);
   updateAll();
 
   const scheduleUpdate = () => {
     if (debounceTimer !== null) return;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
-      if (typeof requestAnimationFrame === 'function') {
-        rafId = requestAnimationFrame(() => {
-          rafId = null;
-          updateAll();
-        });
-      } else {
-        updateAll();
-      }
+      summaryScheduler?.schedule();
     }, 120);
   };
 
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    const observer = new MutationObserver((mutations) => {
+    agGlobal.__ag_activity_summary_observer = subscribeBodyMutations((mutations) => {
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
         if (m.addedNodes.length === 0) continue;
@@ -213,17 +209,13 @@ export function initActivitySummary(enabled: boolean, localeOrPkg?: LocalePackag
         }
       }
     });
-
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true
-    });
-
-    agGlobal.__ag_activity_summary_observer = observer;
   }
+
+  registerCleanup('activity-summary', uninstallActivitySummary);
 }
 
 export function uninstallActivitySummary(): void {
+  unregisterCleanup('activity-summary');
   cancelScheduledUpdate();
   if (agGlobal.__ag_activity_summary_observer) {
     try {

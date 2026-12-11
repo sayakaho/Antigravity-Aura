@@ -6,7 +6,16 @@
  *    or falls back to an identically styled top-layer popover when the host closes its menu.
  */
 
+import { escapeHtml } from '../shared/format';
 import type { AuraConfig } from '../types';
+import {
+  createRafScheduler,
+  positionAnchoredSurface,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type Disconnectable
+} from './dom-hub';
 import { getLocalePackage, type SessionMentionMessages } from './locales';
 import { agGlobal } from './types';
 
@@ -60,15 +69,6 @@ const AT_ONLY_RE = /(?:^|[\s\u00A0])(@[^\s\n]*)$/i;
 
 const CHAT_ICON_SVG =
   '<svg class="ag-cc-item-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 3.5A1.5 1.5 0 0 1 4.5 2h7A1.5 1.5 0 0 1 13 3.5v6A1.5 1.5 0 0 1 11.5 11H6.6L3.5 13.7V11A1.5 1.5 0 0 1 3 9.5v-6Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>';
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 
 function sanitizeMentionLabel(raw: string): string {
   const cleaned = raw
@@ -159,24 +159,28 @@ export function splitMentionTextSegments(rawText: string): MentionTextSegment[] 
   return segments;
 }
 
+function matchesWorkspaceHint(
+  item: { projectPath: string; projectName: string },
+  cleanHint: string
+): boolean {
+  if (!cleanHint) return false;
+  const pName = item.projectName.toLowerCase();
+  const pPath = item.projectPath.toLowerCase();
+  return Boolean(
+    (pName && (pName === cleanHint || pName.includes(cleanHint) || cleanHint.includes(pName))) ||
+      (pPath && (pPath.endsWith(`/${cleanHint}`) || pPath.includes(`/${cleanHint}/`) || pPath.includes(cleanHint)))
+  );
+}
+
 export function sortSessionsByWorkspace<
   T extends { projectPath: string; projectName: string; updatedTs: number }
 >(items: T[], activeWorkspaceHint: string): T[] {
   const hint = activeWorkspaceHint.trim().toLowerCase();
   if (!hint) return [...items].sort((a, b) => b.updatedTs - a.updatedTs);
 
-  const matchesHint = (item: T): boolean => {
-    const pName = item.projectName.toLowerCase();
-    const pPath = item.projectPath.toLowerCase();
-    return Boolean(
-      (pName && (pName === hint || pName.includes(hint) || hint.includes(pName))) ||
-        (pPath && (pPath.endsWith(`/${hint}`) || pPath.includes(`/${hint}/`) || pPath.includes(hint)))
-    );
-  };
-
   return [...items].sort((a, b) => {
-    const aMatch = matchesHint(a) ? 1 : 0;
-    const bMatch = matchesHint(b) ? 1 : 0;
+    const aMatch = matchesWorkspaceHint(a, hint) ? 1 : 0;
+    const bMatch = matchesWorkspaceHint(b, hint) ? 1 : 0;
     if (aMatch !== bMatch) return bMatch - aMatch;
     return b.updatedTs - a.updatedTs;
   });
@@ -663,17 +667,6 @@ function insertLexicalMentionPill(target: ActiveCaretTarget, item: BridgeMention
   return inserted;
 }
 
-function isWorkspaceMatch(item: BridgeMentionItem, hint: string): boolean {
-  const cleanHint = hint.trim().toLowerCase();
-  if (!cleanHint) return false;
-  const pName = item.projectName.toLowerCase();
-  const pPath = item.projectPath.toLowerCase();
-  return Boolean(
-    (pName && (pName === cleanHint || pName.includes(cleanHint) || cleanHint.includes(pName))) ||
-      (pPath && (pPath.endsWith(`/${cleanHint}`) || pPath.includes(cleanHint)))
-  );
-}
-
 interface NativeMentionHost {
   popupRoot: HTMLElement;
   scrollHost: HTMLElement;
@@ -683,12 +676,10 @@ interface NativeMentionHost {
 function findNativeMentionHost(): NativeMentionHost | null {
   let popupRoot: HTMLElement | null = null;
 
-  // Prefer Antigravity's explicit mention menu portal container
   const explicitMenus = document.querySelectorAll<HTMLElement>('[data-mention-menu]');
   for (const el of explicitMenus) {
     if (el.id === POPOVER_ID || el.closest?.(`#${POPOVER_ID}`)) continue;
-    const r = el.getBoundingClientRect();
-    if (r.width >= 150 && r.height >= 20) {
+    if (el.offsetWidth >= 150 && el.offsetHeight >= 20) {
       popupRoot = el;
       break;
     }
@@ -696,43 +687,20 @@ function findNativeMentionHost(): NativeMentionHost | null {
 
   if (!popupRoot) {
     const box = document.querySelector(COMPOSER_BOX_SELECTOR) as HTMLElement | null;
-    if (!box) return null;
-    const card =
-      (box.querySelector('.surface-composer-card') as HTMLElement | null) || box;
-    const cardRect = card.getBoundingClientRect();
-    if (cardRect.width <= 0 || cardRect.height <= 0) return null;
-
-    const roots = [box, box.parentElement, box.parentElement?.parentElement, document.body].filter(
-      Boolean
-    ) as HTMLElement[];
-
-    for (const root of roots) {
-      const candidates = root.querySelectorAll<HTMLElement>('div');
-      for (const el of candidates) {
-        if (el === box || el === card || el.id === POPOVER_ID) continue;
-        if (el.closest?.(`#${POPOVER_ID}`) || el.querySelector('[contenteditable="true"]')) continue;
-        const r = el.getBoundingClientRect();
-        if (r.width < Math.max(200, cardRect.width - 64) || r.height < 36) continue;
-        if (r.bottom > cardRect.top + 16 || r.bottom < cardRect.top - 64) continue;
-        if (Math.abs(r.left - cardRect.left) > 48) continue;
-        if (Math.abs(r.width - cardRect.width) > 64) continue;
-
-        const txt = el.textContent || '';
-        if (!/esc|to exit|Browse|Conversation|Files|Rules|Plugins|对话|文件|退出|浏览|规则|插件/i.test(txt)) {
-          continue;
-        }
-
-        if (!popupRoot || el.contains(popupRoot)) {
-          popupRoot = el;
-        }
+    const scopeRoot = box?.parentElement ?? box;
+    if (scopeRoot) {
+      const semanticHost = scopeRoot.querySelector<HTMLElement>(
+        `[role="listbox"]:not(#${POPOVER_ID} *), [data-testid="menu-category-row"]`
+      );
+      const container = semanticHost?.closest<HTMLElement>('[role="dialog"], [role="listbox"], [data-radix-popper-content-wrapper]') ?? semanticHost?.parentElement ?? null;
+      if (container && container.id !== POPOVER_ID && !container.closest?.(`#${POPOVER_ID}`) && !container.querySelector('[contenteditable="true"]')) {
+        popupRoot = container;
       }
-      if (popupRoot) break;
     }
   }
 
   if (!popupRoot) return null;
 
-  // Unwrap structural wrappers only before reaching a scrollable or option-list container
   let layoutRoot: HTMLElement = popupRoot;
   for (let depth = 0; depth < 2; depth++) {
     const style = window.getComputedStyle(layoutRoot);
@@ -742,13 +710,12 @@ function findNativeMentionHost(): NativeMentionHost | null {
     }
     const onlyChild = layoutRoot.firstElementChild;
     if (onlyChild.matches('[role="option"], [data-testid="menu-category-row"]')) break;
-    if (onlyChild.getBoundingClientRect().height < popupRoot.getBoundingClientRect().height - 20) {
+    if (onlyChild.offsetHeight < popupRoot.offsetHeight - 20) {
       break;
     }
     layoutRoot = onlyChild;
   }
 
-  // Locate footer containing `esc` / `to exit`
   let footerEl: HTMLElement | null = null;
   for (const child of Array.from(layoutRoot.children) as HTMLElement[]) {
     if (child.getAttribute('role') === 'option') continue;
@@ -769,7 +736,6 @@ function findNativeMentionHost(): NativeMentionHost | null {
     }
   }
 
-  // If layoutRoot itself is already the scroll container (no sibling footer inside it), keep it as scrollHost
   let scrollHost: HTMLElement = layoutRoot;
   const layoutStyle = window.getComputedStyle(layoutRoot);
   if (layoutStyle.overflowY !== 'auto' && layoutStyle.overflowY !== 'scroll') {
@@ -857,7 +823,6 @@ export function initSessionMention(
   let fetchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let fetchSeq = 0;
   let activeHost: NativeMentionHost | null = null;
-  let rafSyncPending = false;
   let lastRenderKey = '';
   let browseFocusOrigin: 'prev' | 'next' | null = null;
 
@@ -905,29 +870,18 @@ export function initSessionMention(
       (document.querySelector(COMPOSER_BOX_SELECTOR) as HTMLElement | null);
     if (!card) return;
 
-    const rect = card.getBoundingClientRect();
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const width = Math.max(320, Math.min(Math.round(rect.width), vw - 16));
-    const left = Math.max(8, Math.min(Math.round(rect.left), vw - width - 8));
-
-    pop.style.width = `${width}px`;
-    pop.style.left = `${left}px`;
-
-    const spaceAbove = rect.top - 12;
-    const spaceBelow = vh - rect.bottom - 12;
-    const placeBelow = spaceAbove < 200 && spaceBelow > spaceAbove;
-
-    if (placeBelow) {
-      pop.style.top = `${Math.round(rect.bottom + 8)}px`;
-      pop.style.bottom = 'auto';
-      pop.style.maxHeight = `${Math.max(180, Math.min(360, Math.round(spaceBelow)))}px`;
-      pop.setAttribute('data-placement', 'bottom');
-    } else {
-      pop.style.top = 'auto';
-      pop.style.bottom = `${Math.max(8, Math.round(vh - rect.top + 8))}px`;
-      pop.style.maxHeight = `${Math.max(180, Math.min(360, Math.round(spaceAbove)))}px`;
-      pop.setAttribute('data-placement', 'top');
+    const pos = positionAnchoredSurface(pop, card, {
+      align: 'match-width',
+      preferredPlacement: 'top',
+      gap: 8,
+      margin: 8,
+      minWidth: 320,
+      useBottomAnchor: true,
+      maxHeightBounds: { min: 180, max: 360 },
+      flipThreshold: 200
+    });
+    if (pos) {
+      pop.setAttribute('data-placement', pos.placement);
     }
   };
 
@@ -1209,11 +1163,12 @@ export function initSessionMention(
     if (items.length === 0) {
       return `<div class="ag-cc-empty">${escapeHtml(msgs.emptyText)}</div>`;
     }
+    const cleanHint = workspaceHint.trim().toLowerCase();
     return `<ul class="ag-cc-list" role="listbox" aria-label="${escapeHtml(msgs.headerTitle)}">
       ${items
         .map((item, idx) => {
           const selected = idx === activeIndex;
-          const matchedWs = isWorkspaceMatch(item, workspaceHint);
+          const matchedWs = matchesWorkspaceHint(item, cleanHint);
           const relTime = formatMentionRelativeTime(item.updatedTs, item.updatedAt);
           const previewText = item.snippet
             ? item.snippet
@@ -1248,7 +1203,52 @@ export function initSessionMention(
     </ul>`;
   };
 
+  const delegatedListContainers = new WeakSet<HTMLElement>();
+
+  const ensureListDelegation = (rootEl: HTMLElement): void => {
+    if (delegatedListContainers.has(rootEl)) return;
+    delegatedListContainers.add(rootEl);
+
+    rootEl.addEventListener('mousedown', (e) => {
+      if (mode !== 'list' || e.button !== 0) return;
+      const target = e.target as Element | null;
+      const rowEl = target?.closest?.<HTMLElement>('[data-ag-cc-idx]');
+      if (!rowEl || !rootEl.contains(rowEl)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      suppressNextWindowClick();
+      const idx = Number(rowEl.getAttribute('data-ag-cc-idx'));
+      if (!Number.isFinite(idx) || !items[idx]) return;
+      if (target?.closest?.('[data-ag-cc-send]')) {
+        openComposeFor(items[idx]);
+        return;
+      }
+      selectAndInsert(items[idx]);
+    });
+
+    rootEl.addEventListener('click', (e) => {
+      if (mode !== 'list') return;
+      const rowEl = (e.target as Element | null)?.closest?.<HTMLElement>('[data-ag-cc-idx]');
+      if (!rowEl || !rootEl.contains(rowEl)) return;
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    rootEl.addEventListener('mouseover', (e) => {
+      if (mode !== 'list') return;
+      const rowEl = (e.target as Element | null)?.closest?.<HTMLElement>('[data-ag-cc-idx]');
+      if (!rowEl || !rootEl.contains(rowEl)) return;
+      const idx = Number(rowEl.getAttribute('data-ag-cc-idx'));
+      if (Number.isFinite(idx) && idx !== activeIndex) {
+        activeIndex = idx;
+        syncActiveRowClass(rootEl);
+      }
+    });
+  };
+
   const bindRenderedContainerEvents = (rootEl: HTMLElement): void => {
+    ensureListDelegation(rootEl);
+
     if (mode === 'compose') {
       const backBtn = rootEl.querySelector('[data-ag-cc-action="back"]') as HTMLButtonElement | null;
       backBtn?.addEventListener('click', () => {
@@ -1320,35 +1320,6 @@ export function initSessionMention(
 
     const activeRow = rootEl.querySelector('.ag-cc-item.is-active') as HTMLElement | null;
     activeRow?.scrollIntoView?.({ block: 'nearest' });
-
-    rootEl.querySelectorAll<HTMLElement>('[data-ag-cc-idx]').forEach((rowEl) => {
-      rowEl.addEventListener('mousedown', (e) => {
-        if (e.button !== 0) return;
-        e.preventDefault();
-        e.stopPropagation();
-        suppressNextWindowClick();
-        const target = e.target as Element | null;
-        const sendBtn = target?.closest?.('[data-ag-cc-send]') as HTMLElement | null;
-        const idx = Number(rowEl.getAttribute('data-ag-cc-idx'));
-        if (!Number.isFinite(idx) || !items[idx]) return;
-        if (sendBtn) {
-          openComposeFor(items[idx]);
-          return;
-        }
-        selectAndInsert(items[idx]);
-      });
-      rowEl.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-      rowEl.addEventListener('mouseenter', () => {
-        const idx = Number(rowEl.getAttribute('data-ag-cc-idx'));
-        if (Number.isFinite(idx) && idx !== activeIndex) {
-          activeIndex = idx;
-          syncActiveRowClass(rootEl);
-        }
-      });
-    });
   };
 
   const syncActiveRowClass = (rootEl: HTMLElement): void => {
@@ -1805,7 +1776,12 @@ export function initSessionMention(
     renderedMsgEntries.clear();
   };
 
-  const renderMessageMentionPills = (): void => {
+  const MSG_EXCLUDE_SELECTOR =
+    `code, pre, kbd, script, style, textarea, input, select, button, a, svg, ` +
+    `[contenteditable="true"], [data-sidebar-row-id], [data-mention-menu], .agy-layout-vars, ` +
+    `#antigravity\\.agentSidePanelInputBox, #${POPOVER_ID}, .${EMBEDDED_CLASS}, [${MSG_PILL_ATTR}]`;
+
+  const renderMessageMentionPills = (dirtyNodes?: Iterable<Node>): void => {
     if (!document.body) return;
 
     for (const [textNode, entry] of Array.from(renderedMsgEntries.entries())) {
@@ -1817,24 +1793,37 @@ export function initSessionMention(
       }
     }
 
-    const excludeSelector =
-      `code, pre, kbd, script, style, textarea, input, select, button, a, svg, ` +
-      `[contenteditable="true"], [data-sidebar-row-id], [data-mention-menu], .agy-layout-vars, ` +
-      `#antigravity\\.agentSidePanelInputBox, #${POPOVER_ID}, .${EMBEDDED_CLASS}, [${MSG_PILL_ATTR}]`;
-
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     const matches: Array<{ textNode: Text; segments: MentionTextSegment[] }> = [];
-    let current = walker.nextNode();
-    while (current) {
-      const tn = current as Text;
-      current = walker.nextNode();
+    const seenTexts = new Set<Text>();
+
+    const inspectTextNode = (tn: Text): void => {
+      if (!tn.isConnected || seenTexts.has(tn) || renderedMsgEntries.has(tn)) return;
       const val = tn.nodeValue;
-      if (!val || !val.includes('@cc[')) continue;
-      if (renderedMsgEntries.has(tn)) continue;
-      if (tn.parentElement?.closest?.(excludeSelector)) continue;
+      if (!val || !val.includes('@cc[')) return;
+      if (tn.parentElement?.closest?.(MSG_EXCLUDE_SELECTOR)) return;
       const segments = splitMentionTextSegments(val);
       if (segments.some((s) => s.type === 'mention')) {
+        seenTexts.add(tn);
         matches.push({ textNode: tn, segments });
+      }
+    };
+
+    const roots = dirtyNodes ? Array.from(dirtyNodes) : [document.body];
+    for (const root of roots) {
+      if (!root || !root.isConnected) continue;
+      if (root.nodeType === Node.TEXT_NODE) {
+        inspectTextNode(root as Text);
+        continue;
+      }
+      if (root.nodeType !== Node.ELEMENT_NODE) continue;
+      const el = root as Element;
+      if (el.closest?.(MSG_EXCLUDE_SELECTOR)) continue;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let current = walker.nextNode();
+      while (current) {
+        const tn = current as Text;
+        current = walker.nextNode();
+        inspectTextNode(tn);
       }
     }
 
@@ -1853,39 +1842,57 @@ export function initSessionMention(
     }
   };
 
-  // Re-sync cleanly when React mounts/unmounts the native `@` popup container
-  const domObserver = new MutationObserver((mutations) => {
-    const onlySelf = mutations.every((m) => {
-      if (m.type === 'characterData' && renderedMsgEntries.has(m.target as Text)) {
-        return true;
-      }
-      const targetEl =
-        m.target.nodeType === Node.ELEMENT_NODE
-          ? (m.target as Element)
-          : (m.target as ChildNode).parentElement;
-      return Boolean(
-        targetEl?.closest?.(
-          `#${POPOVER_ID}, .${EMBEDDED_CLASS}, [${BROWSE_ITEM_ATTR}], [${FOOTER_HINT_ATTR}], [${MSG_PILL_ATTR}]`
-        )
-      );
-    });
-    if (onlySelf) return;
+  const dirtyMessageNodes = new Set<Node>();
+  let needsSurfaceSync = false;
 
-    if (rafSyncPending) return;
-    rafSyncPending = true;
-    requestAnimationFrame(() => {
-      rafSyncPending = false;
+  const mentionScheduler = createRafScheduler(() => {
+    const batch = dirtyMessageNodes.size > 0 ? Array.from(dirtyMessageNodes) : null;
+    dirtyMessageNodes.clear();
+    const shouldSyncSurface = needsSurfaceSync;
+    needsSurfaceSync = false;
+
+    if (batch) {
+      renderMessageMentionPills(batch);
+    }
+    if (shouldSyncSurface) {
       stampDecoratedMentionPills();
-      renderMessageMentionPills();
       if (isOpen && mode === 'list') {
         renderActiveSurface();
       } else if (!isOpen) {
         ensureBrowseEntry();
       }
-    });
+    }
   });
+
+  let domSubscription: Disconnectable | null = null;
   if (document.body) {
-    domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    domSubscription = subscribeBodyMutations(
+      (mutations) => {
+        let relevant = false;
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m.type === 'characterData') {
+            const tn = m.target as Text;
+            if (renderedMsgEntries.has(tn)) continue;
+            dirtyMessageNodes.add(tn);
+            if (tn.parentElement?.closest?.(COMPOSER_EDITOR_SELECTOR)) {
+              needsSurfaceSync = true;
+            }
+            relevant = true;
+          } else if (m.type === 'childList') {
+            needsSurfaceSync = true;
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              dirtyMessageNodes.add(m.addedNodes[j]);
+            }
+            relevant = true;
+          }
+        }
+        if (relevant) {
+          mentionScheduler.schedule();
+        }
+      },
+      { childList: true, characterData: true, filterOwn: true }
+    );
     stampDecoratedMentionPills();
     renderMessageMentionPills();
   }
@@ -1900,6 +1907,9 @@ export function initSessionMention(
   installBridgeResponseDispatcher();
 
   const cleanup = (): void => {
+    unregisterCleanup('session-mention');
+    mentionScheduler.cancel();
+    dirtyMessageNodes.clear();
     for (const [, entry] of pendingBridgeRequests) {
       clearTimeout(entry.timer);
     }
@@ -1907,7 +1917,8 @@ export function initSessionMention(
     closePopover(false);
     removeBrowseEntry();
     restoreMessageMentionPills();
-    domObserver.disconnect();
+    domSubscription?.disconnect();
+    domSubscription = null;
     document.removeEventListener('input', onInput, true);
     window.removeEventListener('keydown', onKeyDown, true);
     document.removeEventListener('pointerdown', onPointerDown, true);
@@ -1918,6 +1929,7 @@ export function initSessionMention(
   };
 
   agGlobal.__ag_session_mention_cleanup = cleanup;
+  registerCleanup('session-mention', uninstallSessionMention);
   return cleanup;
 }
 

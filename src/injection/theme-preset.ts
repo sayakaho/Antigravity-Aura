@@ -1,5 +1,13 @@
 import { normalizeDarkPreset, normalizeLightPreset } from '../shared/config-schema';
 import type { PresetConfig } from '../types';
+import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type Disconnectable,
+  type RafScheduler
+} from './dom-hub';
 import { agGlobal } from './types';
 
 // 防止 Antigravity 从 localStorage 读取非原生预设名后触发主题白屏
@@ -68,6 +76,42 @@ function broadcastThemeToSidecars(scheme: 'light' | 'dark', preset: string, forc
   }
 }
 
+let themeCleanupHandles: {
+  mediaQuery?: MediaQueryList;
+  onMediaChange?: () => void;
+  themeObserver?: MutationObserver;
+  themeScheduler?: RafScheduler;
+  sidecarSub?: Disconnectable;
+  sidecarTimer?: ReturnType<typeof setTimeout> | null;
+} | null = null;
+
+export function uninstallThemePresetSync(): void {
+  unregisterCleanup('theme-preset');
+  const h = themeCleanupHandles;
+  themeCleanupHandles = null;
+  if (h) {
+    if (h.mediaQuery && h.onMediaChange) {
+      try {
+        h.mediaQuery.removeEventListener('change', h.onMediaChange);
+      } catch {}
+    }
+    h.themeScheduler?.cancel();
+    try {
+      h.themeObserver?.disconnect();
+    } catch {}
+    try {
+      h.sidecarSub?.disconnect();
+    } catch {}
+    if (h.sidecarTimer) {
+      clearTimeout(h.sidecarTimer);
+    }
+  }
+  agGlobal.__ag_theme_media_listener_installed = false;
+  agGlobal.__ag_theme_observer_installed = false;
+  agGlobal.__ag_sidecar_mount_observer_installed = false;
+  lastBroadcastKey = '';
+}
+
 export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string): () => void {
   const normalizedLightDefault = normalizeLightPreset(presetsCfg.light, 'high-contrast');
 
@@ -75,9 +119,7 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
     agGlobal.__ag_last_boot_preset = normalizedLightDefault;
     try {
       Storage.prototype.setItem.call(localStorage, 'theme-color-flavor', normalizedLightDefault);
-    } catch {
-      // Ignore storage write restriction
-    }
+    } catch {}
   }
 
   const syncDualThemePreset = () => {
@@ -97,8 +139,12 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
         'claude-dark'
       );
 
-      html.setAttribute('data-ag-light-preset', activeLightPreset);
-      html.setAttribute('data-ag-dark-preset', activeDarkPreset);
+      if (html.getAttribute('data-ag-light-preset') !== activeLightPreset) {
+        html.setAttribute('data-ag-light-preset', activeLightPreset);
+      }
+      if (html.getAttribute('data-ag-dark-preset') !== activeDarkPreset) {
+        html.setAttribute('data-ag-dark-preset', activeDarkPreset);
+      }
 
       const targetPreset = scheme === 'dark' ? activeDarkPreset : activeLightPreset;
       if (html.getAttribute('data-ag-preset') !== targetPreset) {
@@ -106,13 +152,15 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
       }
 
       broadcastThemeToSidecars(scheme, targetPreset);
-    } catch {
-      // Avoid crashing host DOM mutations
-    }
+    } catch {}
   };
 
   agGlobal.__ag_sync_preset_fn = syncDualThemePreset;
   agGlobal.__ag_sync_color_scheme_fn = syncDualThemePreset;
+
+  if (!themeCleanupHandles) {
+    themeCleanupHandles = {};
+  }
 
   if (!agGlobal.__ag_theme_media_listener_installed && window.matchMedia) {
     agGlobal.__ag_theme_media_listener_installed = true;
@@ -121,30 +169,22 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
       const onMediaChange = () => agGlobal.__ag_sync_color_scheme_fn?.();
       if (typeof media.addEventListener === 'function') {
         media.addEventListener('change', onMediaChange);
+        themeCleanupHandles.mediaQuery = media;
+        themeCleanupHandles.onMediaChange = onMediaChange;
       }
-    } catch {
-      // Ignore unsupported matchMedia
-    }
+    } catch {}
   }
 
-  if (!agGlobal.__ag_theme_observer_installed) {
+  if (!agGlobal.__ag_theme_observer_installed && typeof MutationObserver !== 'undefined') {
     agGlobal.__ag_theme_observer_installed = true;
     try {
-      let themeRaf: number | null = null;
+      const themeScheduler = createRafScheduler(() => {
+        agGlobal.__ag_sync_color_scheme_fn?.();
+      });
       const themeObserver = new MutationObserver((mutations) => {
         for (const m of mutations) {
           if (m.type === 'attributes' && (m.attributeName === 'style' || m.attributeName === 'class')) {
-            if (themeRaf === null) {
-              const run = () => {
-                themeRaf = null;
-                agGlobal.__ag_sync_color_scheme_fn?.();
-              };
-              if (typeof requestAnimationFrame === 'function') {
-                themeRaf = requestAnimationFrame(run);
-              } else {
-                themeRaf = setTimeout(run, 16) as unknown as number;
-              }
-            }
+            themeScheduler.schedule();
             break;
           }
         }
@@ -159,37 +199,42 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
           attributeFilter: ['class', 'style']
         });
       }
-    } catch {
-      // Ignore observer setup failures
-    }
+      themeCleanupHandles.themeObserver = themeObserver;
+      themeCleanupHandles.themeScheduler = themeScheduler;
+    } catch {}
   }
 
   if (!agGlobal.__ag_sidecar_mount_observer_installed && document.body) {
     agGlobal.__ag_sidecar_mount_observer_installed = true;
     try {
-      const sidecarObserver = new MutationObserver((mutations) => {
-        for (const m of mutations) {
-          for (let j = 0; j < m.addedNodes.length; j++) {
-            const node = m.addedNodes[j];
-            if (
-              node instanceof Element &&
-              (node.tagName === 'IFRAME' ||
-                (typeof (node as HTMLElement).getElementsByTagName === 'function' &&
-                  (node as HTMLElement).getElementsByTagName('iframe').length > 0))
-            ) {
-              setTimeout(() => {
-                lastBroadcastKey = '';
-                agGlobal.__ag_sync_color_scheme_fn?.();
-              }, 50);
-              return;
+      themeCleanupHandles.sidecarSub = subscribeBodyMutations(
+        (mutations) => {
+          for (const m of mutations) {
+            for (let j = 0; j < m.addedNodes.length; j++) {
+              const node = m.addedNodes[j];
+              if (
+                node instanceof Element &&
+                (node.tagName === 'IFRAME' ||
+                  (typeof (node as HTMLElement).getElementsByTagName === 'function' &&
+                    (node as HTMLElement).getElementsByTagName('iframe').length > 0))
+              ) {
+                if (themeCleanupHandles?.sidecarTimer) {
+                  clearTimeout(themeCleanupHandles.sidecarTimer);
+                }
+                const timer = setTimeout(() => {
+                  if (themeCleanupHandles) themeCleanupHandles.sidecarTimer = null;
+                  lastBroadcastKey = '';
+                  agGlobal.__ag_sync_color_scheme_fn?.();
+                }, 50);
+                if (themeCleanupHandles) themeCleanupHandles.sidecarTimer = timer;
+                return;
+              }
             }
           }
-        }
-      });
-      sidecarObserver.observe(document.body, { childList: true, subtree: true });
-    } catch {
-      // Ignore observer setup failures
-    }
+        },
+        { childList: true, filterOwn: true, ignoreProse: true }
+      );
+    } catch {}
   }
 
   if (!agGlobal.__ag_preset_hook_installed) {
@@ -222,13 +267,11 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
           key === 'theme-color-flavor'
         ) {
           setTimeout(() => {
-            agGlobal.__ag_sync_preset_fn?.();
             agGlobal.__ag_sync_color_scheme_fn?.();
           }, 50);
         }
       };
 
-      // 联动防御：宿主基于 window.nativeStorage (kod) 读取 theme-preset 时防止非原生预设名白屏
       const winNativeStorage = (agGlobal as unknown as { nativeStorage?: {
         getItems?: () => Promise<Record<string, string>> | Record<string, string>;
         updateItems?: (items: Record<string, string | null>) => Promise<void> | void;
@@ -247,11 +290,10 @@ export function initThemePresetSync(presetsCfg: PresetConfig, themeMode?: string
           return copy;
         };
       }
-    } catch {
-      // Ignore storage hook restrictions
-    }
+    } catch {}
   }
 
+  registerCleanup('theme-preset', uninstallThemePresetSync);
   syncDualThemePreset();
   return syncDualThemePreset;
 }

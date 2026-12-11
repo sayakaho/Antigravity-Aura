@@ -10,13 +10,19 @@ import {
   resolveAccountPlanPresentation,
   sortAccountsForDisplay
 } from '../shared/account-display';
-import { formatCompactNumber } from '../shared/format';
+import { escapeHtml, formatCompactNumber } from '../shared/format';
 import type {
   AccountClientSource,
   AccountItemDTO,
   AccountQuotaDTO,
   AccountsVaultPayload
 } from '../types';
+import {
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup
+} from './dom-hub';
+import { findReactFiber } from './host-bridge';
 
 export type {
   AccountClientSource,
@@ -52,15 +58,6 @@ function getAvatarBackground(email: string): string {
   }
   const idx = Math.abs(hash) % AVATAR_PALETTES.length;
   return AVATAR_PALETTES[idx];
-}
-
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function deriveDisplayName(email: string): string {
@@ -177,10 +174,9 @@ export function extractUserStatus(): ExtractedUserProfile | null {
       document.body;
     if (!candidate) return null;
 
-    const key = Object.keys(candidate).find((k) => k.startsWith('__reactFiber'));
-    if (!key) return null;
+    let fiber = findReactFiber(candidate);
+    if (!fiber) return null;
 
-    let fiber = (candidate as any)[key];
     let depth = 0;
     while (fiber && depth < 25) {
       let s = fiber.memoizedState;
@@ -1046,6 +1042,46 @@ export function mountSidebarAccountButton(signal = getOrCreateBridgeAbortSignal(
 /**
  * Global receiver called by Sidecar via CDP Runtime.evaluate
  */
+export function uninstallHostAccountBridge(): void {
+  unregisterCleanup('account-bar');
+  const win = window as any;
+  try {
+    win.__ag_account_abort_ctrl?.abort();
+  } catch {}
+  win.__ag_account_abort_ctrl = null;
+  boundElementsThisLifecycle = new WeakSet<EventTarget>();
+
+  if (win.__ag_account_probe_interval) {
+    clearInterval(win.__ag_account_probe_interval);
+    win.__ag_account_probe_interval = null;
+  }
+  if (win.__ag_account_bar_observer) {
+    try {
+      win.__ag_account_bar_observer.disconnect();
+    } catch {}
+    win.__ag_account_bar_observer = null;
+  }
+  if (win.__ag_account_bar_mount_timer) {
+    clearTimeout(win.__ag_account_bar_mount_timer);
+    win.__ag_account_bar_mount_timer = null;
+  }
+  isPopoverOpen = false;
+  isSwitching = false;
+
+  if (typeof document !== 'undefined') {
+    document.getElementById('ag-sidebar-account-btn')?.remove();
+    document.getElementById('ag-gaccount-popover')?.remove();
+    const settingsBtn = document.querySelector('[data-testid="settings-button"]') as HTMLButtonElement | null;
+    if (settingsBtn) {
+      const settingsLabel = settingsBtn.querySelector('span.truncate') as HTMLElement | null;
+      if (settingsLabel) settingsLabel.style.display = '';
+      settingsBtn.style.cssText = '';
+      const parent = settingsBtn.parentElement;
+      if (parent) parent.style.cssText = '';
+    }
+  }
+}
+
 export function initHostAccountBridge(platform = 'darwin'): void {
   runtimePlatform = platform;
   const signal = resetBridgeAbortController();
@@ -1096,13 +1132,11 @@ export function initHostAccountBridge(platform = 'darwin'): void {
 
   mountSidebarAccountButton(signal);
 
-  // Periodic subtle probe to catch profile changes / dynamic login transitions
   win.__ag_account_probe_interval = setInterval(() => {
     if (typeof document !== 'undefined' && document.hidden) return;
     probeAndSyncProfile();
   }, 4000);
 
-  // Watch for sidebar DOM changes (e.g. navigation / React re-renders) with debounce
   const scheduleMountCheck = () => {
     if (document.getElementById('ag-sidebar-account-btn')?.isConnected) return;
     if (win.__ag_account_bar_mount_timer) return;
@@ -1117,23 +1151,15 @@ export function initHostAccountBridge(platform = 'darwin'): void {
     }, 150);
   };
 
-  const settingsEl = document.querySelector('[data-testid="settings-button"]');
-  const observerTarget =
-    settingsEl?.closest?.('aside') ||
-    settingsEl?.parentElement?.parentElement ||
-    document.querySelector('aside') ||
-    document.body;
-  if (observerTarget && typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver((mutations) => {
-      if (document.getElementById('ag-sidebar-account-btn')?.isConnected) return;
-      for (let i = 0; i < mutations.length; i++) {
-        if (mutations[i].addedNodes.length > 0 || mutations[i].removedNodes.length > 0) {
-          scheduleMountCheck();
-          return;
-        }
-      }
-    });
-    observer.observe(observerTarget, { childList: true, subtree: true });
-    win.__ag_account_bar_observer = observer;
+  if (typeof MutationObserver !== 'undefined' && document.body) {
+    win.__ag_account_bar_observer = subscribeBodyMutations(
+      () => {
+        if (document.getElementById('ag-sidebar-account-btn')?.isConnected) return;
+        scheduleMountCheck();
+      },
+      { childList: true, filterOwn: true, ignoreProse: true }
+    );
   }
+
+  registerCleanup('account-bar', uninstallHostAccountBridge);
 }

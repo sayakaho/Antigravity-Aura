@@ -13,6 +13,14 @@ import type {
   ContextCategoryKey,
   LiveMetricsPayload
 } from '../types';
+import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type RafScheduler
+} from './dom-hub';
+import { extractActiveCascadeId, isInLeftSidebar } from './host-bridge';
 import { readOriginalElementText } from './i18n';
 import { agGlobal } from './types';
 
@@ -140,27 +148,10 @@ function getOrCreateState() {
   return agGlobal.__ag_overview_ctx_state;
 }
 
-function extractCurrentCascadeId(): string {
-  try {
-    const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
-    const cid = selected?.getAttribute('data-cascade-id');
-    if (cid && /^[0-9a-f-]{36}$/i.test(cid)) return cid;
-    const q = new URLSearchParams(window.location.search).get('cascadeId');
-    if (q && /^[0-9a-f-]{36}$/i.test(q)) return q;
-    const m = window.location.pathname.match(/\/c\/([0-9a-f-]{36})/i);
-    if (m) return m[1];
-  } catch {}
-  return agGlobal.__ag_watched_cascade_id || '';
-}
-
-function isInLeftAside(el: Element): boolean {
-  return (el.tagName || '').toUpperCase() === 'ASIDE' || Boolean(el.closest?.('aside'));
-}
-
 export function findOverviewScrollContainer(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="overview-panel"]'));
-  const panel = panels.find((el) => !isInLeftAside(el));
+  const panel = panels.find((el) => !isInLeftSidebar(el));
   if (!panel) return null;
 
   const scrollBody = panel.querySelector<HTMLElement>('div.overflow-y-auto');
@@ -551,7 +542,7 @@ export function renderOverviewContextSection(payload?: LiveMetricsPayload | null
   if (!container) return;
 
   const activeMetrics = payload !== undefined ? payload : (agGlobal.__ag_last_metrics ?? null);
-  const currentCid = extractCurrentCascadeId();
+  const currentCid = extractActiveCascadeId();
   const validMetrics =
     activeMetrics &&
     activeMetrics.hasData &&
@@ -860,7 +851,7 @@ function bindSectionInteractions(): void {
   };
 }
 
-let rafId: number | null = null;
+let ctxScheduler: RafScheduler | null = null;
 
 export function initOverviewContext(
   enabled: boolean,
@@ -875,53 +866,29 @@ export function initOverviewContext(
   bindSectionInteractions();
   renderOverviewContextSection();
 
-  const scheduleRender = () => {
-    if (rafId !== null) return;
-    if (typeof requestAnimationFrame === 'function') {
-      rafId = requestAnimationFrame(() => {
-        rafId = null;
-        renderOverviewContextSection();
-      });
-    } else {
-      rafId = setTimeout(() => {
-        rafId = null;
-        renderOverviewContextSection();
-      }, 30) as unknown as number;
-    }
-  };
+  ctxScheduler = createRafScheduler(() => renderOverviewContextSection(), 30);
 
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    const observer = new MutationObserver((mutations) => {
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        if (m.addedNodes.length === 0 && m.removedNodes.length === 0) continue;
-        const target = m.target as Element | null;
-        if (target?.closest?.(`#${OVERVIEW_CONTEXT_SECTION_ID}, #ag-overview-workspace-section, .prose, .markdown, [contenteditable="true"], #ag-live-metrics-pill, #ag-context-pending-pill, #ag-native-context-pct, #ag-native-context-panel`)) {
-          continue;
-        }
+    agGlobal.__ag_overview_context_observer = subscribeBodyMutations(
+      () => {
         if (
           document.getElementById(OVERVIEW_CONTEXT_SECTION_ID) ||
           document.querySelector('[data-testid="overview-panel"]')
         ) {
-          scheduleRender();
+          ctxScheduler?.schedule();
         }
-        return;
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    agGlobal.__ag_overview_context_observer = observer;
+      },
+      { childList: true, filterOwn: true, ignoreProse: true }
+    );
   }
+
+  registerCleanup('overview-context', uninstallOverviewContext);
 }
 
 export function uninstallOverviewContext(): void {
-  if (rafId !== null) {
-    if (typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    } else {
-      clearTimeout(rafId);
-    }
-    rafId = null;
-  }
+  unregisterCleanup('overview-context');
+  ctxScheduler?.cancel();
+  ctxScheduler = null;
   if (agGlobal.__ag_overview_context_observer) {
     try {
       agGlobal.__ag_overview_context_observer.disconnect();

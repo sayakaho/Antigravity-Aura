@@ -45,9 +45,10 @@ export interface AuraGlobals {
   __ag_applied_theme_vars?: string[];
   __ag_last_boot_preset?: string;
   __ag_orig_text_map?: WeakMap<Text, OrigTextRecord>;
-  __ag_i18n_observer?: MutationObserver | null;
+  __ag_i18n_observer?: { disconnect: () => void } | null;
   __ag_i18n_cleanup?: (() => void) | null;
   __ag_i18n_dict?: Record<string, string>;
+  __ag_cleanup_registry?: Map<string, () => void>;
   __ag_settings_click_fn?: ((e: Event) => void) | null;
   __ag_settings_guard_installed?: boolean;
   __ag_zoom_keydown_fn?: ((e: KeyboardEvent) => void) | null;
@@ -59,7 +60,7 @@ export interface AuraGlobals {
   __ag_sidecar_mount_observer_installed?: boolean;
   __ag_preset_hook_installed?: boolean;
   __ag_ensure_metrics_pill_fn?: ((forceLayout?: boolean) => HTMLElement | null) | null;
-  __ag_check_route_fn?: (() => void) | null;
+  __ag_check_route_fn?: ((explicitCid?: string) => void) | null;
   __ag_hide_metrics_tooltip_fn?: ((restoreFocus?: boolean) => void) | null;
   __ag_metrics_route_watcher?: ReturnType<typeof setInterval> | null;
   __ag_history_hook_installed?: boolean;
@@ -72,12 +73,10 @@ export interface AuraGlobals {
     selectors: SelectorsConfig;
     language?: AuraConfig['language'];
   };
-  __ag_metrics_ro?: ResizeObserver | null;
-  __ag_pill_resize_observer?: ResizeObserver | null;
-  __ag_sidebar_selection_observer?: MutationObserver | null;
-  __ag_metrics_dom_observer?: MutationObserver | null;
-  __ag_activity_summary_observer?: MutationObserver | null;
-  __ag_overview_context_observer?: MutationObserver | null;
+  __ag_sidebar_selection_observer?: { disconnect: () => void } | null;
+  __ag_metrics_dom_observer?: { disconnect: () => void } | null;
+  __ag_activity_summary_observer?: { disconnect: () => void } | null;
+  __ag_overview_context_observer?: { disconnect: () => void } | null;
   __ag_overview_context_cleanup?: (() => void) | null;
   __ag_overview_ctx_state?: {
     enabled: boolean;
@@ -112,7 +111,6 @@ export interface AuraGlobals {
   __ag_native_storage_hooked?: boolean;
   __ag_native_storage_wrapped?: WeakSet<object>;
   __ag_active_advanced_flags?: Record<string, boolean>;
-  __ag_active_env_override?: Record<string, unknown> | null;
   __APP_CONFIG__?: {
     productName?: string;
     csrfToken?: string;

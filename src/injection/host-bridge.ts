@@ -82,22 +82,51 @@ export interface WorkspaceDisplayItem {
 const UUID_RE = /^[0-9a-f-]{36}$/i;
 const PATH_CASCADE_RE = /\/c\/([0-9a-f-]{36})/i;
 const AUX_PANE_ENTRYPOINT_NUMERIC = 1;
+const RUNTIME_CACHE_TTL_MS = 2000;
 
-function getReactFiber(el: Element | null): any {
+export function isInLeftSidebar(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  return (el.tagName || '').toUpperCase() === 'ASIDE' || Boolean(el.closest?.('aside'));
+}
+
+export function findReactFiber(el: Element | null): any {
   if (!el) return null;
   const record = el as unknown as Record<string, unknown>;
   for (const key of Object.keys(record)) {
-    if (key.startsWith('__reactFiber$')) {
+    if (key.startsWith('__reactFiber')) {
       return record[key];
     }
   }
   return null;
 }
 
+let cachedRuntime: HostRuntime | null = null;
+let cachedAnchor: Element | null = null;
+let cachedDoc: Document | null = null;
+let cachedRuntimeAt = 0;
+
+export function invalidateHostRuntimeCache(): void {
+  cachedRuntime = null;
+  cachedAnchor = null;
+  cachedDoc = null;
+  cachedRuntimeAt = 0;
+}
+
 /** 从宿主 React Fiber 树中只读定位 Redux store、FeatureManager、Router 与 Plugins 上下文。 */
 export function findHostRuntime(): HostRuntime {
   if (typeof document === 'undefined') {
     return { store: null, featureManager: null, router: null, pluginsContext: null };
+  }
+
+  const now = Date.now();
+  if (
+    cachedRuntime &&
+    cachedDoc === document &&
+    cachedRuntime.store &&
+    cachedAnchor?.isConnected &&
+    now - cachedRuntimeAt < RUNTIME_CACHE_TTL_MS
+  ) {
+    return cachedRuntime;
   }
 
   const anchors = [
@@ -111,9 +140,10 @@ export function findHostRuntime(): HostRuntime {
   let featureManager: HostFeatureManager | null = null;
   let router: HostRouter | null = null;
   let pluginsContext: HostPluginsContext | null = null;
+  let matchedAnchor: Element | null = null;
 
   for (const anchor of anchors) {
-    let fiber = getReactFiber(anchor);
+    let fiber = findReactFiber(anchor);
     let steps = 0;
     while (fiber && steps < 220) {
       steps++;
@@ -121,6 +151,7 @@ export function findHostRuntime(): HostRuntime {
       if (val && typeof val === 'object') {
         if (!store && val.store && typeof val.store.getState === 'function' && typeof val.store.dispatch === 'function') {
           store = val.store as HostReduxStore;
+          if (!matchedAnchor) matchedAnchor = anchor;
         }
         if (!featureManager && typeof val.get === 'function' && val.getCache && val.runtimeEnvironment) {
           featureManager = val as HostFeatureManager;
@@ -143,7 +174,14 @@ export function findHostRuntime(): HostRuntime {
     if (store && featureManager && router && pluginsContext) break;
   }
 
-  return { store, featureManager, router, pluginsContext };
+  const runtime: HostRuntime = { store, featureManager, router, pluginsContext };
+  if (store && matchedAnchor) {
+    cachedRuntime = runtime;
+    cachedAnchor = matchedAnchor;
+    cachedDoc = document;
+    cachedRuntimeAt = now;
+  }
+  return runtime;
 }
 
 export function extractUrlCascadeId(): string {
@@ -158,16 +196,19 @@ export function extractUrlCascadeId(): string {
   return '';
 }
 
-export function extractActiveCascadeId(): string {
+export function extractActiveCascadeId(opts?: { fallbackWatched?: boolean }): string {
   const fromUrl = extractUrlCascadeId();
   if (fromUrl) return fromUrl;
-  if (typeof document === 'undefined') return agGlobal.__ag_watched_cascade_id || '';
+  const fallbackWatched = opts?.fallbackWatched !== false;
+  if (typeof document === 'undefined') {
+    return fallbackWatched ? agGlobal.__ag_watched_cascade_id || '' : '';
+  }
   try {
     const selected = document.querySelector('[data-testid="conversation-row-sidebar"][data-selected="true"]');
     const rowCid = selected?.getAttribute('data-cascade-id') || '';
     if (UUID_RE.test(rowCid)) return rowCid;
   } catch {}
-  return agGlobal.__ag_watched_cascade_id || '';
+  return fallbackWatched ? agGlobal.__ag_watched_cascade_id || '' : '';
 }
 
 export function extractActiveProjectId(store?: HostReduxStore | null): string {

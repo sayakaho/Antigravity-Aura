@@ -6,6 +6,13 @@ import {
 import { escapeHtml } from '../shared/format';
 import type { AuraConfig, TitlebarActionId, TitlebarQuickActionsConfig } from '../types';
 import {
+  createRafScheduler,
+  registerCleanup,
+  subscribeBodyMutations,
+  unregisterCleanup,
+  type Disconnectable
+} from './dom-hub';
+import {
   closeFloatingMenu,
   isFloatingMenuOpen,
   openFloatingMenu
@@ -324,24 +331,33 @@ function animateFlipReorder(
     return;
   }
   const items = Array.from(container.querySelectorAll<HTMLElement>('button[data-ag-toolbar-action]'));
-  const pendingAnims: Animation[] = [];
-
   for (const el of items) {
     if (typeof el.getAnimations === 'function') {
       el.getAnimations().forEach((a) => a.finish());
     }
+  }
+
+  const deltas: Array<{ el: HTMLElement; dx: number; dy: number }> = [];
+  for (const el of items) {
     const oldRect = el === draggedItem && releasedRect ? releasedRect : beforeRects.get(el);
     if (!oldRect) continue;
     const newRect = el.getBoundingClientRect();
     const dx = oldRect.left - newRect.left;
     const dy = oldRect.top - newRect.top;
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+    if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) {
+      deltas.push({ el, dx, dy });
+    }
+  }
+
+  const pendingAnims: Animation[] = [];
+  for (const { el, dx, dy } of deltas) {
     if (typeof el.animate === 'function') {
-      const anim = el.animate(
-        [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
-        { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+      pendingAnims.push(
+        el.animate(
+          [{ translate: `${dx}px ${dy}px` }, { translate: '0px 0px' }],
+          { duration: 180, easing: 'cubic-bezier(0.2, 0, 0, 1)' }
+        )
       );
-      pendingAnims.push(anim);
     }
   }
 
@@ -571,6 +587,18 @@ function buildToolbarButton(id: TitlebarActionId): HTMLButtonElement {
   return btn;
 }
 
+function setAttrIfChanged(el: Element, attr: string, value: string): void {
+  if (el.getAttribute(attr) !== value) {
+    el.setAttribute(attr, value);
+  }
+}
+
+function removeAttrIfPresent(el: Element, attr: string): void {
+  if (el.hasAttribute(attr)) {
+    el.removeAttribute(attr);
+  }
+}
+
 function syncToolbarButtonStates(container: HTMLElement): void {
   const t = getLocale(moduleState.language);
   const buttons = container.querySelectorAll<HTMLButtonElement>('button[data-ag-toolbar-action]');
@@ -579,27 +607,39 @@ function syncToolbarButtonStates(container: HTMLElement): void {
     const id = btn.getAttribute('data-ag-toolbar-action') as TitlebarActionId | null;
     if (!id) continue;
     const label = t.labels[id];
-    btn.setAttribute('aria-label', label);
+    setAttrIfChanged(btn, 'aria-label', label);
 
     if (id === 'plugins') {
       const pluginsOpen = isFloatingMenuOpen(TITLEBAR_PLUGINS_POPOVER_ID);
-      btn.setAttribute('aria-expanded', String(pluginsOpen));
+      setAttrIfChanged(btn, 'aria-expanded', String(pluginsOpen));
       btn.classList.toggle('is-open', pluginsOpen);
-      btn.removeAttribute('aria-disabled');
-      btn.title = `${label} (${t.dragHint})`;
+      removeAttrIfPresent(btn, 'aria-disabled');
+      const nextTitle = `${label} (${t.dragHint})`;
+      if (btn.title !== nextTitle) btn.title = nextTitle;
       continue;
     }
 
     const { active, disabled } = isActionActiveInSidePanel(id);
-    btn.setAttribute('aria-pressed', String(active));
+    setAttrIfChanged(btn, 'aria-pressed', String(active));
     if (disabled) {
-      btn.setAttribute('aria-disabled', 'true');
-      btn.title = t.sideQuestionDisabledHint;
+      setAttrIfChanged(btn, 'aria-disabled', 'true');
+      if (btn.title !== t.sideQuestionDisabledHint) btn.title = t.sideQuestionDisabledHint;
     } else {
-      btn.removeAttribute('aria-disabled');
-      btn.title = `${label} (${t.dragHint})`;
+      removeAttrIfPresent(btn, 'aria-disabled');
+      const nextTitle = `${label} (${t.dragHint})`;
+      if (btn.title !== nextTitle) btn.title = nextTitle;
     }
   }
+}
+
+interface DragGeometrySnapshot {
+  rtl: boolean;
+  containerLeft: number;
+  containerRight: number;
+  containerClientLeft: number;
+  containerScrollLeft: number;
+  draggedNext: HTMLButtonElement | null;
+  slots: Array<{ el: HTMLButtonElement; midpoint: number; rect: DOMRect }>;
 }
 
 let activeDrag: {
@@ -611,85 +651,97 @@ let activeDrag: {
   started: boolean;
   dropBeforeEl: HTMLButtonElement | null;
   isNoOp: boolean;
+  snapshot: DragGeometrySnapshot | null;
 } | null = null;
 
+function captureDragGeometrySnapshot(
+  container: HTMLElement,
+  draggedItem: HTMLButtonElement
+): DragGeometrySnapshot {
+  const rtl = getComputedStyle(container).direction === 'rtl';
+  const containerRect = container.getBoundingClientRect();
+  const siblings = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('button[data-ag-toolbar-action]')
+  );
+  const slots: DragGeometrySnapshot['slots'] = [];
+  for (const sib of siblings) {
+    if (sib === draggedItem) continue;
+    slots.push({
+      el: sib,
+      midpoint: sib.offsetLeft + sib.offsetWidth / 2,
+      rect: sib.getBoundingClientRect()
+    });
+  }
+  return {
+    rtl,
+    containerLeft: containerRect.left,
+    containerRight: containerRect.right,
+    containerClientLeft: container.clientLeft,
+    containerScrollLeft: container.scrollLeft,
+    draggedNext: draggedItem.nextElementSibling as HTMLButtonElement | null,
+    slots
+  };
+}
+
 function clearDropMarker(container: HTMLElement): void {
-  container.removeAttribute('data-drop');
+  removeAttrIfPresent(container, 'data-drop');
   container.style.removeProperty('--drop-x');
   container.style.removeProperty('--drop-y');
   container.style.removeProperty('--drop-h');
 }
 
-function computeDropTarget(
-  container: HTMLElement,
-  draggedItem: HTMLButtonElement,
+function computeDropTargetFromSnapshot(
+  snap: DragGeometrySnapshot,
   clientX: number
-): { beforeEl: HTMLButtonElement | null; isNoOp: boolean } {
-  const siblings = Array.from(
-    container.querySelectorAll<HTMLButtonElement>('button[data-ag-toolbar-action]')
-  );
-  const rtl = getComputedStyle(container).direction === 'rtl';
-  const containerRect = container.getBoundingClientRect();
-  const clampedX = Math.max(containerRect.left, Math.min(containerRect.right, clientX));
-  const pointerLocalX = clampedX - containerRect.left - container.clientLeft + container.scrollLeft;
+): { beforeEl: HTMLButtonElement | null; beforeIdx: number; isNoOp: boolean } {
+  const clampedX = Math.max(snap.containerLeft, Math.min(snap.containerRight, clientX));
+  const pointerLocalX = clampedX - snap.containerLeft - snap.containerClientLeft + snap.containerScrollLeft;
 
   let beforeEl: HTMLButtonElement | null = null;
-  for (const sib of siblings) {
-    if (sib === draggedItem) continue;
-    const midpoint = sib.offsetLeft + sib.offsetWidth / 2;
-    const matches = rtl ? pointerLocalX > midpoint : pointerLocalX < midpoint;
+  let beforeIdx = -1;
+  for (let i = 0; i < snap.slots.length; i++) {
+    const slot = snap.slots[i];
+    const matches = snap.rtl ? pointerLocalX > slot.midpoint : pointerLocalX < slot.midpoint;
     if (matches) {
-      beforeEl = sib;
+      beforeEl = slot.el;
+      beforeIdx = i;
       break;
     }
   }
 
-  const nextSibling = draggedItem.nextElementSibling as HTMLButtonElement | null;
-  const isNoOp = beforeEl === nextSibling;
-  return { beforeEl, isNoOp };
+  return { beforeEl, beforeIdx, isNoOp: beforeEl === snap.draggedNext };
 }
 
-function updateDropMarkerPosition(
+function updateDropMarkerFromSnapshot(
   container: HTMLElement,
-  draggedItem: HTMLButtonElement,
-  beforeEl: HTMLButtonElement | null,
+  snap: DragGeometrySnapshot,
+  beforeIdx: number,
   isNoOp: boolean
 ): void {
-  if (isNoOp) {
-    clearDropMarker(container);
-    return;
-  }
-  const siblings = Array.from(
-    container.querySelectorAll<HTMLButtonElement>('button[data-ag-toolbar-action]')
-  ).filter((el) => el !== draggedItem);
-  if (siblings.length === 0) {
+  if (isNoOp || snap.slots.length === 0) {
     clearDropMarker(container);
     return;
   }
 
-  const rtl = getComputedStyle(container).direction === 'rtl';
   let x = 0;
   let refRect: DOMRect;
 
-  if (beforeEl) {
-    const idx = siblings.indexOf(beforeEl);
-    const nextRect = beforeEl.getBoundingClientRect();
+  if (beforeIdx >= 0) {
+    const nextRect = snap.slots[beforeIdx].rect;
     refRect = nextRect;
-    const prevEl = idx > 0 ? siblings[idx - 1] : null;
-    if (prevEl) {
-      const prevRect = prevEl.getBoundingClientRect();
-      x = rtl ? (nextRect.right + prevRect.left) / 2 : (prevRect.right + nextRect.left) / 2;
+    if (beforeIdx > 0) {
+      const prevRect = snap.slots[beforeIdx - 1].rect;
+      x = snap.rtl ? (nextRect.right + prevRect.left) / 2 : (prevRect.right + nextRect.left) / 2;
     } else {
-      x = rtl ? nextRect.right + 2 : nextRect.left - 2;
+      x = snap.rtl ? nextRect.right + 2 : nextRect.left - 2;
     }
   } else {
-    const lastEl = siblings[siblings.length - 1];
-    const lastRect = lastEl.getBoundingClientRect();
+    const lastRect = snap.slots[snap.slots.length - 1].rect;
     refRect = lastRect;
-    x = rtl ? lastRect.left - 2 : lastRect.right + 2;
+    x = snap.rtl ? lastRect.left - 2 : lastRect.right + 2;
   }
 
-  container.setAttribute('data-drop', 'true');
+  setAttrIfChanged(container, 'data-drop', 'true');
   container.style.setProperty('--drop-x', `${Math.round(x)}px`);
   container.style.setProperty('--drop-y', `${Math.round(refRect.top + 3)}px`);
   container.style.setProperty('--drop-h', `${Math.round(Math.max(18, refRect.height - 6))}px`);
@@ -812,7 +864,8 @@ function attachToolbarContainerListeners(container: HTMLElement): void {
       startX: e.clientX,
       started: false,
       dropBeforeEl: btn.nextElementSibling as HTMLButtonElement | null,
-      isNoOp: true
+      isNoOp: true,
+      snapshot: null
     };
   });
 
@@ -1033,21 +1086,21 @@ export function syncMoreMenuSwitches(): void {
   }
 }
 
-let rafHandle: number | null = null;
+const toolbarSyncScheduler = createRafScheduler(() => {
+  renderTitlebarQuickActions();
+  syncMoreMenuSwitches();
+  ensureStoreSubscription();
+}, 20);
+
+const storeStateSyncScheduler = createRafScheduler(() => {
+  const container = document.getElementById(TITLEBAR_ACTIONS_CONTAINER_ID);
+  if (container && !activeDrag?.started) {
+    syncToolbarButtonStates(container);
+  }
+}, 20);
 
 function scheduleSync(): void {
-  if (rafHandle !== null) return;
-  const run = () => {
-    rafHandle = null;
-    renderTitlebarQuickActions();
-    syncMoreMenuSwitches();
-    ensureStoreSubscription();
-  };
-  if (typeof requestAnimationFrame === 'function') {
-    rafHandle = requestAnimationFrame(run);
-  } else {
-    rafHandle = setTimeout(run, 20) as unknown as number;
-  }
+  toolbarSyncScheduler.schedule();
 }
 
 function ensureStoreSubscription(): void {
@@ -1055,10 +1108,7 @@ function ensureStoreSubscription(): void {
   const { store } = findHostRuntime();
   if (!store?.subscribe) return;
   moduleState.storeUnsubscribe = store.subscribe(() => {
-    const container = document.getElementById(TITLEBAR_ACTIONS_CONTAINER_ID);
-    if (container && !activeDrag?.started) {
-      syncToolbarButtonStates(container);
-    }
+    storeStateSyncScheduler.schedule();
   });
 }
 
@@ -1113,6 +1163,7 @@ export function initTitlebarQuickActions(
       if (Math.abs(dx) < DRAG_THRESHOLD_PX) return;
       drag.started = true;
       closePluginsPopover(false);
+      drag.snapshot = captureDragGeometrySnapshot(drag.container, drag.item);
       drag.item.classList.add('is-dragging');
       document.documentElement.classList.add('ag-tb-dragging');
       try {
@@ -1122,10 +1173,12 @@ export function initTitlebarQuickActions(
 
     e.preventDefault();
     drag.item.style.translate = `${Math.round(dx)}px 0px`;
-    const { beforeEl, isNoOp } = computeDropTarget(drag.container, drag.item, e.clientX);
+    const snap = drag.snapshot;
+    if (!snap) return;
+    const { beforeEl, beforeIdx, isNoOp } = computeDropTargetFromSnapshot(snap, e.clientX);
     drag.dropBeforeEl = beforeEl;
     drag.isNoOp = isNoOp;
-    updateDropMarkerPosition(drag.container, drag.item, beforeEl, isNoOp);
+    updateDropMarkerFromSnapshot(drag.container, snap, beforeIdx, isNoOp);
   };
 
   const onPointerUp = (e: PointerEvent) => {
@@ -1167,37 +1220,25 @@ export function initTitlebarQuickActions(
   document.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('blur', onWindowBlur);
 
-  let observer: MutationObserver | null = null;
+  let observer: Disconnectable | null = null;
   if (typeof MutationObserver !== 'undefined' && document.body) {
-    observer = new MutationObserver((mutations) => {
-      for (let i = 0; i < mutations.length; i++) {
-        const m = mutations[i];
-        const target = m.target as Element | null;
-        if (
-          target?.closest?.(
-            `#${TITLEBAR_ACTIONS_CONTAINER_ID}, #${TITLEBAR_MORE_SECTION_ID}, #${TITLEBAR_PLUGINS_POPOVER_ID}, #ag-floating-menu-backdrop, #ag-overview-ws-menu, #${TITLEBAR_LIVE_REGION_ID}, .prose, .markdown, [contenteditable="true"]`
-          )
-        ) {
-          continue;
-        }
+    observer = subscribeBodyMutations(
+      () => {
         scheduleSync();
-        return;
+      },
+      {
+        childList: true,
+        attributes: true,
+        attributeFilter: ['aria-expanded'],
+        filterOwn: true,
+        ignoreProse: true
       }
-    });
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['aria-expanded']
-    });
+    );
   }
 
   agGlobal.__ag_titlebar_actions_cleanup = () => {
-    if (rafHandle !== null) {
-      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafHandle);
-      else clearTimeout(rafHandle);
-      rafHandle = null;
-    }
+    toolbarSyncScheduler.cancel();
+    storeStateSyncScheduler.cancel();
     if (moduleState.liveRegionTimer) {
       clearTimeout(moduleState.liveRegionTimer);
       moduleState.liveRegionTimer = null;
@@ -1222,12 +1263,14 @@ export function initTitlebarQuickActions(
     agGlobal.__ag_sync_titlebar_prefs = null;
   };
 
+  registerCleanup('titlebar-actions', uninstallTitlebarQuickActions);
   renderTitlebarQuickActions();
   syncMoreMenuSwitches();
   ensureStoreSubscription();
 }
 
 export function uninstallTitlebarQuickActions(): void {
+  unregisterCleanup('titlebar-actions');
   if (agGlobal.__ag_titlebar_actions_cleanup) {
     try {
       agGlobal.__ag_titlebar_actions_cleanup();

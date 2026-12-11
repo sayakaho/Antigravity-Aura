@@ -1793,52 +1793,70 @@ export const jaJP: LocalePackage = {
     },
     {
       id: "see_all",
-      pattern: /^See all\s+(\d+)\s+(.+)$/i,
-      replace: "すべての $1 件の $2 を表示",
+      pattern: /^See all\s*\((\d+)\)$/i,
+      replace: "すべて表示 ($1)",
     },
     {
       id: "show_breakdowns",
-      pattern: /^Show\s+(\d+)\s+more\s+breakdowns?$/i,
-      replace: "さらに $1 件の詳細を表示",
+      pattern: /^Show\s+(\d+)\s+(?:more\s+)?breakdowns?$/i,
+      replace: "詳細を表示 ($1 件)",
     },
     {
       id: "perm_delete",
-      pattern: /^Permanently delete\s+(\d+)\s+(.+)$/i,
-      replace: "$1 件の $2 を完全に削除",
+      pattern: /^Permanently delete\s+(.*)\s+including\s+(\d+)\s+active\s+conversations?\.?$/i,
+      replace: "$1 と $2 件のアクティブな会話を完全に削除します。",
     },
     {
       id: "worked_for",
-      pattern: /^Worked for\s+(\d+)\s+(seconds?|minutes?|hours?)$/i,
-      replace: (_: string, n: string, unit: string) => {
-        const u = unit.startsWith("second")
-          ? "秒"
-          : unit.startsWith("minute")
-            ? "分"
-            : "時間";
-        return `${n} ${u}間作業`;
+      pattern: /^Worked for\s+(\d+(?:[smhd]|\s+(?:seconds?|minutes?|hours?|days?)))$/i,
+      replace: (_: string, dur: string) => {
+        const formatted = dur
+          .replace(/\s*seconds?/i, " 秒")
+          .replace(/\s*minutes?/i, " 分")
+          .replace(/\s*hours?/i, " 時間")
+          .replace(/\s*days?/i, " 日");
+        return `${formatted} 間作業`;
       },
     },
     {
       id: "thought_for",
-      pattern: /^Thought for\s+(\d+)\s+(seconds?|minutes?|hours?)$/i,
-      replace: (_: string, n: string, unit: string) => {
-        const u = unit.startsWith("second")
-          ? "秒"
-          : unit.startsWith("minute")
-            ? "分"
-            : "時間";
-        return `${n} ${u}間思考`;
+      pattern: /^Thought for\s+(\d+(?:[smhd]|\s+(?:seconds?|minutes?|hours?|days?)))$/i,
+      replace: (_: string, dur: string) => {
+        const formatted = dur
+          .replace(/\s*seconds?/i, " 秒")
+          .replace(/\s*minutes?/i, " 分")
+          .replace(/\s*hours?/i, " 時間")
+          .replace(/\s*days?/i, " 日");
+        return `${formatted} 間思考`;
       },
     },
     {
       id: "used_limit",
-      pattern: /^Used\s+([\d.]+%)\s+of\s+([\w\s]+)\s+limit$/i,
-      replace: "$2 上限の $1 を使用",
+      pattern: /^You have used (some|all|most) of your (weekly|5-hour|five-hour|daily) limit,?\s*it will fully refresh in (.*)\.?$/i,
+      replace: (_: string, degreeRaw: string, limitTypeRaw: string, timeRaw: string) => {
+        const degMap: Record<string, string> = { some: "一部", all: "すべて", most: "大部分" };
+        const limMap: Record<string, string> = { weekly: "週間", "5-hour": "5 時間", "five-hour": "5 時間", daily: "日次" };
+        const degree = degMap[degreeRaw.toLowerCase()] || degreeRaw;
+        const limitType = limMap[limitTypeRaw.toLowerCase()] || limitTypeRaw;
+        const timeStr = timeRaw
+          .replace(/\.$/, "")
+          .replace(/(\d+)\s*days?/gi, "$1 日")
+          .replace(/(\d+)\s*hours?/gi, "$1 時間")
+          .replace(/(\d+)\s*minutes?/gi, "$1 分")
+          .replace(/(\d+)\s*seconds?/gi, "$1 秒")
+          .replace(/,\s*/g, " ")
+          .trim();
+        return `${limitType}上限の${degree}を使用しました。${timeStr}後に完全にリセットされます。`;
+      },
     },
     {
-      id: "used_all_limit",
-      pattern: /^Used all\s+([\w\s]+)\s+limit$/i,
-      replace: "$1 上限をすべて使用",
+      id: "not_used_limit",
+      pattern: /^You have not used any of your (weekly|5-hour|five-hour|daily) limit\.?$/i,
+      replace: (_: string, limitTypeRaw: string) => {
+        const limMap: Record<string, string> = { weekly: "週間", "5-hour": "5 時間", "five-hour": "5 時間", daily: "日次" };
+        const limitType = limMap[limitTypeRaw.toLowerCase()] || limitTypeRaw;
+        return `${limitType}上限はまだ使用されていません。`;
+      },
     },
   ],
   attributePatterns: [
