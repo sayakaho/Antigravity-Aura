@@ -6,10 +6,10 @@
 
 **Multi-harness AI telemetry platform, cross-harness session bridge (MCP), and optional host interface enhancement suite for Antigravity IDE / CLI, Claude Code, and beyond.**
 
-[![Version](https://img.shields.io/github/v/release/sayakaho/Antigravity-Aura?color=7A1F1A)](https://github.com/sayakaho/Antigravity-Aura/releases)
-[![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
+[![Version](https://img.shields.io/github/v/release/sayakaho/aura?color=7A1F1A)](https://github.com/sayakaho/aura/releases)
+[![Release CI](https://github.com/sayakaho/aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/sayakaho/aura)
 [![LINUX DO](https://img.shields.io/badge/community-LINUX_DO-1890ff.svg)](https://linux.do)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -105,7 +105,7 @@ Built with Lit and Material 3 Expressive (`@m3e/web`), unifying analytics across
 With **Node.js >= 18** or **Bun >= 1.2** available, install the unified `aura` CLI (bundling the local console, self-hosted Hub, sync Agent, and Antigravity / Claude Code plugins) in one command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/sayakaho/aura/main/install.sh | sh
 ```
 
 No git clone or manual build required:
@@ -159,7 +159,9 @@ aura plugin status               # Inspect installation & health
 ```
 
 - **CLI Quota Bridge**: On first Antigravity Sidecar launch, Aura installs a statusLine wrapper chaining `~/.gemini/antigravity-cli/settings.json` (`statusLine.command`) while preserving custom commands. Disable with `"cliQuotaBridge": false` in `config.json` or `AURA_CLI_QUOTA_BRIDGE=0`, then restart Antigravity.
-- **Standalone Antigravity Archive**: You can also extract `aura-dashboard-v*.zip` from [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) directly into `~/.gemini/config/plugins/aura-dashboard`.
+- **Plugins Only (No Web UI / CLI Required)**: Download standalone headless plugin archives directly from [GitHub Releases](https://github.com/sayakaho/aura/releases):
+  - Antigravity: `aura-plugin-antigravity-v*.zip` (extract to `~/.gemini/config/plugins/aura-dashboard`)
+  - Claude Code: `aura-plugin-claude-code-v*.zip` (extract and load in Claude Code)
 
 #### Everyday Maintenance
 
@@ -176,7 +178,7 @@ aura stop                   # Stop local console (or aura hub stop / aura agent 
 If you prefer Cloudflare Pages + D1 + R2 hosting or source development:
 
 ```bash
-git clone https://github.com/sayakaho/Antigravity-Aura.git aura
+git clone https://github.com/sayakaho/aura.git
 cd aura
 bun install
 bun run build

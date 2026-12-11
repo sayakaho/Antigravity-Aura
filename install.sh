@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="${AURA_REPO:-sayakaho/Antigravity-Aura}"
+REPO="${AURA_REPO:-sayakaho/aura}"
 VERSION="${AURA_VERSION:-latest}"
 AURA_HOME="${AURA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/aura}"
 BIN_DIR="${AURA_BIN_DIR:-$HOME/.local/bin}"
@@ -23,8 +23,8 @@ usage() {
 Aura CLI Installer
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh -s -- [options]
+  curl -fsSL https://raw.githubusercontent.com/sayakaho/aura/main/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/sayakaho/aura/main/install.sh | sh -s -- [options]
 
 Options:
   --version <vX.Y.Z>               Install a specific release tag (default: latest)

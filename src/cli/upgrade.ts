@@ -6,7 +6,7 @@ import path from 'node:path';
 import { resolveAuraHome, type AuraRole } from './process-manager';
 import { getSystemServiceStatus, restartSystemService } from './service-manager';
 
-const DEFAULT_REPO = 'sayakaho/Antigravity-Aura';
+const DEFAULT_REPO = 'sayakaho/aura';
 
 export interface UpgradeOptions {
   version?: string;

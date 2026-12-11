@@ -1,4 +1,4 @@
-name: Build & Release Plugin
+name: Build & Release Aura
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release 标签或版本号（如 v6.0.0；留空则自动使用 v<package.json version>）'
+        description: 'Release 标签或版本号（如 v0.6.0；留空则自动使用 v<package.json version>）'
         required: false
         default: ''
         type: string
@@ -28,7 +28,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref }}
@@ -37,22 +37,28 @@ concurrency:
 jobs:
   release:
     name: Build, Verify & Release
+    if: github.repository == 'sayakaho/aura'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: latest
+          no-cache: true
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Resolve release metadata & align manifest version
         id: meta
@@ -109,13 +115,15 @@ jobs:
             ' "${VERSION}"
           fi
 
-          ARCHIVE="aura-dashboard-${TAG}.zip"
           CLI_ARCHIVE="aura-${TAG}.tar.gz"
+          AGY_ARCHIVE="aura-plugin-antigravity-${TAG}.zip"
+          CC_ARCHIVE="aura-plugin-claude-code-${TAG}.zip"
           {
             echo "tag=${TAG}"
             echo "version=${VERSION}"
-            echo "archive=${ARCHIVE}"
             echo "cli_archive=${CLI_ARCHIVE}"
+            echo "agy_archive=${AGY_ARCHIVE}"
+            echo "cc_archive=${CC_ARCHIVE}"
             echo "prerelease=${IS_PRERELEASE}"
             echo "draft=${IS_DRAFT}"
           } >> "${GITHUB_OUTPUT}"
@@ -128,23 +136,25 @@ jobs:
           bun run typecheck
           bun test
 
-      - name: Build plugin distribution
-        run: bun run scripts/build.ts --embed-server
+      - name: Build CLI & standalone plugin distributions
+        run: bun run build
 
-      - name: Verify Node runtime & dist/ /plugin layout
+      - name: Verify Node runtime & dist/ layout
         env:
           EXPECTED_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -eu
           node -e 'console.log("Node:", process.version);'
+          node --check dist/cli/aura.mjs
           node --check dist/server/cli.mjs
           node --check dist/agent/cli.mjs
-          node --check dist/cli/aura.mjs
           node --check dist/plugins/antigravity/sidecars/dashboard/main.mjs
           node --check dist/plugins/antigravity/sidecars/dashboard/metrics-capsule.mjs
-          node --check dist/plugins/antigravity/sidecars/dashboard/web-server/cli.mjs
-          node dist/cli/aura.mjs --version
-          node dist/cli/aura.mjs --help >/dev/null
+          node --check dist/plugins/antigravity/mcp/server.mjs
+          node --check dist/plugins/antigravity/hooks/session-start.mjs
+          node --check dist/plugins/claude-code/mcp/server.mjs
+          node --disable-warning=ExperimentalWarning dist/cli/aura.mjs --version
+          node --disable-warning=ExperimentalWarning dist/cli/aura.mjs --help >/dev/null
           sh -n install.sh
           node -e '
             const fs = require("node:fs");
@@ -161,10 +171,16 @@ jobs:
               "dist/cli/plugins/claude-code/.claude-plugin/plugin.json",
               "dist/cli/plugins/claude-code/mcp/server.mjs",
               "dist/plugins/antigravity/plugin.json",
+              "dist/plugins/antigravity/mcp_config.json",
+              "dist/plugins/antigravity/hooks.json",
+              "dist/plugins/antigravity/hooks/session-start.mjs",
+              "dist/plugins/antigravity/mcp/server.mjs",
+              "dist/plugins/antigravity/mcp/sql-wasm.wasm",
               "dist/plugins/antigravity/README.md",
               "dist/plugins/antigravity/LICENSE",
               "dist/plugins/antigravity/assets/logo.webp",
               "dist/plugins/antigravity/skills/aura-theme/SKILL.md",
+              "dist/plugins/antigravity/skills/cc/SKILL.md",
               "dist/plugins/antigravity/sidecars/dashboard/main.mjs",
               "dist/plugins/antigravity/sidecars/dashboard/metrics-capsule.mjs",
               "dist/plugins/antigravity/sidecars/dashboard/package.json",
@@ -174,26 +190,33 @@ jobs:
               "dist/plugins/antigravity/sidecars/dashboard/user/custom.css",
               "dist/plugins/antigravity/sidecars/dashboard/user/custom.js",
               "dist/plugins/antigravity/sidecars/dashboard/user/i18n.override.json",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/cli.mjs",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/package.json",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/sql-wasm.wasm",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/index.html",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/web.js",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/web.css",
-              "dist/plugins/antigravity/sidecars/dashboard/web-server/web/logo.webp"
+              "dist/plugins/claude-code/.claude-plugin/plugin.json",
+              "dist/plugins/claude-code/.mcp.json",
+              "dist/plugins/claude-code/commands/agy.md",
+              "dist/plugins/claude-code/skills/antigravity-bridge/SKILL.md",
+              "dist/plugins/claude-code/mcp/server.mjs",
+              "dist/plugins/claude-code/mcp/sql-wasm.wasm",
+              "dist/plugins/claude-code/LICENSE"
             ];
             for (const f of required) {
               if (!fs.existsSync(f)) throw new Error("Missing required dist artifact: " + f);
             }
-            const plugin = JSON.parse(fs.readFileSync("dist/plugins/antigravity/plugin.json", "utf8"));
-            if (plugin.version !== process.env.EXPECTED_VERSION) {
-              throw new Error(`plugin.json version mismatch: ${plugin.version} !== ${process.env.EXPECTED_VERSION}`);
+            if (fs.existsSync("dist/plugins/antigravity/sidecars/dashboard/web-server")) {
+              throw new Error("Standalone Antigravity plugin must not bundle web-server/");
             }
-            if (!Array.isArray(plugin.suggestedPrompts) || plugin.suggestedPrompts.length === 0) {
-              throw new Error("plugin.json missing suggestedPrompts");
+            const agyPlugin = JSON.parse(fs.readFileSync("dist/plugins/antigravity/plugin.json", "utf8"));
+            if (agyPlugin.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`Antigravity plugin.json version mismatch: ${agyPlugin.version} !== ${process.env.EXPECTED_VERSION}`);
             }
-            if ("keywords" in plugin) {
-              throw new Error("plugin.json contains unsupported keywords field");
+            if (!Array.isArray(agyPlugin.suggestedPrompts) || agyPlugin.suggestedPrompts.length === 0) {
+              throw new Error("Antigravity plugin.json missing suggestedPrompts");
+            }
+            if ("keywords" in agyPlugin) {
+              throw new Error("Antigravity plugin.json contains unsupported keywords field");
+            }
+            const ccPlugin = JSON.parse(fs.readFileSync("dist/plugins/claude-code/.claude-plugin/plugin.json", "utf8"));
+            if (ccPlugin.version !== process.env.EXPECTED_VERSION) {
+              throw new Error(`Claude Code plugin.json version mismatch: ${ccPlugin.version} !== ${process.env.EXPECTED_VERSION}`);
             }
           '
           if find dist \( -name '*.map' -o -name 'preview-*' -o -name 'node_modules' \) | grep -q .; then
@@ -202,30 +225,48 @@ jobs:
             exit 1
           fi
 
-      - name: Package distribution archives & SHA256 checksums
+      - name: Package release archives & SHA256 checksums
         env:
-          ARCHIVE: ${{ steps.meta.outputs.archive }}
           CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
+          AGY_ARCHIVE: ${{ steps.meta.outputs.agy_archive }}
+          CC_ARCHIVE: ${{ steps.meta.outputs.cc_archive }}
         run: |
           set -eu
           mkdir -p release
           RELEASE_DIR="$(pwd)/release"
-          (cd dist/plugins/antigravity && zip -qr "${RELEASE_DIR}/${ARCHIVE}" .)
           (cd dist/cli && tar -czf "${RELEASE_DIR}/${CLI_ARCHIVE}" .)
-          (cd release && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          (cd dist/plugins/antigravity && zip -qr "${RELEASE_DIR}/${AGY_ARCHIVE}" .)
+          (cd dist/plugins/claude-code && zip -qr "${RELEASE_DIR}/${CC_ARCHIVE}" .)
           (cd release && sha256sum "${CLI_ARCHIVE}" > "${CLI_ARCHIVE}.sha256")
-          unzip -l "release/${ARCHIVE}"
-          tar -tzf "release/${CLI_ARCHIVE}"
+          (cd release && sha256sum "${AGY_ARCHIVE}" > "${AGY_ARCHIVE}.sha256")
+          (cd release && sha256sum "${CC_ARCHIVE}" > "${CC_ARCHIVE}.sha256")
+          ls -lh release/
 
-      - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+      - name: Smoke test install.sh with built CLI archive
+        env:
+          CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
+        run: |
+          set -eu
+          SMOKE_DIR="$(mktemp -d)"
+          trap 'rm -rf "${SMOKE_DIR}"' EXIT
+          AURA_LOCAL_ARCHIVE="$(pwd)/release/${CLI_ARCHIVE}" \
+            sh ./install.sh --home "${SMOKE_DIR}/home" --bin-dir "${SMOKE_DIR}/bin"
+          AURA_CONFIG_DIR="${SMOKE_DIR}/cfg" AURA_CACHE_DIR="${SMOKE_DIR}/cache" \
+            "${SMOKE_DIR}/bin/aura" --version
+          AURA_CONFIG_DIR="${SMOKE_DIR}/cfg" AURA_CACHE_DIR="${SMOKE_DIR}/cache" \
+            "${SMOKE_DIR}/bin/aura" doctor
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: aura-dashboard-${{ steps.meta.outputs.tag }}
+          name: aura-${{ steps.meta.outputs.tag }}
           path: |
-            release/${{ steps.meta.outputs.archive }}
-            release/${{ steps.meta.outputs.archive }}.sha256
             release/${{ steps.meta.outputs.cli_archive }}
             release/${{ steps.meta.outputs.cli_archive }}.sha256
+            release/${{ steps.meta.outputs.agy_archive }}
+            release/${{ steps.meta.outputs.agy_archive }}.sha256
+            release/${{ steps.meta.outputs.cc_archive }}
+            release/${{ steps.meta.outputs.cc_archive }}.sha256
           retention-days: 30
 
       - name: Extract release notes from CHANGELOG.md
@@ -284,20 +325,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
-          ARCHIVE: ${{ steps.meta.outputs.archive }}
           CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
+          AGY_ARCHIVE: ${{ steps.meta.outputs.agy_archive }}
+          CC_ARCHIVE: ${{ steps.meta.outputs.cc_archive }}
           IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
           IS_DRAFT: ${{ steps.meta.outputs.draft }}
           EVENT_NAME: ${{ github.event_name }}
+          TARGET_SHA: ${{ github.sha }}
           HAS_NOTES: ${{ steps.notes.outputs.has_notes }}
           NOTES_FILE: ${{ steps.notes.outputs.file }}
         run: |
           set -eu
           ASSETS=(
-            "release/${ARCHIVE}"
-            "release/${ARCHIVE}.sha256"
             "release/${CLI_ARCHIVE}"
             "release/${CLI_ARCHIVE}.sha256"
+            "release/${AGY_ARCHIVE}"
+            "release/${AGY_ARCHIVE}.sha256"
+            "release/${CC_ARCHIVE}"
+            "release/${CC_ARCHIVE}.sha256"
           )
           if gh release view "${TAG}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading replacement assets..."
@@ -306,7 +351,7 @@ jobs:
             ARGS=(
               "${TAG}"
               "${ASSETS[@]}"
-              --title "Aura Dashboard ${TAG}"
+              --title "Aura ${TAG}"
             )
             if [ "${HAS_NOTES}" = "true" ] && [ -s "${NOTES_FILE}" ]; then
               ARGS+=(--notes-file "${NOTES_FILE}")
@@ -314,7 +359,7 @@ jobs:
               ARGS+=(--generate-notes)
             fi
             if [ "${EVENT_NAME}" != "push" ]; then
-              ARGS+=(--target "${GITHUB_SHA}")
+              ARGS+=(--target "${TARGET_SHA}")
             fi
             if [ "${IS_PRERELEASE}" = "true" ]; then
               ARGS+=(--prerelease)
@@ -329,17 +374,19 @@ jobs:
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
-          ARCHIVE: ${{ steps.meta.outputs.archive }}
           CLI_ARCHIVE: ${{ steps.meta.outputs.cli_archive }}
+          AGY_ARCHIVE: ${{ steps.meta.outputs.agy_archive }}
+          CC_ARCHIVE: ${{ steps.meta.outputs.cc_archive }}
           PUBLISHED: ${{ github.event_name == 'push' || inputs.publish_release }}
         run: |
           {
-            echo "### Aura Release Packages"
-            echo "- **Tag**: \`${TAG}\`"
-            echo "- **Version**: \`${VERSION}\`"
-            echo "- **CLI Archive**: \`${CLI_ARCHIVE}\` ($(du -h "release/${CLI_ARCHIVE}" | cut -f1))"
-            echo "- **CLI SHA256**: \`$(cut -d' ' -f1 "release/${CLI_ARCHIVE}.sha256")\`"
-            echo "- **Antigravity Plugin Zip**: \`${ARCHIVE}\` ($(du -h "release/${ARCHIVE}" | cut -f1))"
-            echo "- **Plugin SHA256**: \`$(cut -d' ' -f1 "release/${ARCHIVE}.sha256")\`"
+            echo "### Aura Release Packages (\`${TAG}\`)"
+            echo ""
+            echo "| Artifact | Purpose | Size | SHA256 |"
+            echo "| :--- | :--- | :--- | :--- |"
+            echo "| \`${CLI_ARCHIVE}\` | Full Aura CLI (Web UI + Hub + Agent + Plugins) | $(du -h "release/${CLI_ARCHIVE}" | cut -f1) | \`$(cut -d' ' -f1 "release/${CLI_ARCHIVE}.sha256")\` |"
+            echo "| \`${AGY_ARCHIVE}\` | Standalone Antigravity Plugin (no Web UI) | $(du -h "release/${AGY_ARCHIVE}" | cut -f1) | \`$(cut -d' ' -f1 "release/${AGY_ARCHIVE}.sha256")\` |"
+            echo "| \`${CC_ARCHIVE}\` | Standalone Claude Code Plugin (no Web UI) | $(du -h "release/${CC_ARCHIVE}" | cut -f1) | \`$(cut -d' ' -f1 "release/${CC_ARCHIVE}.sha256")\` |"
+            echo ""
             echo "- **GitHub Release Published**: \`${PUBLISHED}\`"
           } >> "${GITHUB_STEP_SUMMARY}"

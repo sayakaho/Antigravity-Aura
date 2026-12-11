@@ -43,10 +43,10 @@
   ],
   "author": "Aura Team",
   "license": "MIT",
-  "homepage": "https://github.com/sayakaho/Antigravity-Aura#readme",
+  "homepage": "https://github.com/sayakaho/aura#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/sayakaho/Antigravity-Aura.git"
+    "url": "https://github.com/sayakaho/aura.git"
   },
   "dependencies": {
     "@m3e/web": "^2.13.7",

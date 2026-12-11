@@ -6,10 +6,10 @@
 
 **面向多端 AI 编程工具（Antigravity IDE / CLI、Claude Code 等）的遥测分析平台、跨端会话桥接（MCP Bridge）与可选的宿主界面增强套件。**
 
-[![Version](https://img.shields.io/github/v/release/sayakaho/Antigravity-Aura?color=7A1F1A)](https://github.com/sayakaho/Antigravity-Aura/releases)
-[![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
+[![Version](https://img.shields.io/github/v/release/sayakaho/aura?color=7A1F1A)](https://github.com/sayakaho/aura/releases)
+[![Release CI](https://github.com/sayakaho/aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/sayakaho/aura)
 [![LINUX DO](https://img.shields.io/badge/community-LINUX_DO-1890ff.svg)](https://linux.do)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -105,7 +105,7 @@
 只要机器已有 **Node.js >= 18** 或 **Bun >= 1.2**，一行命令即可完成安装（内置本地控制台、自托管 Hub、同步 Agent 与 Antigravity / Claude Code 插件包）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/sayakaho/Antigravity-Aura/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/sayakaho/aura/main/install.sh | sh
 ```
 
 安装完成后可按需执行以下任一模式，无需 clone 源码或手动编译：
@@ -159,7 +159,9 @@ aura plugin status               # 查看插件安装与健康状态
 ```
 
 - **CLI 配额桥接说明**：Antigravity Sidecar 首次启动时会自动安装 statusLine 包装脚本并串联 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（保留已有自定义命令）。在 `config.json` 中设置 `"cliQuotaBridge": false` 或设置 `AURA_CLI_QUOTA_BRIDGE=0` 后重启即可还原。
-- **独立安装 Antigravity 插件**：也可从 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 直接下载 `aura-dashboard-v*.zip` 解压至 `~/.gemini/config/plugins/aura-dashboard`。
+- **仅需插件（无需 Web UI / CLI）**：可直接从 [GitHub Releases](https://github.com/sayakaho/aura/releases) 下载独立无 WebUI 插件包：
+  - Antigravity：`aura-plugin-antigravity-v*.zip`（解压至 `~/.gemini/config/plugins/aura-dashboard`）
+  - Claude Code：`aura-plugin-claude-code-v*.zip`（解压并在 Claude Code 中加载）
 
 #### 常用运维命令
 
@@ -176,7 +178,7 @@ aura stop                   # 停止本地服务（或 aura hub stop / aura agen
 若需要部署到 Cloudflare Pages + D1 + R2，或进行本地源码二次开发：
 
 ```bash
-git clone https://github.com/sayakaho/Antigravity-Aura.git aura
+git clone https://github.com/sayakaho/aura.git
 cd aura
 bun install
 bun run build
