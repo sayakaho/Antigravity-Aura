@@ -478,7 +478,7 @@ export async function runCloudSyncOnce(
       uploadedSessions += batch.length;
     }
     if (uploadedSessions > 0) {
-      log(`Synced ${uploadedSessions}/${allSessions.length} changed sessions to D1.`);
+      log(`Synced ${uploadedSessions}/${allSessions.length} changed sessions.`);
     }
 
     // 3. Upload delta hot requests in batches of 200
@@ -496,11 +496,11 @@ export async function runCloudSyncOnce(
       });
       uploadedHotRequests += batch.length;
       if (hotRows.length >= 1000 && uploadedHotRequests % 2000 === 0) {
-        log(`Uploaded ${uploadedHotRequests}/${hotRows.length} hot requests to D1...`);
+        log(`Uploaded ${uploadedHotRequests}/${hotRows.length} hot requests...`);
       }
     }
     if (uploadedHotRequests > 0) {
-      log(`Synced ${uploadedHotRequests} hot requests to D1 (minHotTs=${minHotTs}).`);
+      log(`Synced ${uploadedHotRequests} hot requests (minHotTs=${minHotTs}).`);
     }
 
     // 4. Upload dirty monthly compressed archives to R2 (bounded concurrency)
@@ -530,10 +530,10 @@ export async function runCloudSyncOnce(
       });
       nextArchiveSigs[m.monthKey] = m.sig;
       uploadedArchives++;
-      log(`Archived ${m.monthKey} -> R2 (${count} reqs, ${(gz.byteLength / 1024).toFixed(1)} KB gz).`);
+      log(`Archived ${m.monthKey} (${count} reqs, ${(gz.byteLength / 1024).toFixed(1)} KB gz).`);
     });
 
-    // 5. Upload pre-aggregated Overview snapshots to R2 concurrently
+    // 5. Upload pre-aggregated Overview snapshots concurrently
     let uploadedOverviews = 0;
     await runWithConcurrency(dirtyOverviews, 4, async (ov) => {
       const gz = zlib.gzipSync(Buffer.from(ov.jsonStr));
@@ -546,7 +546,7 @@ export async function runCloudSyncOnce(
       uploadedOverviews++;
     });
     if (uploadedOverviews > 0) {
-      log(`Uploaded ${uploadedOverviews} pre-rendered overview snapshot(s) to R2.`);
+      log(`Uploaded ${uploadedOverviews} pre-rendered overview snapshot(s).`);
     }
 
     // 6. Upload accounts, quota, and pricing state if changed

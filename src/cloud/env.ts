@@ -55,6 +55,8 @@ export interface R2Bucket {
   }>;
 }
 
+export type CloudDeploymentType = 'cloudflare' | 'self-hosted';
+
 export interface CloudEnv {
   DB: D1Database;
   BUCKET: R2Bucket;
@@ -62,6 +64,7 @@ export interface CloudEnv {
   VIEW_TOKEN?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
+  DEPLOYMENT?: CloudDeploymentType;
 }
 
 export interface ViewAuthResult {

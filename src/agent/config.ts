@@ -53,7 +53,14 @@ export function loadAgentConfig(configPath = AGENT_CONFIG_PATH): AuraAgentConfig
     }
   } catch {}
 
-  const cloudUrl = (process.env.AURA_CLOUD_URL || fileCfg.cloudUrl || '').trim().replace(/\/+$/, '');
+  const cloudUrl = (
+    process.env.AURA_SERVER_URL ||
+    process.env.AURA_CLOUD_URL ||
+    fileCfg.cloudUrl ||
+    ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
   const ingestToken = (process.env.AURA_INGEST_TOKEN || fileCfg.ingestToken || '').trim();
   const cfAccessClientId = (
     process.env.CF_ACCESS_CLIENT_ID ||
@@ -81,7 +88,7 @@ export function loadAgentConfig(configPath = AGENT_CONFIG_PATH): AuraAgentConfig
   );
   const hotMaxRequests = Math.max(
     500,
-    Math.min(50_000, Number(process.env.AURA_HOT_MAX_REQUESTS || fileCfg.hotMaxRequests || 15_000) || 15_000)
+    Math.min(500_000, Number(process.env.AURA_HOT_MAX_REQUESTS || fileCfg.hotMaxRequests || 15_000) || 15_000)
   );
   const syncIntervalSec = Math.max(
     15,

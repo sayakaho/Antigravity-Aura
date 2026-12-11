@@ -24,10 +24,13 @@ import type {
 
 export type RuntimeMode = 'live' | 'offline';
 
+export type WebDeploymentType = 'local' | 'self-hosted' | 'cloudflare';
+
 export interface WebRuntimeInfo {
   mode: RuntimeMode;
   standalone: boolean;
   cloud: boolean;
+  deployment: WebDeploymentType;
   authRequired: boolean;
   authenticated: boolean;
   authMethod: 'cf-access' | 'token' | 'none';
@@ -103,6 +106,7 @@ export class AuraWebDataClient {
   private pricingCache: ModelPricingSnapshot | null = null;
   private standalone = false;
   private cloud = false;
+  private deployment: WebDeploymentType = 'local';
   private authRequired = false;
   private authenticated = true;
   private authMethod: 'cf-access' | 'token' | 'none' = 'none';
@@ -181,6 +185,7 @@ export class AuraWebDataClient {
       mode: this.mode,
       standalone: this.standalone,
       cloud: this.cloud,
+      deployment: this.deployment,
       authRequired: this.authRequired,
       authenticated: this.authenticated,
       authMethod: this.authMethod,
@@ -220,6 +225,7 @@ export class AuraWebDataClient {
           const status = (await res.json()) as SidecarStatusResponse & {
             standalone?: boolean;
             cloud?: boolean;
+            deployment?: 'cloudflare' | 'self-hosted';
             authRequired?: boolean;
             authenticated?: boolean;
             authMethod?: 'cf-access' | 'token' | 'none';
@@ -230,6 +236,11 @@ export class AuraWebDataClient {
           this.mode = 'live';
           this.standalone = Boolean(status.standalone);
           this.cloud = Boolean(status.cloud);
+          this.deployment = this.cloud
+            ? status.deployment === 'self-hosted'
+              ? 'self-hosted'
+              : 'cloudflare'
+            : 'local';
           this.authRequired = Boolean(status.authRequired);
           this.authenticated = status.authenticated !== false;
           this.authMethod = status.authMethod || 'none';

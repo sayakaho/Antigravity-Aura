@@ -681,7 +681,9 @@ export class AuraWebAppElement extends LitElement {
       M3eSnackbar.open(
         this.mode === 'live'
           ? this.cloudMode
-            ? 'Telemetry refreshed from Aura Cloud.'
+            ? this.client.getRuntimeInfo().deployment === 'self-hosted'
+              ? 'Telemetry refreshed from Aura Hub.'
+              : 'Telemetry refreshed from Aura Cloud.'
             : 'Telemetry refreshed from SQLite.'
           : 'Offline snapshot reloaded.'
       );
@@ -804,14 +806,15 @@ export class AuraWebAppElement extends LitElement {
     const modeLabel =
       this.mode === 'live'
         ? this.cloudMode
-          ? `Cloud (${info.devices.length || 1} ${info.devices.length === 1 ? 'device' : 'devices'})`
+          ? `${info.deployment === 'self-hosted' ? 'Hub' : 'Cloud'} (${info.devices.length || 1} ${info.devices.length === 1 ? 'device' : 'devices'})`
           : this.standalone
-            ? 'Standalone SQLite'
+            ? 'Local SQLite'
             : 'Live Sidecar'
         : `Offline (${info.offlineManifest?.exportedRequests || 0})`;
     const schemeIcon = this.scheme === 'dark' ? 'dark_mode' : this.scheme === 'light' ? 'light_mode' : 'auto_mode';
 
     if (this.authLocked) {
+      const consoleTitle = info.deployment === 'self-hosted' ? 'Aura Hub Console' : 'Aura Cloud Console';
       return html`
         <m3e-theme color="${this.seedColor}" scheme="${this.scheme}" motion="expressive" variant="tonal-spot" @change=${() => this.syncRootThemeSurface()}>
           <div class="cloud-auth-gate">
@@ -819,7 +822,7 @@ export class AuraWebAppElement extends LitElement {
               <div class="cloud-auth-head">
                 <img src="./logo.webp" alt="Aura Logo" />
                 <div>
-                  <h1 class="cloud-auth-title">Aura Cloud Console</h1>
+                  <h1 class="cloud-auth-title">${consoleTitle}</h1>
                   <p class="cloud-auth-sub">Enter your dashboard access token to view telemetry.</p>
                 </div>
               </div>

@@ -1,43 +1,36 @@
 <div align="center">
 
-<img src="assets/logo.webp" alt="Antigravity Aura" width="88" height="88" />
+<img src="assets/logo.webp" alt="Aura" width="88" height="88" />
 
-# Antigravity Aura
+# Aura
 
-**面向 Google Antigravity 与多端 AI Harness 的性能监控 Web 控制台、SQLite 请求分析器与 Anthropic 风格界面套件。**
+**面向多端 AI 编程工具（Antigravity IDE / CLI、Claude Code 等）的遥测分析平台、跨端会话桥接（MCP Bridge）与可选的宿主界面增强套件。**
 
 [![Version](https://img.shields.io/github/v/release/sayakaho/Antigravity-Aura?color=7A1F1A)](https://github.com/sayakaho/Antigravity-Aura/releases)
 [![Release CI](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml/badge.svg)](https://github.com/sayakaho/Antigravity-Aura/actions/workflows/release.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D18.0.0-339933.svg)](https://nodejs.org/)
-[![Platform](https://img.shields.io/badge/platform-macOS-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](https://github.com/sayakaho/Antigravity-Aura)
 [![LINUX DO](https://img.shields.io/badge/community-LINUX_DO-1890ff.svg)](https://linux.do)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [English](README.md) | 简体中文
 
-[功能特性](#功能特性) · [界面预览](#界面预览) · [安装](#安装) · [配置](#配置) · [架构](#架构) · [致谢](#致谢)
+[简介](#简介) · [界面预览](#界面预览) · [核心特性](#核心特性) · [快速开始](#快速开始) · [配置](#配置) · [架构](#架构) · [致谢](#致谢)
 
 </div>
 
-> [!IMPORTANT]
-> **平台提示**：本项目仅在 **macOS** 平台上测试通过，**Windows**、**Linux** 平台请自行验证。
-
 ## 简介
 
-**Antigravity Aura** 由运行于 Google Antigravity 原生 Plugin + Sidecar 生命周期内的宿主增强套件，以及独立解耦的 **Aura Web 控制台**（`http://127.0.0.1:51980/web/`）共同组成：
+**Aura** 是一套模块化、可按需组合的 AI 开发工具遥测与协作套件，不再局限于单一 IDE 插件——你可以**仅在本地独立运行 Web 控制台**，也可以**在普通服务器或 Cloudflare 上部署多设备聚合服务端**，还可以按需安装 **Antigravity / Claude Code 插件**获得跨端会话桥接与宿主界面增强。
 
-- **Antigravity 宿主集成**：Sidecar 启动后自动检测 CDP 就绪状态（必要时自动保留 `.bak` 备份并幂等注入 `--remote-debugging-port=0`），通过 CDP 向活跃窗口热注入 Claude 风格主题、三轨字体、多语言本地化、输入框双指标胶囊、Overview 上下文构成卡片与原生 Google 账号快捷切换栏；右侧辅助面板专注于实时 **偏好设置与快捷控制**，顶部提供一键直达 **Web Console ↗** 入口。
-- **独立 Aura Web 控制台**：基于 Lit 与 Material 3 Expressive（`@m3e/web`）构建，通过原生 SQLite 驱动或内置 WASM 兜底引擎统一解析 **Antigravity IDE（App）**、**Antigravity CLI** 与 **Claude Code**（`~/.claude/projects/*.jsonl`）本地遥测记录，可由 Sidecar 自动拉起，也可通过 `aura-server` 独立无头运行。
+| 模块 | 构建产物 | 核心能力与适用场景 | 运行环境 |
+| :--- | :--- | :--- | :--- |
+| **Aura Server & Web 控制台** | `dist/server/` | 默认 **纯本地单机模式**（直接解析本机 SQLite/JSONL/Protobuf，零云端依赖）；也可切换 **自托管 Hub 模式** 部署于普通服务器，聚合多设备上报 | macOS / Linux / Windows（Node 18+ 或 Bun） |
+| **Aura Agent** | `dist/agent/` | 独立于 IDE 插件的轻量采集与增量同步守护进程，支持隐私脱敏与冷热分层上报至自托管 Hub 或 Cloudflare | macOS / Linux / Windows（Node 18+ 或 Bun） |
+| **Cloudflare 无服务器后端（可选）** | `dist/cloud/` | 基于 Cloudflare Pages + D1 + R2 + Access 的无服务器云端部署方案 | Cloudflare |
+| **Harness 插件（可选）** | `dist/plugins/*` | **Antigravity 插件**（Sidecar + CDP 主题/字体/胶囊/账号快切 + `/cc` 桥接）与 **Claude Code 插件**（`aura-bridge` MCP + `/agy`） | 跨端 MCP 全平台；Antigravity 宿主账号快切基于 macOS Keychain |
 
 ## 界面预览
-
-### 主工作台（明暗主题对比）
-
-![Antigravity Aura 主工作台对比](assets/screenshot-workspace.png)
-
-### 宿主集成 — 账号切换、双遥测胶囊与 Overview 上下文面板
-
-![Antigravity Aura 宿主功能全景](assets/screenshot-host.png)
 
 ### Aura Web 控制台 — 全局遥测总览（Overview）
 
@@ -60,173 +53,227 @@
   </tr>
 </table>
 
-### 宿主辅助面板 — Preferences 偏好设置
+### 可选 Antigravity 宿主插件 — 界面主题、实时胶囊与偏好面板
+
+![Aura 主工作台明暗主题对比](assets/screenshot-workspace.png)
+
+![Aura 宿主账号切换、双遥测胶囊与 Overview 上下文面板](assets/screenshot-host.png)
 
 <div align="center">
   <img src="assets/screenshot-preferences.png" alt="辅助面板偏好设置" width="460" />
 </div>
 
-## 功能特性
+## 核心特性
 
-- **独立 Aura Web 控制台与多 Harness 遥测分析**：固定本地端口 `http://127.0.0.1:51980/web/`，聚合 **Antigravity App**、**Antigravity CLI** 与 **Claude Code** 数据源，支持实时自动刷新与离线快照导出。
-  - **全局概览（Overview）**：支持按当前会话（含固定会话）、今日、昨日、本周、本月、近 7/30 天、全部时间与自定义日期聚合，展示环比 KPI 变化标签、多数据源筛选芯片、活跃度时间轴（Tokens / 成本 / 请求数 / 按模型 / 按账号）、模型速率趋势（`tok/s`）、首字与总耗时散点图、模型消耗与 Token 构成/工具生态环形图、子代理执行拆分以及支持一键在访达中打开的工作区分布。
-  - **请求流与深度检查器（Requests）**：基于 SQLite 请求索引（`RequestIndexStore`），提供时间窗口切换（`1h`–`All`）、全文检索、多维分面过滤（模型、账号、项目、数据源、缓存状态、TTFT/总耗时阈值）、可定制排序列、按小时刷选吞吐趋势图、CSV/JSON 导出，以及分屏 **Request Inspector**（耗时拆分、上下文类别增量对比、已加载 MCP / Skill / Agent 清单与缓存失效诊断）。
-  - **会话浏览与瀑布流（Sessions）**：支持跨 Harness 会话检索与子代理线程开关，提供会话上下文与缓存命中率演进图、逐请求 TTFT / Stream 瀑布条，并支持一键跳转至单步请求检查器或会话概览。
-  - **账号配额与一年期容量热力图**：独立追踪 App 与 CLI 账号消耗及商业 API 等价成本，实时展示订阅 Plan 标签、滚动 5h / 7d 配额校准容量，以及支持区间/全量、柱状/364 天热力矩阵切换的活跃度视图。
-  - **Web 外观定制与离线快照（Settings）**：支持 Material 3 Expressive 动态主题种子色（`Claude Terracotta`、`Material Violet`、`Teal Slate`、`Vintage Espresso`、`Cobalt Blue` 或自定义色值）、明暗模式、默认落地页与轮询间隔配置，以及 `2.5K`–`50K` 规模的静态 **离线快照**（`file://` 直开）导出。
-- **宿主窗口实时遥测与账号管理**：
-  - **输入框双胶囊与双弹窗**：底栏并行展示实时生成速率（`tok/s`）+ TTFT 胶囊与动态上下文水位胶囊（`ctx%` 自动对齐 Language Server 检查点上限），点击分别弹出专属详情卡片（思考链与正文 Token 拆解、缓存命中率、上下文构成明细），并支持一键打开侧边栏或跳转 Web 控制台会话瀑布流。
-  - **Overview 内嵌上下文卡片与活动摘要**：在宿主 Overview 面板中嵌入可折叠的上下文占用卡片（系统提示词、系统工具、MCP、技能、子代理、对话历史与缓存命中率微曲线），并在折叠步骤组旁展示工具调用摘要徽章。
-  - **Google 账号快速切换与凭据保险库**：在宿主左侧栏底部提供真实头像、邮箱与订阅 Plan 标签，配合 MD3 Google One 风格切换弹窗与 App/CLI 双端状态标注，切换时自动同步系统 Keychain 与 `app_storage.json` 并平滑重启 Language Server。
-- **Claude 风格主题与字体混排**：
-  - **双模式独立预设**：为亮色（`Claude Light`、`Pure Light`、`Native Default`）与暗色（`Claude Dark`、`Vintage Deep`、`Native Default`）分别配置方案，随系统外观自动切换。
-  - **三轨字体独立配置**：自动枚举本机已安装字体，支持西文主字体、CJK 中文回退、等宽代码字体与对话阅读字号分别设置。
-- **多语言本地化、细节打磨与热重载**：支持英文、简体中文（`zh-CN`）、日语（`ja-JP`）与韩语（`ko-KR`）基于 `WeakMap` 的非破坏式动态切换（支持 `i18n.override.json` 覆盖），支持底栏共线对齐与暗红蜡封聚焦边框；面板修改与 `custom.css` / `custom.js` 均支持跨窗口热生效，开发期可通过 `bun run reload` 秒级刷新。
-- **零配置自愈、防篡改守卫与开发者特性注入**：启动时自动保障宿主 CDP 注入就绪（保留 `.bak` 备份），修复设置弹窗与缩放快捷键问题；通过 `window.__APP_CONFIG__` 代理与 `nativeStorage` 守卫防止远程实验覆盖，稳定解锁原生 Developer 模式与 Labs 面板。
+### 1. 多 Harness 遥测 Web 控制台
+基于 Lit 与 Material 3 Expressive（`@m3e/web`）构建，统一聚合 **Antigravity IDE（App）**、**Antigravity CLI** 与 **Claude Code**（`~/.claude/projects/*.jsonl`）的遥测记录：
+- **全局概览（Overview）**：支持按当前会话（含固定会话）、今日、昨日、本周、本月、近 7/30 天、全部时间与自定义日期聚合，提供环比 KPI 变化标签、多数据源/多设备筛选、活跃度时间轴（Tokens / 成本 / 请求数 / 按模型 / 按账号）、模型速率趋势（`tok/s`）、首字与总耗时散点图、模型消耗与 Token 构成/工具生态环形图、子代理执行拆分以及工作区分布。
+- **请求流与深度检查器（Requests）**：基于 SQLite 请求索引（`RequestIndexStore`），提供时间窗口切换（`1h`–`All`）、全文检索、多维分面过滤（模型、账号、项目、数据源、缓存状态、TTFT/总耗时阈值）、可定制排序列、吞吐趋势图、CSV/JSON 导出，以及分屏 **Request Inspector**（耗时拆分、上下文增量对比、已加载 MCP / Skill / Agent 清单与缓存失效诊断）。
+- **会话浏览与瀑布流（Sessions）**：支持跨 Harness 会话检索与子代理线程开关，提供会话上下文与缓存命中率演进图、逐请求 TTFT / Stream 瀑布条，并支持一键跳转单步请求检查器。
+- **账号配额与一年期容量热力图**：独立追踪 App 与 CLI 账号消耗及商业 API 等价成本，展示订阅 Plan 标签、滚动 5h / 7d 配额校准容量与 364 天活跃度热力矩阵。
+- **外观定制与离线快照（Settings）**：支持 Material 3 Expressive 动态主题种子色、明暗模式、默认落地页与轮询间隔配置，以及 `2.5K`–`50K` 规模的静态 **离线快照**（`file://` 直开）导出。
+
+### 2. 三种灵活部署模式与多设备同步（无厂商锁定）
+- **纯本地单机模式（默认）**：`aura-server` 默认监听 `127.0.0.1:51980`，直接读取本机数据，**无需云端、无需 Agent、无需 Token**。
+- **普通服务器自托管 Hub 模式**：运行 `aura-server hub` 即可在任意 Linux / macOS / Windows 服务器（VPS / 内网服务器 / NAS）启动远端聚合服务，底层使用 **SQLite + 本地目录存储**，**完全不依赖 Cloudflare**，支持 `INGEST_TOKEN` 写入鉴权与可选 `VIEW_TOKEN` 访问密码。
+- **Cloudflare 无服务器模式（可选）**：同一套后端接口可直接部署到 Cloudflare Pages + D1 + R2，并支持 Cloudflare Access RS256 JWT 零信任鉴权。
+- **独立采集端 `aura-agent`**：监听本地数据源变化并按增量 gzip 压缩上报，内置三档隐私策略（`standard` 自动剥离绝对路径、`strict` 额外脱敏邮箱、`none` 原始上报）以及冷热分层归档，空闲轮询零远端请求。
+
+### 3. 跨端会话桥接（`aura-bridge` MCP）
+- **Antigravity ↔ Claude Code 双向互通**：内置标准 stdio MCP 服务端（`mcp/server.mjs`）与 HTTP `/mcp` 端点，支持跨工具列出、搜索与渐进式读取历史会话（`compact` → `turns` → `full_turn`）。
+- **在 Antigravity 中操作 Claude Code**：通过 `/cc` 或 `@cc[...](session_id)` 引用并读取 Claude Code 会话上下文，或调用 `send_to_harness` / `get_harness_task` 直接在 Claude Code 中续跑或发起任务。
+- **在 Claude Code 中回忆 Antigravity**：安装 `dist/plugins/claude-code` 后，可通过 `/agy` 命令或 `antigravity-bridge` 技能直接检索并阅读 Antigravity IDE / CLI 对话。
+
+### 4. Antigravity 宿主增强插件（可选）
+- **输入框双胶囊与 Overview 上下文卡**：底栏并行展示实时生成速率（`tok/s`）+ TTFT 胶囊与动态上下文水位胶囊（`ctx%`），Overview 面板内嵌上下文构成卡片与工具调用摘要徽章。
+- **Google 账号快切与凭据保险库**：左侧栏展示真实头像、邮箱与订阅 Plan 标签，切换时同步系统 Keychain（macOS）与 `app_storage.json` 并平滑重启 Language Server。
+- **Claude 风格主题、三轨字体与多语言**：支持亮/暗双模式独立预设、西文/CJK/等宽三轨字体、`zh-CN` / `ja-JP` / `ko-KR` 动态本地化、热重载、`custom.css` / `custom.js` 扩展以及零配置 CDP 自愈与防篡改守卫。
 
 ## 环境要求
 
-| 依赖 | 要求 | 适用阶段 |
+| 依赖 | 要求 | 适用范围 |
 | :--- | :--- | :--- |
-| **Google Antigravity** | 支持 Plugin + Sidecar（若未开启 CDP，首次启动将自动安全自愈） | Antigravity 插件运行 |
-| **Node.js** | `>= 18.0.0`（Node 22+ 原生 `node:sqlite` 加速，低版本自动 WASM 兜底）或 **Bun** | 运行时 |
-| **Bun** | `>= 1.2` | 源码构建、独立服务与测试 |
-| **系统** | macOS（Apple Silicon / Intel） | 运行与构建 |
+| **Node.js** 或 **Bun** | Node.js `>= 18.0.0`（Node 22+ 原生 `node:sqlite` 加速，低版本自动 WASM 兜底）或 Bun `>= 1.2` | `aura-server`（本地 / 自托管 Hub）、`aura-agent`、MCP Bridge |
+| **Bun** | `>= 1.2` | 源码构建与运行测试 |
+| **Google Antigravity** | 支持 Plugin + Sidecar（首次启动自动安全自愈 CDP） | 仅使用 Antigravity 宿主插件时需要 |
+| **系统** | macOS / Linux / Windows | 服务端与 Agent 全平台通用；Antigravity 宿主插件仅在 **macOS** 充分验证（账号快切依赖 macOS Keychain） |
 
-> [!NOTE]
-> **系统兼容性说明**：本项目仅在 macOS 平台上测试通过，Google 账号无感切换与凭据保险库深度依赖 macOS 系统钥匙串（Keychain / `security`）；Windows 与 Linux 平台暂未验证，请自行测试确认。
+## 快速开始
 
-## 安装
-
-### 使用 Antigravity 安装
-
-将本仓库链接直接复制发送给 **Antigravity**，让它为你完成安装并启用插件：
-
-```text
-请帮我安装这个 Antigravity 插件：https://github.com/sayakaho/Antigravity-Aura
-```
-
-安装完成后重启 Antigravity 即可加载插件。
-
-### CLI 配额桥接
-
-为了让 Antigravity CLI 的配额与 IDE 配额一并展示，Aura 会在 Sidecar 首次启动时安装 statusLine 包装脚本，并改写 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（可通过 `ANTIGRAVITY_CLI_DATA_DIR` 覆盖路径）。若你原本配置了自定义状态栏命令，会被保留并串联执行。在 `config.json` 中设置 `"cliQuotaBridge": false`，或设置 `AURA_CLI_QUOTA_BRIDGE=0`，然后重启 Antigravity 即可还原原命令并移除桥接。
-
-### 下载构建产物
-
-1. 去 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 下载最新的 `aura-dashboard-v*.zip`。
-2. 解压至插件目录，确保 `plugin.json` 位于该目录根部：
-   ```text
-   ~/.gemini/config/plugins/aura-dashboard
-   ```
-3. 重启 Antigravity。在右侧辅助面板 **Aura Dashboard** 中管理偏好设置，点击顶部 **Web Console ↗**（或点击输入框胶囊）即可在浏览器打开完整的 Web 控制台。
-
-### 源码构建
+先拉取源码并构建所需产物（Node 18+ / Bun 均可直接运行构建后的单文件 CLI）：
 
 ```bash
-git clone https://github.com/sayakaho/Antigravity-Aura.git
-cd Antigravity-Aura
+git clone https://github.com/sayakaho/Antigravity-Aura.git aura
+cd aura
 
 bun install
-bun run typecheck
-bun test
 bun run build
-bun run link:plugin
 ```
 
-通过 Antigravity CLI 校验管理插件，或单独运行 Web 控制台服务：
+> 若只需要单一项产物，可按需执行 `bun run build:server`、`bun run build:agent` 或 `bun run build:plugins`。
+
+### 方式一：纯本地单机使用（无需云端、无需 Agent、无需插件）
+
+直接在本机启动 Aura Web 控制台，实时分析本机 Antigravity App / CLI 与 Claude Code 数据：
 
 ```bash
-# 校验并管理构建后的 Antigravity 插件
-agy plugin validate ./dist/plugins/antigravity
-agy plugin enable aura-dashboard
-agy plugin disable aura-dashboard
-
-# 单独启动独立 Web 控制台服务端（http://127.0.0.1:51980/web/）
+# 源码直接运行（http://127.0.0.1:51980/web/）
 bun run web
-# 或一键重新构建并热重启 :51980 服务端与 Antigravity 客户端
-bun run reload
+
+# 或使用构建后的单文件 CLI（Node 18+ / Bun 均可）
+node dist/server/cli.mjs
 ```
+
+### 方式二：普通服务器自托管 Hub + Agent（多设备聚合，无 Cloudflare 依赖）
+
+1. **在服务器（VPS / 内网主机 / NAS）启动自托管 Hub**：
+   将 `dist/server/`（含 `cli.mjs`、`sql-wasm.wasm` 与 `web/`）拷贝至服务器后运行：
+
+   ```bash
+   # 开发环境快捷命令
+   bun run start:hub -- \
+     --ingest-token "<你的写入密钥>" \
+     --view-token "<可选查看密码>" \
+     --host 0.0.0.0 --port 51980 \
+     --data-dir /var/lib/aura-hub
+
+   # 生产服务器直接用 Node 或 Bun 运行构建产物
+   node dist/server/cli.mjs hub \
+     --ingest-token "<你的写入密钥>" \
+     --view-token "<可选查看密码>" \
+     --host 0.0.0.0 --port 51980 \
+     --data-dir /var/lib/aura-hub
+   ```
+
+   也可通过环境变量配置：`AURA_SERVER_MODE=hub`、`AURA_HOST`、`AURA_PORT`、`AURA_DATA_DIR`、`AURA_INGEST_TOKEN`、`AURA_VIEW_TOKEN`。生产环境建议前置 Nginx / Caddy 反代提供 HTTPS。
+
+2. **在每台开发机启动 `aura-agent` 同步数据**：
+
+   ```bash
+   # 初始化配置（支持 --privacy standard|strict|none，默认 standard）
+   bun run agent -- init --url https://aura.example.com --token "<你的写入密钥>" --name "MacBook-Pro"
+
+   # 手动同步一次（或加 --dry-run 预览）
+   bun run agent -- sync
+
+   # 启动后台监听守护进程
+   bun run agent -- daemon
+   ```
+
+   构建后同样可在任意机器直接运行 `node dist/agent/cli.mjs init|sync|daemon|status`。
+
+### 方式三：Cloudflare 无服务器云端（可选）
+
+如果希望使用 Cloudflare Pages + D1 + R2 零运维托管，完成 D1 建表后一键部署：
+
+```bash
+# 1. 初始化远程 D1 表结构（migrations/0001_init.sql）
+bun run db:migrate:remote
+
+# 2. 构建并部署 Cloudflare Pages Worker（需配置好 D1/R2 绑定与 INGEST_TOKEN / VIEW_TOKEN 或 CF Access）
+bun run deploy:cloud
+```
+
+随后在开发机通过 `aura-agent init --url https://<your-pages-domain> --token <INGEST_TOKEN>` 同步即可（若启用了 Cloudflare Access，附加 `--cf-access-id` 与 `--cf-access-secret`）。
+
+### 方式四：安装 IDE / CLI 插件（可选）
+
+#### Antigravity 插件
+- **让 Antigravity 自动安装**：在对话中发送仓库链接，安装完成后重启 Antigravity 即可：
+  ```text
+  请帮我安装 Aura 插件：https://github.com/sayakaho/Antigravity-Aura
+  ```
+- **下载发布包或源码软链**：从 [GitHub Releases](https://github.com/sayakaho/Antigravity-Aura/releases) 下载 `aura-dashboard-v*.zip` 解压至 `~/.gemini/config/plugins/aura-dashboard`，或在源码目录执行：
+  ```bash
+  bun run link:plugin
+  agy plugin validate ./dist/plugins/antigravity
+  agy plugin enable aura-dashboard
+  ```
+- **CLI 配额桥接说明**：Sidecar 首次启动时会自动安装 statusLine 包装脚本并串联 `~/.gemini/antigravity-cli/settings.json` 中的 `statusLine.command`（保留已有自定义命令）。在 `config.json` 中设置 `"cliQuotaBridge": false` 或设置 `AURA_CLI_QUOTA_BRIDGE=0` 后重启即可还原。
+
+#### Claude Code 插件（`aura-bridge`）
+构建完成后，`dist/plugins/claude-code/` 包含完整的 `.claude-plugin/plugin.json`、`.mcp.json`、`/agy` 命令与 `antigravity-bridge` 技能，可直接在 Claude Code 中加载该目录启用跨端会话检索与读取。
 
 ## 配置
 
-宿主主题、字体、语言、布局、胶囊采样率与实验特性可在 **辅助面板 → Aura Dashboard** 中实时调整；Web 控制台配色与离线快照策略可在 **Web Console → Settings** 中配置。
-
-首次启动时，会在以下持久化目录中初始化配置与缓存（可通过 `AURA_CONFIG_DIR` / `AURA_CACHE_DIR` 覆盖），后续升级插件不会覆盖其中的用户文件：
+首次运行时，Aura 会在持久化目录初始化配置与缓存（可通过 `AURA_CONFIG_DIR` / `AURA_CACHE_DIR` 覆盖），升级不会覆盖用户文件：
 - **配置与状态目录**：macOS / Linux 为 `~/.config/aura/`（Windows 为 `%APPDATA%\aura\`）
 - **缓存、索引与离线包目录**：macOS / Linux 为 `~/.cache/aura/`（Windows 为 `%LOCALAPPDATA%\aura\Cache\`）
 
-| 文件 / 目录 | 所在目录 | 说明 |
+| 文件 / 目录 | 所在位置 | 说明 |
 | :--- | :--- | :--- |
-| `config.json` | 配置目录 | 经 Schema 校验的插件主配置文件（`AuraConfig`） |
-| `custom.css` | 配置目录 | 启用 `modules.customCss` 后追加加载的自定义样式表 |
-| `custom.js` | 配置目录 | 启用 `modules.customJs` 后在顶层窗口执行的扩展脚本 |
-| `i18n.override.json` | 配置目录 | 覆盖当前激活语言词典的自定义词条 |
-| `accounts_vault.json` | 配置目录 | Google 多账号快速切换与凭据保险库本地存储 |
-| `account_timeline.json` / `account_timeline.cli.json` | 配置目录 | 运行时自动维护的账号时间线，分别归属 IDE 与 CLI 会话 |
-| `quota_calibration.json` / `quota_baselines.json` | 配置目录 | 5h / 7d 配额容量校准数据与按账号保存的窗口基线 |
-| `bin/cli-statusline-bridge.mjs` | 配置目录 | 自动生成的 statusLine 包装脚本，将 CLI 配额转发到 `/api/quota/ingest` |
-| `aura_requests_index.db` / `aura_analytics_cache_v20.json` | 缓存目录 | 可重建的 SQLite 请求明细索引与聚合分析缓存 |
+| `config.json` | 配置目录 | 经 Schema 校验的宿主插件主配置（`AuraConfig`） |
+| `agent.json` | 配置目录 | `aura-agent` 远端服务端地址、Token、设备 ID 与隐私策略配置 |
+| `hub/`（或 `--data-dir`） | 配置目录 / 自定义 | 自托管 Hub 模式的持久化数据目录（`aura_hub.db` 与 `objects/` 压缩归档） |
+| `custom.css` / `custom.js` | 配置目录 | 宿主插件自定义样式表与顶层扩展脚本 |
+| `i18n.override.json` | 配置目录 | 覆盖宿主激活语言词典的自定义词条 |
+| `accounts_vault.json` | 配置目录 | Google 多账号快切凭据保险库元数据 |
+| `account_timeline*.json` / `quota_*.json` | 配置目录 | IDE 与 CLI 账号时间线及 5h / 7d 配额容量校准状态 |
+| `aura_requests_index.db` / `aura_analytics_cache_v20.json` | 缓存目录 | 可重建的本地 SQLite 请求明细索引与聚合缓存 |
+| `agent_sync_state.json` | 缓存目录 | `aura-agent` 增量同步游标与脏摘要状态 |
 | `web/` | 缓存目录 | 导出的静态离线快照包（`index.html` 与分片 JSONP 数据） |
 
 ## 架构
 
 ```text
 多端本地数据源
-  ├── Antigravity IDE SQLite / Protobuf 与 Language Server
+  ├── Antigravity IDE（SQLite / Protobuf & Language Server）
   ├── Antigravity CLI（cli.log / antigravity-acp）
   └── Claude Code（~/.claude/projects/*.jsonl）
         │
-        ├──► 独立 Aura Web Server — dist/server/cli.mjs（127.0.0.1:51980）
-        │       ├── HarnessAdapterRegistry（Antigravity 与 Claude Code 适配器）
-        │       ├── GlobalAnalyticsEngine 与 SQLite RequestIndexStore
-        │       └── MD3 Expressive Web 控制台（dist/server/web/）及离线导出
+        ├──► 1. 纯本地一体模式：aura-server（dist/server/cli.mjs，默认 127.0.0.1:51980）
+        │         ├── HarnessAdapterRegistry + GlobalAnalyticsEngine + SQLite RequestIndexStore
+        │         ├── MD3 Expressive Web 控制台（dist/server/web/）与静态离线快照导出
+        │         └── HTTP /mcp 与会话桥接 API（/api/bridge/*）
         │
-        └──► Antigravity Sidecar — dist/plugins/antigravity/sidecars/dashboard/main.mjs
-                ├── 零配置宿主 app.asar 自愈（自动保留 .bak 备份）
-                ├── 配置校验、注入包编译与 CDP CSS/JS 热推送
-                ├── AccountVault / Keychain 同步与 Language Server 重启
-                ├── 辅助面板 Preferences Webview 与 Web Server 自动拉起
-                │
-                └──► Host Window — 宿主窗口注入运行时
-                        ├── 模块化主题样式、三轨字体栈与输入框布局
-                        ├── WeakMap 多语言本地化（zh-CN / ja-JP / ko-KR）与防篡改守卫
-                        └── 双指标/上下文胶囊、Overview 上下文卡片与账号切换栏
+        ├──► 2. 远端多设备模式：aura-agent（dist/agent/cli.mjs）增量压缩上报
+        │         ├──► 自托管 Hub：aura-server hub（SQLite + 本地目录对象存储，零 Cloudflare 依赖）
+        │         └──► Cloudflare 无服务器（可选）：dist/cloud/_worker.js（Pages + D1 + R2 + Access）
+        │
+        └──► 3. 可选 Harness 插件
+                  ├── Antigravity 插件（dist/plugins/antigravity/）
+                  │     ├── Sidecar：CDP 自愈、主题/字体/多语言热注入、账号快切、偏好面板
+                  │     └── aura-bridge MCP（/cc & @cc）与 SessionStart Hook
+                  └── Claude Code 插件（dist/plugins/claude-code/）
+                        └── aura-bridge MCP、/agy 命令与 antigravity-bridge 技能
 ```
 
 <details>
 <summary>目录结构</summary>
 
 ```text
-Antigravity-Aura/
+aura/
 ├── .github/workflows/release.yml   # CI 校验与构建发布流程
-├── assets/                         # 插件图标与预览截图
-├── scripts/                        # 多目标构建、软链与热重载脚本
-├── skills/aura-theme/SKILL.md      # 内置技能声明、配置 Schema 与 HTTP API 规范
+├── assets/                         # 图标与界面预览截图
+├── migrations/                     # 远端/Hub 聚合数据库 Schema（0001_init.sql）
+├── scripts/                        # 多目标构建、Cloudflare 部署、软链与热重载脚本
+├── skills/aura-theme/SKILL.md      # 宿主技能声明、配置 Schema 与 HTTP API 规范
 ├── src/
+│   ├── agent/                      # 独立遥测采集与增量同步 CLI（aura-agent）
+│   ├── cloud/                      # 远端聚合服务端（通用 Handler、SQLite/FS Hub 适配器、CF Worker/Access）
 │   ├── harness/                    # 多 Harness 适配器注册表（Antigravity、Claude Code）
-│   ├── harness-targets/            # 插件分发目标清单生成器
-│   ├── injection/                  # 宿主窗口注入运行时、styles/、locales/、双胶囊与上下文卡片
-│   ├── panel/                      # 辅助面板 Preferences 前端与面板多语言引擎
+│   ├── harness-targets/            # 多插件分发目标生成器（antigravity、claude-code）
+│   ├── injection/                  # Antigravity 宿主注入运行时、主题样式、多语言、双胶囊与上下文卡片
+│   ├── panel/                      # Antigravity 辅助面板 Preferences 前端
 │   ├── presets/                    # 用户配置目录初始模板
-│   ├── server/                     # Sidecar 后端、独立 Web 服务、analytics/ 引擎、自愈与 CDP
-│   ├── shared/                     # 共享分析 ViewModel、定价、TPS、项目解析与配置校验
+│   ├── server/                     # 本地 Web Server、Sidecar、analytics/ 引擎、MCP Bridge、自愈与 CDP
+│   ├── shared/                     # 共享分析 ViewModel、云同步协议、定价、TPS、项目解析与配置校验
 │   ├── types/                      # TypeScript 契约与 Sidecar SDK 声明
 │   └── web/                        # 独立 MD3 Expressive Web 控制台（Lit + @m3e/web）
-├── tests/                          # 单元测试
+├── tests/                          # 单元测试与端到端回归测试
 ├── LICENSE
 ├── package.json
-├── plugin.json                     # 插件清单
+├── plugin.json                     # 插件元数据清单
 └── tsconfig.json
 ```
 
 </details>
 
-配置结构、扩展脚本契约与 HTTP 接口细节参见 [`skills/aura-theme/SKILL.md`](skills/aura-theme/SKILL.md)。
+开发期常用命令：`bun run typecheck`、`bun test`、`bun run reload`（快速重编并热重启本地服务与 Antigravity 客户端）。更多配置结构与接口规范参见 [`skills/aura-theme/SKILL.md`](skills/aura-theme/SKILL.md)。
 
 ## 致谢
 
-本项目参考了 **船板（[@Anarcadia](https://github.com/Anarcadia)）** 的 [**chuanban-antigravity-theme-patch**](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)，主要借鉴了以下部分：
+本项目宿主主题与界面交互设计参考了 **船板（[@Anarcadia](https://github.com/Anarcadia)）** 的 [**chuanban-antigravity-theme-patch**](https://github.com/Anarcadia/chuanban-antigravity-theme-patch)，主要借鉴了以下部分：
 
 - 暖纸色亮色配色方案与字体混排思路
 - 初版简体中文界面翻译词典

@@ -89,17 +89,19 @@ export async function handleGetStatus(
   env: CloudEnv,
   auth: ViewAuthResult
 ): Promise<Response> {
+  const deployment = env.DEPLOYMENT || 'cloudflare';
   if (!auth.authenticated) {
     return jsonResponse({
       connected: false,
       standalone: true,
       cloud: true,
+      deployment,
       authRequired: true,
       authenticated: false,
       authMethod: auth.authMethod,
       targetCount: 0,
       cdpPort: null,
-      patchVersion: 'cloud',
+      patchVersion: deployment === 'self-hosted' ? 'hub' : 'cloud',
       cssLength: 0,
       preset: 'claude',
       modules: {},
@@ -122,13 +124,14 @@ export async function handleGetStatus(
     connected: true,
     standalone: true,
     cloud: true,
+    deployment,
     authRequired: auth.authRequired,
     authenticated: true,
     authMethod: auth.authMethod,
     userEmail: auth.userEmail,
     targetCount: devices.length,
     cdpPort: null,
-    patchVersion: 'cloud-1.0',
+    patchVersion: deployment === 'self-hosted' ? 'hub-1.0' : 'cloud-1.0',
     cssLength: 0,
     preset: 'claude',
     modules: {},

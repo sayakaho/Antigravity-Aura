@@ -242,7 +242,7 @@ async function buildServerTarget(
     sourcemap: 'none',
     target: 'node',
     format: 'esm',
-    external: ['node:sqlite'],
+    external: ['node:sqlite', 'bun:sqlite'],
     define: {
       __AURA_VERSION__: JSON.stringify(meta.version)
     }
@@ -254,7 +254,7 @@ async function buildServerTarget(
   const serverPkg = {
     name: 'aura-server',
     version: meta.version,
-    description: 'Standalone Aura analytics backend and fixed-port Web Console server',
+    description: 'Standalone Aura Web Console server (local single-machine & self-hosted multi-device hub)',
     type: 'module',
     bin: {
       'aura-server': './cli.mjs'
@@ -296,7 +296,7 @@ async function buildAgentTarget(
   const agentPkg = {
     name: 'aura-agent',
     version: meta.version,
-    description: 'Standalone Aura telemetry collector & Cloudflare Cloud sync agent',
+    description: 'Standalone Aura telemetry collector & remote sync agent (self-hosted hub or Cloudflare)',
     type: 'module',
     bin: {
       'aura-agent': './cli.mjs'

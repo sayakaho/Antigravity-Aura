@@ -2,7 +2,7 @@
  * Standalone Aura Telemetry Agent CLI
  * Completely independent of IDE plugins — watches local AI harness data
  * (Antigravity App/CLI, Claude Code, etc.) and incrementally syncs structured
- * analytics to Aura Cloud (Cloudflare Pages + D1 + R2).
+ * analytics to a remote Aura Hub server (self-hosted Node/Bun or Cloudflare Pages).
  */
 
 import {
@@ -43,13 +43,16 @@ function printHelp(): void {
   console.log(`Aura Agent — Standalone Telemetry Sync CLI
 
 Usage:
-  aura-agent init --url <cloud_url> --token <ingest_token> [--cf-access-id <id> --cf-access-secret <secret>] [--name <device>] [--privacy standard|strict|none] [--hot-days 14] [--hot-max 15000]
+  aura-agent init --url <server_url> --token <ingest_token> [--cf-access-id <id> --cf-access-secret <secret>] [--name <device>] [--privacy standard|strict|none] [--hot-days 14] [--hot-max 15000]
   aura-agent sync [--force] [--dry-run] [--hot-days 14] [--hot-max 15000] [--no-archives]
   aura-agent daemon [--interval 60] [--debounce 15] [--force-initial]
   aura-agent status
 
+Works with both self-hosted \`aura-server hub\` and Cloudflare Pages deployments.
+
 Environment overrides:
-  AURA_CLOUD_URL, AURA_INGEST_TOKEN, CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET, AURA_DEVICE_ID, AURA_DEVICE_NAME, AURA_PRIVACY
+  AURA_SERVER_URL (or AURA_CLOUD_URL), AURA_INGEST_TOKEN, AURA_DEVICE_ID, AURA_DEVICE_NAME, AURA_PRIVACY
+  Optional (Cloudflare Access only): CF_ACCESS_CLIENT_ID, CF_ACCESS_CLIENT_SECRET
 `);
 }
 
@@ -181,10 +184,10 @@ async function main(): Promise<void> {
       }
       saveAgentConfig(cfg);
       console.log(`Saved Aura Agent config to ${AGENT_CONFIG_PATH}`);
-      console.log(`  Cloud URL:   ${cfg.cloudUrl}`);
+      console.log(`  Server URL:  ${cfg.cloudUrl}`);
       console.log(`  Device:      ${cfg.deviceName} (${cfg.deviceId})`);
       console.log(`  Privacy:     ${cfg.privacy}`);
-      console.log(`  Hot Window:  ${cfg.hotDays}d (max ${cfg.hotMaxRequests} rows in D1; older archived in R2)`);
+      console.log(`  Hot Window:  ${cfg.hotDays}d (max ${cfg.hotMaxRequests} hot rows; older archived in object store)`);
       break;
     }
 
@@ -223,10 +226,10 @@ async function main(): Promise<void> {
       const state = loadAgentSyncState();
       console.log('Aura Agent Status');
       console.log(`  Config file:      ${AGENT_CONFIG_PATH}`);
-      console.log(`  Cloud URL:        ${cfg.cloudUrl || '(not configured)'}`);
+      console.log(`  Server URL:       ${cfg.cloudUrl || '(not configured)'}`);
       console.log(`  Device:           ${cfg.deviceName} (${cfg.deviceId})`);
       console.log(`  Privacy:          ${cfg.privacy}`);
-      console.log(`  Hot D1 Window:    ${cfg.hotDays}d / max ${cfg.hotMaxRequests} rows`);
+      console.log(`  Hot Window:       ${cfg.hotDays}d / max ${cfg.hotMaxRequests} rows`);
       console.log(
         `  Last Sync:        ${state.lastSyncAt ? new Date(state.lastSyncAt * 1000).toISOString() : 'never'}`
       );
