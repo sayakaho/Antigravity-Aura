@@ -4,6 +4,21 @@ import type { AuraChartTooltipElement } from '../chart-tooltip';
 import '../chart-tooltip';
 import type { DonutSliceItem } from './types';
 
+interface ComputedSegment extends DonutSliceItem {
+  pct: number;
+  dashLen: number;
+  offset: number;
+}
+
+interface DonutDerived {
+  sz: number;
+  strokeW: number;
+  r: number;
+  cx: number;
+  circ: number;
+  segments: ComputedSegment[];
+}
+
 export class AuraDonutChartElement extends LitElement {
   static properties = {
     slices: { type: Array },
@@ -124,6 +139,8 @@ export class AuraDonutChartElement extends LitElement {
   declare activeKey: string;
   declare pointerHoveredKey: string;
 
+  private derived: DonutDerived | null = null;
+
   constructor() {
     super();
     this.slices = [];
@@ -140,52 +157,13 @@ export class AuraDonutChartElement extends LitElement {
     this.hideTooltip(true);
   }
 
-  private get tooltipEl(): AuraChartTooltipElement | null {
-    return this.renderRoot.querySelector('aura-chart-tooltip') as AuraChartTooltipElement | null;
-  }
-
-  private hideTooltip(immediate = false): void {
-    const tip = this.tooltipEl;
-    if (tip) {
-      void tip.hide(immediate);
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (!this.derived || changed.has('slices') || changed.has('size') || changed.has('thickness')) {
+      this.derived = this.computeDerived();
     }
   }
 
-  private emitHover(key: string) {
-    this.pointerHoveredKey = key;
-    if (!key) this.hideTooltip();
-    this.dispatchEvent(new CustomEvent('slice-hover', { detail: { key }, bubbles: true, composed: true }));
-  }
-
-  private onSliceEnter(
-    seg: DonutSliceItem & { pct: number; dashLen: number; offset: number },
-    cx: number,
-    r: number,
-    strokeW: number,
-    circ: number
-  ) {
-    if (this.pointerHoveredKey === seg.key) return;
-    this.emitHover(seg.key);
-    const svgEl = this.renderRoot.querySelector('svg');
-    const tip = this.tooltipEl;
-    if (!svgEl || !tip) return;
-    const rect = svgEl.getBoundingClientRect();
-    const midAngle = ((seg.offset + seg.dashLen / 2) / Math.max(1, circ)) * Math.PI * 2 - Math.PI / 2;
-    const ringRadius = r + strokeW / 2;
-    const ax = rect.left + cx + Math.cos(midAngle) * ringRadius;
-    const ay = rect.top + cx + Math.sin(midAngle) * ringRadius;
-    tip.showNearAnchor({
-      left: ax - 6,
-      right: ax + 6,
-      top: ay - 16
-    });
-  }
-
-  private emitSelect(slice: DonutSliceItem) {
-    this.dispatchEvent(new CustomEvent('slice-select', { detail: slice, bubbles: true, composed: true }));
-  }
-
-  render() {
+  private computeDerived(): DonutDerived {
     const valid = (this.slices || []).filter((s) => s.value > 0);
     const total = valid.reduce((acc, s) => acc + s.value, 0);
     const sz = Math.max(100, this.size);
@@ -196,7 +174,7 @@ export class AuraDonutChartElement extends LitElement {
     const gap = valid.length > 1 ? Math.min(4, circ * 0.012) : 0;
 
     let offset = 0;
-    const segments = valid.map((s) => {
+    const segments: ComputedSegment[] = valid.map((s) => {
       const frac = total > 0 ? s.value / total : 0;
       const rawLen = frac * circ;
       const dashLen = Math.max(0.5, rawLen - gap);
@@ -204,70 +182,93 @@ export class AuraDonutChartElement extends LitElement {
       offset += rawLen;
       return seg;
     });
+    return { sz, strokeW, r, cx, circ, segments };
+  }
 
-    const activeSlice = this.activeKey ? segments.find((s) => s.key === this.activeKey) : null;
-    const hoveredSlice = this.pointerHoveredKey
-      ? segments.find((s) => s.key === this.pointerHoveredKey)
-      : null;
-    const readoutVal = activeSlice ? `${activeSlice.pct.toFixed(1)}%` : this.centerValue;
-    const readoutLbl = activeSlice ? activeSlice.label : this.centerLabel;
+  private get tooltipEl(): AuraChartTooltipElement | null {
+    return this.renderRoot.querySelector('aura-chart-tooltip') as AuraChartTooltipElement | null;
+  }
+
+  private hideTooltip(immediate = false): void {
+    void this.tooltipEl?.hide(immediate);
+  }
+
+  private emitHover(key: string) {
+    this.pointerHoveredKey = key;
+    if (!key) this.hideTooltip();
+    this.dispatchEvent(new CustomEvent('slice-hover', { detail: { key }, bubbles: true, composed: true }));
+  }
+
+  private onSliceEnter(seg: ComputedSegment) {
+    if (this.pointerHoveredKey === seg.key) return;
+    this.emitHover(seg.key);
+    const d = this.derived;
+    const svgEl = this.renderRoot.querySelector('svg');
+    const tip = this.tooltipEl;
+    if (!d || !svgEl || !tip) return;
+    const rect = svgEl.getBoundingClientRect();
+    const midAngle = ((seg.offset + seg.dashLen / 2) / Math.max(1, d.circ)) * Math.PI * 2 - Math.PI / 2;
+    const ringRadius = d.r + d.strokeW / 2;
+    const ax = rect.left + d.cx + Math.cos(midAngle) * ringRadius;
+    const ay = rect.top + d.cx + Math.sin(midAngle) * ringRadius;
+    tip.showNearAnchor({ left: ax - 6, right: ax + 6, top: ay - 16 });
+  }
+
+  private emitSelect(slice: DonutSliceItem) {
+    this.dispatchEvent(new CustomEvent('slice-select', { detail: slice, bubbles: true, composed: true }));
+  }
+
+  render() {
+    const d = this.derived ?? this.computeDerived();
+    const activeSlice = this.activeKey ? d.segments.find((s) => s.key === this.activeKey) : null;
+    const hoveredSlice = this.pointerHoveredKey ? d.segments.find((s) => s.key === this.pointerHoveredKey) : null;
 
     return html`
-      <div
-        class="donut-wrap"
-        style="width:${sz}px;height:${sz}px;"
-        @mouseleave=${() => this.emitHover('')}
-      >
+      <div class="donut-wrap" style="width:${d.sz}px;height:${d.sz}px;" @mouseleave=${() => this.emitHover('')}>
         <svg
-          width="${sz}"
-          height="${sz}"
-          viewBox="0 0 ${sz} ${sz}"
+          width="${d.sz}"
+          height="${d.sz}"
+          viewBox="0 0 ${d.sz} ${d.sz}"
           role="img"
-          aria-label="${this.centerLabel}: ${this.centerValue} across ${segments.length} segments"
+          aria-label="${this.centerLabel}: ${this.centerValue} across ${d.segments.length} segments"
         >
           <circle
-            cx="${cx}"
-            cy="${cx}"
-            r="${r}"
+            cx="${d.cx}"
+            cy="${d.cx}"
+            r="${d.r}"
             fill="none"
             stroke="var(--md-sys-color-surface-container-highest, #e6e0e9)"
-            stroke-width="${strokeW}"
+            stroke-width="${d.strokeW}"
             opacity="0.55"
           />
-          <g transform="rotate(-90 ${cx} ${cx})">
-            ${segments.map((seg) => {
+          <g transform="rotate(-90 ${d.cx} ${d.cx})">
+            ${d.segments.map((seg) => {
               const isAct = this.activeKey === seg.key;
-              const dimmed = Boolean(this.activeKey && !isAct);
               return svg`
                 <circle
                   class="seg"
                   tabindex="0"
                   role="button"
                   aria-label="${seg.label}: ${seg.pct.toFixed(1)}% (${seg.formattedValue ?? formatFullNumber(seg.value)})"
-                  cx="${cx}"
-                  cy="${cx}"
-                  r="${r}"
+                  cx="${d.cx}"
+                  cy="${d.cx}"
+                  r="${d.r}"
                   stroke="${seg.color}"
-                  stroke-width="${isAct ? strokeW + 4 : strokeW}"
-                  stroke-dasharray="${seg.dashLen.toFixed(2)} ${(circ - seg.dashLen).toFixed(2)}"
+                  stroke-width="${isAct ? d.strokeW + 4 : d.strokeW}"
+                  stroke-dasharray="${seg.dashLen.toFixed(2)} ${(d.circ - seg.dashLen).toFixed(2)}"
                   stroke-dashoffset="${(-seg.offset).toFixed(2)}"
                   stroke-linecap="butt"
-                  opacity="${dimmed ? '0.32' : '1'}"
-                  @mouseenter=${() => this.onSliceEnter(seg, cx, r, strokeW, circ)}
-                  @focus=${() => this.onSliceEnter(seg, cx, r, strokeW, circ)}
+                  opacity="${this.activeKey && !isAct ? '0.32' : '1'}"
+                  @mouseenter=${() => this.onSliceEnter(seg)}
+                  @focus=${() => this.onSliceEnter(seg)}
                   @blur=${() => this.emitHover('')}
                   @click=${() => this.emitSelect(seg)}
                   @keydown=${(e: KeyboardEvent) => {
-                    if (e.key === 'Enter') {
-                      this.emitSelect(seg);
-                    } else if (e.key === ' ') {
-                      e.preventDefault();
-                    }
+                    if (e.key === 'Enter') this.emitSelect(seg);
+                    else if (e.key === ' ') e.preventDefault();
                   }}
                   @keyup=${(e: KeyboardEvent) => {
-                    if (e.key === ' ') {
-                      this.emitSelect(seg);
-                    }
+                    if (e.key === ' ') this.emitSelect(seg);
                   }}
                 />
               `;
@@ -276,8 +277,10 @@ export class AuraDonutChartElement extends LitElement {
         </svg>
 
         <div class="center-readout tabular-nums" aria-hidden="true">
-          <div class="center-val" style="${activeSlice ? `color:${activeSlice.color}` : ''}">${readoutVal}</div>
-          <div class="center-lbl">${readoutLbl}</div>
+          <div class="center-val" style="${activeSlice ? `color:${activeSlice.color}` : ''}">
+            ${activeSlice ? `${activeSlice.pct.toFixed(1)}%` : this.centerValue}
+          </div>
+          <div class="center-lbl">${activeSlice ? activeSlice.label : this.centerLabel}</div>
         </div>
 
         <aura-chart-tooltip>
@@ -292,12 +295,7 @@ export class AuraDonutChartElement extends LitElement {
                   <span class="tip-v">${hoveredSlice.formattedValue ?? formatFullNumber(hoveredSlice.value)}</span>
                 </div>
                 ${hoveredSlice.subtext
-                  ? html`
-                      <div class="tip-row">
-                        <span class="tip-k">Detail</span>
-                        <span class="tip-v">${hoveredSlice.subtext}</span>
-                      </div>
-                    `
+                  ? html`<div class="tip-row"><span class="tip-k">Detail</span><span class="tip-v">${hoveredSlice.subtext}</span></div>`
                   : null}
               `
             : null}

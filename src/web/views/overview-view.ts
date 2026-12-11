@@ -1,10 +1,8 @@
-import { css, html, LitElement } from 'lit';
+import { css, html, LitElement, nothing, render as renderLit } from 'lit';
 import { live } from 'lit/directives/live.js';
-import { repeat } from 'lit/directives/repeat.js';
 import '@m3e/web/button';
 import '@m3e/web/callout';
 import '@m3e/web/chips';
-import type { M3eFilterChipElement } from '@m3e/web/chips';
 import '@m3e/web/date-input';
 import type { M3eDateInputElement } from '@m3e/web/date-input';
 import '@m3e/web/datepicker';
@@ -16,6 +14,9 @@ import type { M3eButtonSegmentElement } from '@m3e/web/segmented-button';
 import { M3eSnackbar } from '@m3e/web/snackbar';
 import '../ui/tooltip';
 import { computeChartTooltipAnchorPosition } from '../ui/chart-tooltip';
+import { SUPPORTS_HINT_POPOVER } from '../ui/popover-core';
+import { renderSourceFilterChips } from '../ui/requests-filter-helpers';
+import { SHARED_BASE_STYLES, SHARED_VISUALLY_HIDDEN_STYLES } from '../ui/shared-styles';
 import '../components/quota-heatmap';
 import {
   buildOverviewViewModel,
@@ -30,11 +31,7 @@ import { getModelColor } from '../../shared/catalog';
 import { formatCompactNumber, formatFullNumber } from '../../shared/format';
 import { formatHarnessLabel } from '../../shared/harness';
 import { getModelPricingRates, ModelPricingRegistry } from '../../shared/pricing';
-import type {
-  GlobalAnalyticsOverview,
-  HarnessId,
-  SessionAnalyticsData
-} from '../../types';
+import type { GlobalAnalyticsOverview, HarnessId, SessionAnalyticsData } from '../../types';
 import type { TimelineMetricMode, TimelineStackMode } from '../ui/charts';
 import '../ui/charts';
 import type { AuraWebDataClient } from '../data-client';
@@ -67,19 +64,14 @@ function parseLocalIsoDate(iso: string | undefined): Date | null {
   if (!m) return null;
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   if (Number.isNaN(d.getTime())) return null;
-  if (LOCAL_DATE_CACHE.size > 64) {
-    LOCAL_DATE_CACHE.clear();
-  }
+  if (LOCAL_DATE_CACHE.size > 64) LOCAL_DATE_CACHE.clear();
   LOCAL_DATE_CACHE.set(iso, d);
   return d;
 }
 
 function formatLocalIsoDate(d: Date | null | undefined): string {
   if (!d || Number.isNaN(d.getTime())) return '';
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 export class AuraOverviewViewElement extends LitElement {
@@ -100,550 +92,170 @@ export class AuraOverviewViewElement extends LitElement {
     timelineStack: { type: String, state: true },
     accountViewMode: { type: String, state: true },
     showAllTools: { type: Boolean, state: true },
-    showAllProjects: { type: Boolean, state: true },
-    pricingTipExpanded: { type: Boolean, state: true }
+    showAllProjects: { type: Boolean, state: true }
   };
 
-  static styles = css`
-    :host {
-      display: block;
-      min-width: 0;
-    }
-    *,
-    *::before,
-    *::after {
-      box-sizing: border-box;
-    }
-    .ov-root {
-      container: overview / inline-size;
-      min-width: 0;
-    }
-    .visually-hidden:where(:not(:focus-within, :active)) {
-      position: absolute !important;
-      clip-path: inset(50%) !important;
-      overflow: hidden !important;
-      width: 1px !important;
-      height: 1px !important;
-      margin: -1px !important;
-      padding: 0 !important;
-      border: 0 !important;
-      white-space: nowrap !important;
-    }
-    .toolbar {
-      display: flex;
-      justify-content: space-between;
-      align-items: safe center;
-      gap: 0.875rem;
-      flex-wrap: wrap;
-      margin-bottom: 1.125rem;
-    }
-    .seg-scroll {
-      max-width: 100%;
-      overflow-x: auto;
-      scrollbar-width: none;
-      scroll-padding-inline: 2rem;
-      scroll-snap-type: x proximity;
-      --fade-size: 2rem;
-      --fade-dir: right;
-      --fade-start-pos: 0;
-      --fade-end-pos: 100%;
-      mask:
-        linear-gradient(black, black) no-clip subtract,
-        linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
-        linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 / var(--fade-end) 100% no-repeat no-clip;
-      animation: reveal-fade-start linear both, hide-fade-end linear both;
-      animation-timeline: scroll(self inline);
-      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
-    }
-    .seg-scroll:dir(rtl) {
-      --fade-dir: left;
-      --fade-start-pos: 100%;
-      --fade-end-pos: 0;
-    }
-    .seg-scroll::-webkit-scrollbar {
-      display: none;
-    }
-    .seg-scroll m3e-button-segment {
-      scroll-snap-align: start;
-    }
-    .seg-scroll.more-start {
-      --fade-start: var(--fade-size);
-    }
-    .seg-scroll.more-end {
-      --fade-end: var(--fade-size);
-    }
-    @keyframes reveal-fade-start {
-      to {
-        --fade-start: var(--fade-size);
+  static styles = [
+    SHARED_BASE_STYLES,
+    SHARED_VISUALLY_HIDDEN_STYLES,
+    css`
+      :host { display: block; min-width: 0; }
+      .ov-root { container: overview / inline-size; min-width: 0; }
+      .toolbar { display: flex; justify-content: space-between; align-items: safe center; gap: 0.875rem; flex-wrap: wrap; margin-bottom: 1.125rem; }
+      .seg-scroll {
+        max-width: 100%; overflow-x: auto; scrollbar-width: none; scroll-padding-inline: 2rem; scroll-snap-type: x proximity;
+        --fade-size: 2rem; --fade-dir: right; --fade-start-pos: 0; --fade-end-pos: 100%;
+        mask:
+          linear-gradient(black, black) no-clip subtract,
+          linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
+          linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 / var(--fade-end) 100% no-repeat no-clip;
+        animation: reveal-fade-start linear both, hide-fade-end linear both;
+        animation-timeline: scroll(self inline);
+        animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
       }
-    }
-    @keyframes hide-fade-end {
-      from {
-        --fade-end: var(--fade-size);
+      .seg-scroll:dir(rtl) { --fade-dir: left; --fade-start-pos: 100%; --fade-end-pos: 0; }
+      .seg-scroll::-webkit-scrollbar { display: none; }
+      .seg-scroll m3e-button-segment { scroll-snap-align: start; }
+      .seg-scroll.more-start { --fade-start: var(--fade-size); }
+      .seg-scroll.more-end { --fade-end: var(--fade-size); }
+      @keyframes reveal-fade-start { to { --fade-start: var(--fade-size); } }
+      @keyframes hide-fade-end { from { --fade-end: var(--fade-size); } }
+      .custom-dates {
+        display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.375rem; min-block-size: 2.25rem;
+        padding: 0.1875rem 0.375rem 0.1875rem 0.75rem; border-radius: 9999px;
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 48%, transparent);
+        background: var(--md-sys-color-surface-container-low);
       }
-    }
-    .custom-dates {
-      display: inline-flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.375rem;
-      min-block-size: 2.25rem;
-      padding: 0.1875rem 0.375rem 0.1875rem 0.75rem;
-      border-radius: 9999px;
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 48%, transparent);
-      background: var(--md-sys-color-surface-container-low);
-    }
-    .custom-date-group {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-      padding: 0.25rem 0.5rem;
-      border-radius: 9999px;
-      transition: background 140ms ease;
-    }
-    .custom-date-group:focus-within {
-      background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent);
-    }
-    .date-label {
-      font-size: 0.75rem;
-      font-weight: 600;
-      color: var(--md-sys-color-on-surface-variant);
-      user-select: none;
-    }
-    .custom-date-group m3e-date-input {
-      font-size: 0.8125rem;
-      font-weight: 500;
-      font-variant-numeric: tabular-nums;
-      --m3e-date-input-focused-container-color: var(--md-sys-color-primary-container);
-      --m3e-date-input-focused-color: var(--md-sys-color-on-primary-container);
-    }
-    .custom-dates m3e-icon-button {
-      --md-sys-density-scale: -3;
-    }
-    m3e-callout.empty-callout {
-      display: block;
-      margin-bottom: 1.125rem;
-      --m3e-callout-rounded-shape: var(--aura-shape-lg, 22px);
-      --m3e-callout-top-space: 0.875rem;
-      --m3e-callout-bottom-space: 0.875rem;
-      --m3e-callout-leading-space: 1.125rem;
-      --m3e-callout-trailing-space: 1.125rem;
-    }
-    .empty-banner {
-      display: flex;
-      justify-content: space-between;
-      align-items: safe center;
-      flex-wrap: wrap;
-      gap: 0.75rem;
-    }
-    .empty-banner-copy {
-      font-size: 0.8125rem;
-      line-height: 1.45;
-      color: var(--md-sys-color-on-secondary-container);
-    }
-    .empty-banner-copy strong {
-      color: inherit;
-    }
-    .empty-banner-actions {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      flex-wrap: wrap;
-    }
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
-      gap: 0.75rem;
-      margin-bottom: 1.125rem;
-    }
-    .kpi-card {
-      background: var(--md-sys-color-surface-container-low);
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
-      border-radius: var(--aura-shape-xl, 28px);
-      padding: 1.125rem 1.25rem;
-      min-width: 0;
-    }
-    .kpi-label {
-      font-size: 0.71875rem;
-      font-weight: 700;
-      line-height: 1.3;
-      color: var(--md-sys-color-on-surface-variant);
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-    }
-    .kpi-val {
-      font-size: 1.6875rem;
-      font-weight: 800;
-      line-height: 1.15;
-      margin: 0.375rem 0 0.25rem 0;
-      color: var(--md-sys-color-on-surface);
-      letter-spacing: -0.025em;
-    }
-    .kpi-sub {
-      font-size: 0.75rem;
-      line-height: 1.35;
-      color: var(--md-sys-color-on-surface-variant);
-      overflow-wrap: anywhere;
-    }
-    .kpi-delta {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.25rem;
-      margin-top: 0.4375rem;
-      padding: 0.125rem 0.5rem;
-      border-radius: 9999px;
-      font-size: 0.6875rem;
-      font-weight: 700;
-      line-height: 1.35;
-      color: var(--md-sys-color-on-surface-variant);
-      background: var(--md-sys-color-surface-container);
-      border: 1px solid color-mix(in oklab, var(--md-sys-color-outline-variant) 45%, transparent);
-      max-width: 100%;
-    }
-    .kpi-delta.positive {
-      color: light-dark(#047857, #34d399);
-      background: color-mix(in oklab, var(--aura-tier-healthy, #10b981) 12%, transparent);
-      border-color: color-mix(in oklab, var(--aura-tier-healthy, #10b981) 34%, transparent);
-    }
-    .kpi-delta.negative {
-      color: light-dark(#b91c1c, #f87171);
-      background: color-mix(in oklab, var(--aura-tier-break, #ef4444) 12%, transparent);
-      border-color: color-mix(in oklab, var(--aura-tier-break, #ef4444) 34%, transparent);
-    }
-    .kpi-delta-ref {
-      font-weight: 500;
-      opacity: 0.85;
-    }
-    @media (forced-colors: active) {
-      .kpi-delta,
-      .kpi-delta.positive,
+      .custom-date-group { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.5rem; border-radius: 9999px; transition: background 140ms ease; }
+      .custom-date-group:focus-within { background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent); }
+      .date-label { font-size: 0.75rem; font-weight: 600; color: var(--md-sys-color-on-surface-variant); user-select: none; }
+      .custom-date-group m3e-date-input {
+        font-size: 0.8125rem; font-weight: 500; font-variant-numeric: tabular-nums;
+        --m3e-date-input-focused-container-color: var(--md-sys-color-primary-container);
+        --m3e-date-input-focused-color: var(--md-sys-color-on-primary-container);
+      }
+      .custom-dates m3e-icon-button { --md-sys-density-scale: -3; }
+      m3e-callout.empty-callout {
+        display: block; margin-bottom: 1.125rem; --m3e-callout-rounded-shape: var(--aura-shape-lg, 22px);
+        --m3e-callout-top-space: 0.875rem; --m3e-callout-bottom-space: 0.875rem;
+        --m3e-callout-leading-space: 1.125rem; --m3e-callout-trailing-space: 1.125rem;
+      }
+      .empty-banner { display: flex; justify-content: space-between; align-items: safe center; flex-wrap: wrap; gap: 0.75rem; }
+      .empty-banner-copy { font-size: 0.8125rem; line-height: 1.45; color: var(--md-sys-color-on-secondary-container); }
+      .empty-banner-actions { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+      .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 0.75rem; margin-bottom: 1.125rem; }
+      .kpi-card {
+        background: var(--md-sys-color-surface-container-low);
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+        border-radius: var(--aura-shape-xl, 28px); padding: 1.125rem 1.25rem; min-width: 0;
+      }
+      .kpi-label { font-size: 0.71875rem; font-weight: 700; line-height: 1.3; color: var(--md-sys-color-on-surface-variant); text-transform: uppercase; letter-spacing: 0.05em; }
+      .kpi-val { font-size: 1.6875rem; font-weight: 800; line-height: 1.15; margin: 0.375rem 0 0.25rem 0; color: var(--md-sys-color-on-surface); letter-spacing: -0.025em; }
+      .kpi-sub { font-size: 0.75rem; line-height: 1.35; color: var(--md-sys-color-on-surface-variant); overflow-wrap: anywhere; }
+      .kpi-delta {
+        display: inline-flex; align-items: center; gap: 0.25rem; margin-top: 0.4375rem; padding: 0.125rem 0.5rem;
+        border-radius: 9999px; font-size: 0.6875rem; font-weight: 700; line-height: 1.35;
+        color: var(--md-sys-color-on-surface-variant); background: var(--md-sys-color-surface-container);
+        border: 1px solid color-mix(in oklab, var(--md-sys-color-outline-variant) 45%, transparent); max-width: 100%;
+      }
+      .kpi-delta.positive {
+        color: light-dark(#047857, #34d399);
+        background: color-mix(in oklab, var(--aura-tier-healthy, #10b981) 12%, transparent);
+        border-color: color-mix(in oklab, var(--aura-tier-healthy, #10b981) 34%, transparent);
+      }
       .kpi-delta.negative {
-        background: Canvas;
-        color: CanvasText;
-        border-color: CanvasText;
+        color: light-dark(#b91c1c, #f87171);
+        background: color-mix(in oklab, var(--aura-tier-break, #ef4444) 12%, transparent);
+        border-color: color-mix(in oklab, var(--aura-tier-break, #ef4444) 34%, transparent);
       }
-    }
-    .stack {
-      display: flex;
-      flex-direction: column;
-      gap: 1.125rem;
-    }
-    .two-col {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 1.125rem;
-    }
-    @media (min-width: 860px) {
-      .two-col {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+      .kpi-delta-ref { font-weight: 500; opacity: 0.85; }
+      @media (forced-colors: active) {
+        .kpi-delta, .kpi-delta.positive, .kpi-delta.negative { background: Canvas; color: CanvasText; border-color: CanvasText; }
       }
-    }
-    @supports (container-type: inline-size) {
-      @media (min-width: 860px) {
-        .two-col {
-          grid-template-columns: minmax(0, 1fr);
-        }
+      .stack { display: flex; flex-direction: column; gap: 1.125rem; }
+      .two-col { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.125rem; }
+      @media (min-width: 860px) { .two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+      @supports (container-type: inline-size) {
+        @media (min-width: 860px) { .two-col { grid-template-columns: minmax(0, 1fr); } }
+        @container overview (inline-size >= 52rem) { .two-col { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
       }
-      @container overview (inline-size >= 52rem) {
-        .two-col {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-        }
+      .deferred-section { contain: layout style paint; }
+      @supports (content-visibility: auto) {
+        .deferred-section { content-visibility: auto; contain-intrinsic-size: auto none auto 22rem; }
       }
-    }
-    .deferred-section {
-      contain: layout style paint;
-    }
-    @supports (content-visibility: auto) {
-      .deferred-section {
-        content-visibility: auto;
-        contain-intrinsic-size: auto none auto 22rem;
+      .card-panel {
+        background: var(--md-sys-color-surface-container-low);
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+        border-radius: var(--aura-shape-xl, 28px); padding: 1.25rem 1.5rem; min-width: 0; contain: layout style paint;
       }
-    }
-    .card-panel {
-      background: var(--md-sys-color-surface-container-low);
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
-      border-radius: var(--aura-shape-xl, 28px);
-      padding: 1.25rem 1.5rem;
-      min-width: 0;
-      contain: layout style paint;
-    }
-    .card-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: safe center;
-      gap: 0.75rem;
-      margin-bottom: 1rem;
-      flex-wrap: wrap;
-    }
-    .card-title {
-      font-size: 0.96875rem;
-      font-weight: 700;
-      line-height: 1.3;
-      margin: 0;
-      color: var(--md-sys-color-on-surface);
-      letter-spacing: -0.01em;
-    }
-    .card-desc {
-      font-size: 0.75rem;
-      line-height: 1.35;
-      color: var(--md-sys-color-on-surface-variant);
-      margin-top: 0.125rem;
-    }
-    .legend-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.75rem;
-      width: 100%;
-      min-block-size: 2.5rem;
-      padding: 0.5625rem 0.75rem;
-      border: none;
-      border-radius: 14px;
-      background: var(--md-sys-color-surface-container);
-      color: inherit;
-      font: inherit;
-      text-align: start;
-      transition: background 140ms ease;
-    }
-    .legend-row.compact {
-      min-block-size: 2.25rem;
-      padding: 0.4375rem 0.6875rem;
-    }
-    .legend-row.clickable {
-      cursor: pointer;
-    }
-    .legend-row:hover,
-    .legend-row.active,
-    .legend-row:focus-visible {
-      background: var(--md-sys-color-surface-container-high);
-    }
-    .legend-row:focus-visible {
-      outline: 2px solid var(--md-sys-color-primary, #9b4528);
-      outline-offset: 2px;
-    }
-    @media (prefers-reduced-motion: no-preference) {
-      .legend-row.clickable {
-        transition: background 140ms ease, transform 160ms var(--aura-spring, ease), scale 120ms ease-out;
+      .card-head { display: flex; justify-content: space-between; align-items: safe center; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap; }
+      .card-title { font-size: 0.96875rem; font-weight: 700; line-height: 1.3; margin: 0; color: var(--md-sys-color-on-surface); letter-spacing: -0.01em; }
+      .card-desc { font-size: 0.75rem; line-height: 1.35; color: var(--md-sys-color-on-surface-variant); margin-top: 0.125rem; }
+      .legend-row {
+        display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; width: 100%;
+        min-block-size: 2.5rem; padding: 0.5625rem 0.75rem; border: none; border-radius: 14px;
+        background: var(--md-sys-color-surface-container); color: inherit; font: inherit; text-align: start;
       }
-      .legend-row.clickable:hover {
-        transform: translateX(2px);
+      .swatch-dot { width: 0.625rem; height: 0.625rem; border-radius: 9999px; flex-shrink: 0; }
+      .legend-main { min-width: 0; flex: 1 1 auto; }
+      .legend-title { font-size: 0.8125rem; font-weight: 600; line-height: 1.35; color: var(--md-sys-color-on-surface); overflow-wrap: anywhere; }
+      .legend-sub { font-size: 0.71875rem; line-height: 1.35; color: var(--md-sys-color-on-surface-variant); display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.125rem; overflow-wrap: anywhere; }
+      .legend-right { text-align: end; flex-shrink: 0; white-space: nowrap; }
+      .legend-val { font-size: 0.8125rem; font-weight: 700; line-height: 1.3; color: var(--md-sys-color-on-surface); }
+      .legend-pct { font-size: 0.6875rem; line-height: 1.3; color: var(--md-sys-color-on-surface-variant); }
+      .subagent-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.75rem), 1fr)); gap: 0.625rem; }
+      .loading-box { display: flex; align-items: center; justify-content: center; gap: 0.75rem; padding: 4rem 1.5rem; font-size: 0.875rem; color: var(--md-sys-color-on-surface-variant); }
+      .kpi-head-row { display: flex; align-items: center; justify-content: space-between; gap: 0.375rem; }
+      .kpi-info-btn {
+        display: inline-flex; align-items: center; justify-content: center; width: 1.375rem; height: 1.375rem;
+        padding: 0; border: none; border-radius: 9999px;
+        background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 10%, transparent);
+        color: var(--md-sys-color-on-surface-variant); cursor: pointer; flex-shrink: 0;
+        transition: background 140ms ease, color 140ms ease;
       }
-      .legend-row.clickable:active {
-        scale: 0.99;
-      }
-    }
-    .legend-left {
-      display: flex;
-      align-items: center;
-      gap: 0.625rem;
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-    .swatch-dot {
-      width: 0.625rem;
-      height: 0.625rem;
-      border-radius: 9999px;
-      flex-shrink: 0;
-    }
-    .legend-main {
-      min-width: 0;
-      flex: 1 1 auto;
-    }
-    .legend-title {
-      font-size: 0.8125rem;
-      font-weight: 600;
-      line-height: 1.35;
-      color: var(--md-sys-color-on-surface);
-      overflow-wrap: anywhere;
-    }
-    .legend-sub {
-      font-size: 0.71875rem;
-      line-height: 1.35;
-      color: var(--md-sys-color-on-surface-variant);
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.5rem;
-      margin-top: 0.125rem;
-      overflow-wrap: anywhere;
-    }
-    .legend-right {
-      text-align: end;
-      flex-shrink: 0;
-      white-space: nowrap;
-    }
-    .legend-val {
-      font-size: 0.8125rem;
-      font-weight: 700;
-      line-height: 1.3;
-      color: var(--md-sys-color-on-surface);
-    }
-    .legend-pct {
-      font-size: 0.6875rem;
-      line-height: 1.3;
-      color: var(--md-sys-color-on-surface-variant);
-    }
-    .subagent-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 13.75rem), 1fr));
-      gap: 0.625rem;
-    }
-    .loading-box {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 0.75rem;
-      padding: 4rem 1.5rem;
-      font-size: 0.875rem;
-      color: var(--md-sys-color-on-surface-variant);
-    }
-    .kpi-head-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.375rem;
-    }
-    .kpi-info-btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 1.375rem;
-      height: 1.375rem;
-      padding: 0;
-      border: none;
-      border-radius: 9999px;
-      background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 10%, transparent);
-      color: var(--md-sys-color-on-surface-variant);
-      cursor: pointer;
-      flex-shrink: 0;
-      transition: background 140ms ease, color 140ms ease;
-    }
-    .kpi-info-btn:hover,
-    .kpi-info-btn:focus-visible {
-      background: var(--md-sys-color-secondary-container);
-      color: var(--md-sys-color-on-secondary-container);
-    }
-    .pricing-popover {
-      margin: 0;
-      padding: 0.75rem 0.875rem;
-      max-width: min(24rem, calc(100vw - 1.5rem));
-      border-radius: var(--aura-shape-md, 16px);
-      background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 96%, transparent);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
-      color: var(--md-sys-color-on-surface);
-      border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 42%, transparent);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
-      font-size: 0.75rem;
-      line-height: 1.4;
-      font-variant-numeric: tabular-nums;
-      z-index: 9998;
-    }
-    .pricing-popover::backdrop {
-      background: transparent;
-    }
-    @supports (position-area: block-end) {
+      .kpi-info-btn:hover, .kpi-info-btn:focus-visible { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
       .pricing-popover {
-        inset: auto;
-        margin: 0;
-        position-area: block-end span-inline-end;
-        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+        margin: 0; padding: 0.75rem 0.875rem; max-width: min(24rem, calc(100vw - 1.5rem));
+        border-radius: var(--aura-shape-md, 16px);
+        background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 96%, transparent);
+        backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+        color: var(--md-sys-color-on-surface);
+        border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 42%, transparent);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+        font-size: 0.75rem; line-height: 1.4; font-variant-numeric: tabular-nums; z-index: 9998;
       }
-    }
-    .pricing-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 0.75rem;
-      margin-bottom: 0.5rem;
-      padding-bottom: 0.375rem;
-      border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
-      font-weight: 700;
-    }
-    .pricing-badge {
-      font-size: 0.65625rem;
-      font-weight: 600;
-      padding: 0.125rem 0.4375rem;
-      border-radius: 9999px;
-      background: var(--md-sys-color-secondary-container);
-      color: var(--md-sys-color-on-secondary-container);
-    }
-    .pricing-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 0.6875rem;
-    }
-    .pricing-table th {
-      text-align: end;
-      font-weight: 600;
-      color: var(--md-sys-color-on-surface-variant);
-      padding: 0.1875rem 0.375rem;
-    }
-    .pricing-table th:first-child {
-      text-align: start;
-      padding-left: 0;
-    }
-    .pricing-table td {
-      text-align: end;
-      padding: 0.25rem 0.375rem;
-      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 18%, transparent);
-    }
-    .pricing-table td:first-child {
-      text-align: start;
-      padding-left: 0;
-      display: flex;
-      align-items: center;
-      gap: 0.375rem;
-      font-weight: 600;
-    }
-    .pricing-foot {
-      margin-top: 0.5rem;
-      padding-top: 0.375rem;
-      border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
-      font-size: 0.6875rem;
-      color: var(--md-sys-color-on-surface-variant);
-      display: flex;
-      justify-content: space-between;
-      gap: 0.5rem;
-    }
-    .subagent-summary-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 0.625rem;
-      margin-bottom: 0.5rem;
-      font-size: 0.75rem;
-      color: var(--md-sys-color-on-surface-variant);
-    }
-    .subagent-legend {
-      display: flex;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 0.875rem;
-    }
-    .subagent-legend-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.375rem;
-    }
-    .subagent-split-track {
-      display: flex;
-      width: 100%;
-      height: 6px;
-      border-radius: 9999px;
-      overflow: hidden;
-      background: var(--md-sys-color-surface-container-highest);
-      margin-bottom: 0.875rem;
-    }
-    .subagent-split-main {
-      height: 100%;
-      background: var(--md-sys-color-primary);
-    }
-    .subagent-split-sub {
-      height: 100%;
-      background: var(--aura-tok-think);
-    }
-  `;
+      .pricing-popover::backdrop { background: transparent; }
+      @supports (position-area: block-end) {
+        .pricing-popover {
+          inset: auto; margin: 0; position-area: block-end span-inline-end;
+          position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+        }
+      }
+      .pricing-head {
+        display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;
+        margin-bottom: 0.5rem; padding-bottom: 0.375rem;
+        border-bottom: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 30%, transparent);
+        font-weight: 700;
+      }
+      .pricing-badge { font-size: 0.65625rem; font-weight: 600; padding: 0.125rem 0.4375rem; border-radius: 9999px; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
+      .pricing-table { width: 100%; border-collapse: collapse; font-size: 0.6875rem; }
+      .pricing-table th { text-align: end; font-weight: 600; color: var(--md-sys-color-on-surface-variant); padding: 0.1875rem 0.375rem; }
+      .pricing-table th:first-child { text-align: start; padding-left: 0; }
+      .pricing-table td { text-align: end; padding: 0.25rem 0.375rem; border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 18%, transparent); }
+      .pricing-table td:first-child { text-align: start; padding-left: 0; display: flex; align-items: center; gap: 0.375rem; font-weight: 600; }
+      .pricing-foot {
+        margin-top: 0.5rem; padding-top: 0.375rem;
+        border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 28%, transparent);
+        font-size: 0.6875rem; color: var(--md-sys-color-on-surface-variant); display: flex; justify-content: space-between; gap: 0.5rem;
+      }
+      .subagent-summary-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.625rem; margin-bottom: 0.5rem; font-size: 0.75rem; color: var(--md-sys-color-on-surface-variant); }
+      .subagent-legend { display: flex; align-items: center; flex-wrap: wrap; gap: 0.875rem; }
+      .subagent-legend-item { display: inline-flex; align-items: center; gap: 0.375rem; }
+      .subagent-split-track { display: flex; width: 100%; height: 6px; border-radius: 9999px; overflow: hidden; background: var(--md-sys-color-surface-container-highest); margin-bottom: 0.875rem; }
+      .subagent-split-main { height: 100%; background: var(--md-sys-color-primary); }
+      .subagent-split-sub { height: 100%; background: var(--aura-tok-think); }
+    `
+  ];
 
   declare client: AuraWebDataClient;
   declare overview: GlobalAnalyticsOverview | null;
@@ -662,12 +274,13 @@ export class AuraOverviewViewElement extends LitElement {
   declare accountViewMode: 'donut' | 'heatmap';
   declare showAllTools: boolean;
   declare showAllProjects: boolean;
-  declare pricingTipExpanded: boolean;
 
   private cachedVm: OverviewViewModel | null = null;
   private segScrollObs: IntersectionObserver | null = null;
   private observedSegScroller: Element | null = null;
-  private pricingHintSetupDone = false;
+  private boundPricingTipEl: HTMLElement | null = null;
+  private pricingCleanup: (() => void) | null = null;
+  private pricingTipOpen = false;
 
   constructor() {
     super();
@@ -693,7 +306,6 @@ export class AuraOverviewViewElement extends LitElement {
     this.accountViewMode = saved?.accountViewMode ?? 'donut';
     this.showAllTools = saved?.showAllTools ?? false;
     this.showAllProjects = saved?.showAllProjects ?? false;
-    this.pricingTipExpanded = false;
   }
 
   disconnectedCallback(): void {
@@ -701,26 +313,33 @@ export class AuraOverviewViewElement extends LitElement {
     this.segScrollObs?.disconnect();
     this.segScrollObs = null;
     this.observedSegScroller = null;
+    this.pricingCleanup?.();
+    this.pricingCleanup = null;
+    this.boundPricingTipEl = null;
+    this.pricingTipOpen = false;
   }
 
   protected willUpdate(changed: Map<string, unknown>): void {
     const vmDeps: Array<keyof AuraOverviewViewElement> = [
-      'overview',
-      'sessionData',
-      'range',
-      'customStart',
-      'customEnd',
-      'projectScope',
-      'accountScope'
+      'overview', 'sessionData', 'range', 'customStart', 'customEnd', 'projectScope', 'accountScope'
     ];
     if (!this.cachedVm || vmDeps.some((k) => changed.has(k))) {
-      this.cachedVm = this.computeViewModel();
+      this.cachedVm = buildOverviewViewModel(this.overview, this.sessionData, {
+        range: this.range,
+        customStart: this.customStart,
+        customEnd: this.customEnd,
+        projectScope: this.projectScope,
+        accountScope: this.accountScope
+      });
     }
   }
 
   protected updated(): void {
     this.setupScrollAffordanceFallback();
     this.setupPricingToggletip();
+    if (this.pricingTipOpen && this.boundPricingTipEl && this.cachedVm) {
+      renderLit(this.renderPricingPopover(this.cachedVm), this.boundPricingTipEl);
+    }
   }
 
   private setupPricingToggletip(): void {
@@ -728,80 +347,97 @@ export class AuraOverviewViewElement extends LitElement {
       | (HTMLElement & { popover?: string; showPopover?: () => void; hidePopover?: () => void })
       | null;
     const btn = this.renderRoot.querySelector('#btn-cost-pricing-info') as HTMLElement | null;
-    if (!tip || !btn) return;
-
-    if (!this.pricingHintSetupDone) {
-      this.pricingHintSetupDone = true;
-
-      // Switch `popover="hint"` toggletips to `auto` before opening where `hint` is unsupported
-      const probe = document.createElement('div') as HTMLDivElement & { popover?: string };
-      let supportsHint = false;
-      try {
-        probe.popover = 'hint';
-        supportsHint = probe.popover === 'hint';
-      } catch {}
-
-      if (!supportsHint) {
-        tip.addEventListener('beforetoggle', (ev: Event) => {
-          const toggleEv = ev as Event & { newState?: string };
-          if (toggleEv.newState === 'open' && tip.getAttribute('popover') === 'hint') {
-            tip.setAttribute('popover', 'auto');
-          }
-        });
+    if (!tip || !btn) {
+      if (this.pricingCleanup) {
+        this.pricingCleanup();
+        this.pricingCleanup = null;
+        this.boundPricingTipEl = null;
       }
+      return;
+    }
+    if (tip === this.boundPricingTipEl) return;
 
-      tip.addEventListener('toggle', (ev: Event) => {
-        const toggleEv = ev as Event & { newState?: string };
-        const isOpen = toggleEv.newState === 'open';
-        this.pricingTipExpanded = isOpen;
-        if (isOpen && !window.CSS?.supports?.('position-area', 'block-end')) {
+    this.pricingCleanup?.();
+    this.boundPricingTipEl = tip;
+    const cleanups: Array<() => void> = [];
+
+    if (!SUPPORTS_HINT_POPOVER) {
+      const onBeforeToggle = (ev: Event) => {
+        if ((ev as ToggleEvent).newState === 'open' && tip.getAttribute('popover') === 'hint') {
+          tip.setAttribute('popover', 'auto');
+        }
+      };
+      tip.addEventListener('beforetoggle', onBeforeToggle);
+      cleanups.push(() => tip.removeEventListener('beforetoggle', onBeforeToggle));
+    }
+
+    const onToggle = (ev: Event) => {
+      const isOpen = (ev as ToggleEvent).newState === 'open';
+      this.pricingTipOpen = isOpen;
+      btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      if (isOpen && this.cachedVm) {
+        renderLit(this.renderPricingPopover(this.cachedVm), tip);
+        if (!window.CSS?.supports?.('position-area', 'block-end')) {
           this.positionPricingPopoverFallback(btn, tip);
         }
-      });
-
-      // Progressive hover/focus trigger fallback when native `interestfor` is unavailable
-      if (!('interestForElement' in HTMLButtonElement.prototype)) {
-        let hideTimer: ReturnType<typeof setTimeout> | null = null;
-        const cancelHide = () => {
-          if (hideTimer) {
-            clearTimeout(hideTimer);
-            hideTimer = null;
-          }
-        };
-        const openPopover = () => {
-          cancelHide();
-          try {
-            if (!tip.matches(':popover-open')) tip.showPopover?.();
-          } catch {}
-        };
-        const scheduleClose = () => {
-          cancelHide();
-          hideTimer = setTimeout(() => {
-            try {
-              if (tip.matches(':popover-open')) tip.hidePopover?.();
-            } catch {}
-          }, 160);
-        };
-        btn.addEventListener('mouseenter', openPopover);
-        btn.addEventListener('mouseleave', scheduleClose);
-        btn.addEventListener('focusin', openPopover);
-        btn.addEventListener('focusout', scheduleClose);
-        tip.addEventListener('mouseenter', cancelHide);
-        tip.addEventListener('mouseleave', scheduleClose);
+      } else if (!isOpen) {
+        renderLit(nothing, tip);
       }
+    };
+    tip.addEventListener('toggle', onToggle);
+    cleanups.push(() => tip.removeEventListener('toggle', onToggle));
+
+    if (!('interestForElement' in HTMLButtonElement.prototype)) {
+      let hideTimer: ReturnType<typeof setTimeout> | null = null;
+      const cancelHide = () => {
+        if (hideTimer !== null) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+      };
+      const openPopover = () => {
+        cancelHide();
+        try {
+          if (!tip.matches(':popover-open')) tip.showPopover?.();
+        } catch {}
+      };
+      const scheduleClose = () => {
+        cancelHide();
+        hideTimer = setTimeout(() => {
+          hideTimer = null;
+          try {
+            if (tip.matches(':popover-open')) tip.hidePopover?.();
+          } catch {}
+        }, 160);
+      };
+      const pairs: Array<[HTMLElement, string, EventListener]> = [
+        [btn, 'mouseenter', openPopover],
+        [btn, 'mouseleave', scheduleClose],
+        [btn, 'focusin', openPopover],
+        [btn, 'focusout', scheduleClose],
+        [tip, 'mouseenter', cancelHide],
+        [tip, 'mouseleave', scheduleClose]
+      ];
+      for (const [el, evt, fn] of pairs) el.addEventListener(evt, fn);
+      cleanups.push(() => {
+        cancelHide();
+        for (const [el, evt, fn] of pairs) el.removeEventListener(evt, fn);
+      });
     }
+
+    this.pricingCleanup = () => {
+      for (const fn of cleanups) fn();
+    };
   }
 
   private positionPricingPopoverFallback(anchor: HTMLElement, tip: HTMLElement): void {
     const rect = anchor.getBoundingClientRect();
-    const tipWidth = tip.offsetWidth || 320;
-    const tipHeight = tip.offsetHeight || 180;
     const { x, y } = computeChartTooltipAnchorPosition({
       anchorLeft: rect.left,
       anchorRight: rect.right,
       anchorTop: rect.bottom + 8,
-      tipWidth,
-      tipHeight,
+      tipWidth: tip.offsetWidth || 320,
+      tipHeight: tip.offsetHeight || 180,
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight,
       gap: 0,
@@ -809,7 +445,7 @@ export class AuraOverviewViewElement extends LitElement {
     });
     tip.style.position = 'fixed';
     tip.style.inset = '0 auto auto 0';
-    tip.style.left = `${Math.max(12, Math.min(window.innerWidth - tipWidth - 12, Math.round(rect.left)))}px`;
+    tip.style.left = `${x}px`;
     tip.style.top = `${y}px`;
   }
 
@@ -828,11 +464,8 @@ export class AuraOverviewViewElement extends LitElement {
     this.segScrollObs = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.target === first) {
-            scroller.classList.toggle('more-start', entry.intersectionRatio < 1);
-          } else if (entry.target === last) {
-            scroller.classList.toggle('more-end', entry.intersectionRatio < 1);
-          }
+          if (entry.target === first) scroller.classList.toggle('more-start', entry.intersectionRatio < 1);
+          else if (entry.target === last) scroller.classList.toggle('more-end', entry.intersectionRatio < 1);
         }
       },
       { root: scroller, threshold: 1, rootMargin: '1px' }
@@ -857,8 +490,7 @@ export class AuraOverviewViewElement extends LitElement {
   }
 
   public applyDefaultRangeIfUnset(next: TimeRangeOption): void {
-    if (loadOverviewSessionState()?.range) return;
-    this.range = next;
+    if (!loadOverviewSessionState()?.range) this.range = next;
   }
 
   private onRangeSelect(next: TimeRangeOption, ev?: Event) {
@@ -869,8 +501,7 @@ export class AuraOverviewViewElement extends LitElement {
       this.customEnd = ctx.endDate;
     }
     this.persistState(true);
-    const target = ev?.currentTarget as HTMLElement | null;
-    target?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    (ev?.currentTarget as HTMLElement | null)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
 
   private renderDeltaBadge(delta: OverviewKpiDelta | undefined, comparisonLabel?: string) {
@@ -888,14 +519,10 @@ export class AuraOverviewViewElement extends LitElement {
   private onCustomDateChange(bound: 'start' | 'end', value: string) {
     if (bound === 'start') {
       this.customStart = value;
-      if (this.customEnd && value && value > this.customEnd) {
-        this.customEnd = value;
-      }
+      if (this.customEnd && value && value > this.customEnd) this.customEnd = value;
     } else {
       this.customEnd = value;
-      if (this.customStart && value && value < this.customStart) {
-        this.customStart = value;
-      }
+      if (this.customStart && value && value < this.customStart) this.customStart = value;
     }
     this.persistState(true);
   }
@@ -915,91 +542,32 @@ export class AuraOverviewViewElement extends LitElement {
     this.persistState(true);
   }
 
-  private onSourceSelect(next: HarnessId) {
-    this.dispatchEvent(
-      new CustomEvent('source-change', {
-        detail: next,
-        bubbles: true,
-        composed: true
-      })
-    );
+  private emit(name: string, detail?: unknown) {
+    this.dispatchEvent(new CustomEvent(name, { detail, bubbles: true, composed: true }));
   }
 
   private filterRequests(detail: Record<string, string>) {
-    const merged =
-      this.sourceFilter && !detail.source ? { ...detail, source: this.sourceFilter } : detail;
-    this.dispatchEvent(
-      new CustomEvent('filter-requests', {
-        detail: merged,
-        bubbles: true,
-        composed: true
-      })
-    );
+    this.emit('filter-requests', this.sourceFilter && !detail.source ? { ...detail, source: this.sourceFilter } : detail);
   }
 
   public openSessionOverview(): void {
     this.range = 'session';
     this.persistState(true);
     void this.updateComplete.then(() => {
-      const segBtn = this.renderRoot.querySelector(
-        'm3e-button-segment[value="session"]'
-      ) as HTMLElement | null;
+      const segBtn = this.renderRoot.querySelector('m3e-button-segment[value="session"]') as HTMLElement | null;
       segBtn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    });
-  }
-
-  private switchTab(tab: 'requests' | 'sessions') {
-    this.dispatchEvent(
-      new CustomEvent('switch-tab', {
-        detail: tab,
-        bubbles: true,
-        composed: true
-      })
-    );
-  }
-
-  private inspectPinnedSession(conversationId: string) {
-    this.dispatchEvent(
-      new CustomEvent('inspect-session', {
-        detail: conversationId,
-        bubbles: true,
-        composed: true
-      })
-    );
-  }
-
-  private clearPinnedSession() {
-    this.dispatchEvent(
-      new CustomEvent('clear-pinned-session', {
-        bubbles: true,
-        composed: true
-      })
-    );
-  }
-
-  private computeViewModel() {
-    return buildOverviewViewModel(this.overview, this.sessionData, {
-      range: this.range,
-      customStart: this.customStart,
-      customEnd: this.customEnd,
-      projectScope: this.projectScope,
-      accountScope: this.accountScope
     });
   }
 
   private async openProjectDir(fullPath: string) {
     if (!fullPath || !this.client) return;
     const res = await this.client.openDirectory(fullPath);
-    if (!res.ok) {
-      M3eSnackbar.open(res.error || 'Failed to open directory');
-    }
+    if (!res.ok) M3eSnackbar.open(res.error || 'Failed to open directory');
   }
 
   private renderPricingPopover(vm: OverviewViewModel) {
-    const registry = ModelPricingRegistry.getInstance();
-    const meta = registry.getMetadata();
-    const sourceLabel =
-      meta.source === 'online' ? 'Live Online' : meta.source === 'cache' ? 'Cached' : 'Fallback';
+    const meta = ModelPricingRegistry.getInstance().getMetadata();
+    const sourceLabel = meta.source === 'online' ? 'Live Online' : meta.source === 'cache' ? 'Cached' : 'Fallback';
     const usedColors = new Set<string>();
     const models = vm.models.filter((m) => m.totalTokens > 0 || m.cost > 0);
 
@@ -1011,25 +579,14 @@ export class AuraOverviewViewElement extends LitElement {
       ${models.length > 0
         ? html`
             <table class="pricing-table">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th>Input</th>
-                  <th>Output</th>
-                  <th>Cache</th>
-                  <th>Est.</th>
-                </tr>
-              </thead>
+              <thead><tr><th>Model</th><th>Input</th><th>Output</th><th>Cache</th><th>Est.</th></tr></thead>
               <tbody>
                 ${models.map((m, idx) => {
                   const rates = getModelPricingRates(m.modelId, m.modelName);
                   const color = getModelColor(m.modelId, idx, usedColors);
                   return html`
                     <tr>
-                      <td>
-                        <i class="swatch-dot" aria-hidden="true" style="background:${color}"></i>
-                        <span>${m.modelName}</span>
-                      </td>
+                      <td><i class="swatch-dot" aria-hidden="true" style="background:${color}"></i><span>${m.modelName}</span></td>
                       <td>$${rates.inputRate.toFixed(2)}</td>
                       <td>$${rates.outputRate.toFixed(2)}</td>
                       <td>$${rates.cacheRate.toFixed(3)}</td>
@@ -1059,138 +616,90 @@ export class AuraOverviewViewElement extends LitElement {
     }
 
     const vm = this.cachedVm;
-    if (!vm) {
-      return html`<div class="loading-box">No analytics data found yet.</div>`;
-    }
+    if (!vm) return html`<div class="loading-box">No analytics data found yet.</div>`;
 
-    const hasGlobalHistory = (this.overview?.totalRequests || 0) > 0;
-    const isEmptyWindow = vm.requests === 0 && hasGlobalHistory;
+    const isEmptyWindow = vm.requests === 0 && (this.overview?.totalRequests || 0) > 0;
     const isEmptySession = this.range === 'session' && !(this.sessionData?.steps?.length);
+    const startDate = this.range === 'custom' ? parseLocalIsoDate(this.customStart) : null;
+    const endDate = this.range === 'custom' ? parseLocalIsoDate(this.customEnd) : null;
+    const maxSelectable = this.range === 'custom' ? parseLocalIsoDate(formatLocalIsoDate(new Date())) : null;
 
     return html`
       <div class="ov-root">
         <div class="toolbar">
           <div class="seg-scroll" role="region" aria-label="Time range selector">
             <m3e-segmented-button hide-selection-indicator>
-              ${RANGE_OPTIONS.map(
-                (opt) => html`
-                  <m3e-button-segment
-                    value=${opt.val}
-                    .checked=${live(this.range === opt.val)}
-                    @change=${(e: Event) => {
-                      if ((e.currentTarget as M3eButtonSegmentElement).checked) {
-                        this.onRangeSelect(opt.val, e);
-                      }
-                    }}
-                  >
-                    ${opt.label}
-                  </m3e-button-segment>
-                `
-              )}
+              ${RANGE_OPTIONS.map((opt) => html`
+                <m3e-button-segment
+                  value=${opt.val}
+                  .checked=${live(this.range === opt.val)}
+                  @change=${(e: Event) => {
+                    if ((e.currentTarget as M3eButtonSegmentElement).checked) this.onRangeSelect(opt.val, e);
+                  }}
+                >
+                  ${opt.label}
+                </m3e-button-segment>
+              `)}
             </m3e-segmented-button>
           </div>
 
-          ${(() => {
-            const sources = this.overview?.sources || [];
-            if (sources.length <= 1 && !this.sourceFilter) return null;
-            return html`
-              <m3e-filter-chip-set aria-label="Filter overview by source">
-                <m3e-filter-chip
-                  value="all"
-                  .selected=${live(!this.sourceFilter)}
-                  @beforeinput=${(e: Event) => {
-                    if (!this.sourceFilter) e.preventDefault();
-                  }}
-                  @change=${(e: Event) => {
-                    if ((e.currentTarget as M3eFilterChipElement).selected) {
-                      this.onSourceSelect('');
-                    }
-                  }}
-                >
-                  All Sources
-                </m3e-filter-chip>
-                ${repeat(
-                  sources,
-                  (s) => s.source,
-                  (s) => html`
-                    <m3e-filter-chip
-                      value="${s.source}"
-                      .selected=${live(this.sourceFilter === s.source)}
-                      @change=${(e: Event) => {
-                        const chip = e.currentTarget as M3eFilterChipElement;
-                        this.onSourceSelect(chip.selected ? s.source : '');
-                      }}
-                    >
-                      ${formatHarnessLabel(s.source, true)} (${formatCompactNumber(s.requests, 1)})
-                    </m3e-filter-chip>
-                  `
-                )}
-              </m3e-filter-chip-set>
-            `;
-          })()}
+          ${renderSourceFilterChips({
+            items: this.overview?.sources || [],
+            activeSource: this.sourceFilter,
+            ariaLabel: 'Filter overview by source',
+            allLabel: 'All Sources',
+            formatItem: (s) => `${formatHarnessLabel(s.source, true)} (${formatCompactNumber(s.requests, 1)})`,
+            onSelect: (next) => this.emit('source-change', next)
+          })}
 
           ${this.range === 'custom'
-            ? (() => {
-                const startDate = parseLocalIsoDate(this.customStart);
-                const endDate = parseLocalIsoDate(this.customEnd);
-                const maxSelectable = parseLocalIsoDate(formatLocalIsoDate(new Date()));
-                return html`
-                  <div class="custom-dates" role="group" aria-label="Custom date range">
-                    <div class="custom-date-group">
-                      <label class="date-label" for="ov-custom-start">From</label>
-                      <m3e-date-input
-                        id="ov-custom-start"
-                        name="customStart"
-                        .value=${live(startDate)}
-                        .maxDate=${endDate ?? maxSelectable}
-                        @change=${(e: Event) => {
-                          const iso = formatLocalIsoDate(
-                            (e.currentTarget as M3eDateInputElement).value
-                          );
-                          if (iso) this.onCustomDateChange('start', iso);
-                        }}
-                      ></m3e-date-input>
-                    </div>
-                    <div class="custom-date-group">
-                      <label class="date-label" for="ov-custom-end">To</label>
-                      <m3e-date-input
-                        id="ov-custom-end"
-                        name="customEnd"
-                        .value=${live(endDate)}
-                        .minDate=${startDate}
-                        .maxDate=${maxSelectable}
-                        @change=${(e: Event) => {
-                          const iso = formatLocalIsoDate(
-                            (e.currentTarget as M3eDateInputElement).value
-                          );
-                          if (iso) this.onCustomDateChange('end', iso);
-                        }}
-                      ></m3e-date-input>
-                    </div>
-                    <m3e-icon-button
-                      id="btn-ov-range-picker"
-                      aria-label="Open date range calendar"
-                    >
-                      <aura-icon name="calendar_today" size="18" aria-hidden="true"></aura-icon>
-                      <m3e-datepicker-toggle for="ov-range-picker"></m3e-datepicker-toggle>
-                    </m3e-icon-button>
-                    <aura-tooltip for="btn-ov-range-picker" position="below">
-                      Select date range
-                    </aura-tooltip>
-                    <m3e-datepicker
-                      id="ov-range-picker"
-                      range
-                      variant="auto"
-                      label="Select date range"
-                      .rangeStart=${live(startDate)}
-                      .rangeEnd=${live(endDate)}
-                      .startAt=${endDate ?? startDate}
-                      .maxDate=${maxSelectable}
-                      @change=${(e: Event) => this.onCustomRangePickerChange(e)}
-                    ></m3e-datepicker>
+            ? html`
+                <div class="custom-dates" role="group" aria-label="Custom date range">
+                  <div class="custom-date-group">
+                    <label class="date-label" for="ov-custom-start">From</label>
+                    <m3e-date-input
+                      id="ov-custom-start"
+                      name="customStart"
+                      .value=${live(startDate)}
+                      .maxDate=${endDate ?? maxSelectable}
+                      @change=${(e: Event) => {
+                        const iso = formatLocalIsoDate((e.currentTarget as M3eDateInputElement).value);
+                        if (iso) this.onCustomDateChange('start', iso);
+                      }}
+                    ></m3e-date-input>
                   </div>
-                `;
-              })()
+                  <div class="custom-date-group">
+                    <label class="date-label" for="ov-custom-end">To</label>
+                    <m3e-date-input
+                      id="ov-custom-end"
+                      name="customEnd"
+                      .value=${live(endDate)}
+                      .minDate=${startDate}
+                      .maxDate=${maxSelectable}
+                      @change=${(e: Event) => {
+                        const iso = formatLocalIsoDate((e.currentTarget as M3eDateInputElement).value);
+                        if (iso) this.onCustomDateChange('end', iso);
+                      }}
+                    ></m3e-date-input>
+                  </div>
+                  <m3e-icon-button id="btn-ov-range-picker" aria-label="Open date range calendar">
+                    <aura-icon name="calendar_today" size="18" aria-hidden="true"></aura-icon>
+                    <m3e-datepicker-toggle for="ov-range-picker"></m3e-datepicker-toggle>
+                  </m3e-icon-button>
+                  <aura-tooltip for="btn-ov-range-picker" position="below">Select date range</aura-tooltip>
+                  <m3e-datepicker
+                    id="ov-range-picker"
+                    range
+                    variant="auto"
+                    label="Select date range"
+                    .rangeStart=${live(startDate)}
+                    .rangeEnd=${live(endDate)}
+                    .startAt=${endDate ?? startDate}
+                    .maxDate=${maxSelectable}
+                    @change=${(e: Event) => this.onCustomRangePickerChange(e)}
+                  ></m3e-datepicker>
+                </div>
+              `
             : null}
         </div>
 
@@ -1206,21 +715,9 @@ export class AuraOverviewViewElement extends LitElement {
                   </div>
                   <div class="empty-banner-actions">
                     ${this.range !== 'last-30-days'
-                      ? html`
-                          <m3e-button
-                            variant="tonal"
-                            size="small"
-                            @click=${() => this.onRangeSelect('last-30-days')}
-                          >
-                            Switch to 30 Days
-                          </m3e-button>
-                        `
+                      ? html`<m3e-button variant="tonal" size="small" @click=${() => this.onRangeSelect('last-30-days')}>Switch to 30 Days</m3e-button>`
                       : null}
-                    <m3e-button
-                      variant="outlined"
-                      size="small"
-                      @click=${() => this.switchTab(isEmptySession ? 'sessions' : 'requests')}
-                    >
+                    <m3e-button variant="outlined" size="small" @click=${() => this.emit('switch-tab', isEmptySession ? 'sessions' : 'requests')}>
                       ${isEmptySession ? 'Browse Sessions' : 'Open Requests'}
                     </m3e-button>
                   </div>
@@ -1237,45 +734,24 @@ export class AuraOverviewViewElement extends LitElement {
                   <div class="empty-banner-copy">
                     <strong>Session Overview:</strong>
                     ${this.pinnedSessionTitle || this.sessionData?.cascadeId || this.pinnedSessionId}
-                    ${this.sessionData?.project?.name
-                      ? html` · <span>${this.sessionData.project.name}</span>`
-                      : null}
+                    ${this.sessionData?.project?.name ? html` · <span>${this.sessionData.project.name}</span>` : null}
                   </div>
                   <div class="empty-banner-actions">
-                    <m3e-button
-                      variant="tonal"
-                      size="small"
-                      @click=${() => this.inspectPinnedSession(this.pinnedSessionId)}
-                    >
-                      View Waterfall
-                    </m3e-button>
-                    <m3e-button
-                      variant="outlined"
-                      size="small"
-                      @click=${() => this.clearPinnedSession()}
-                    >
-                      Use Active Session
-                    </m3e-button>
+                    <m3e-button variant="tonal" size="small" @click=${() => this.emit('inspect-session', this.pinnedSessionId)}>View Waterfall</m3e-button>
+                    <m3e-button variant="outlined" size="small" @click=${() => this.emit('clear-pinned-session')}>Use Active Session</m3e-button>
                   </div>
                 </div>
               </m3e-callout>
             `
           : null}
 
-        <!-- KPI Bento Grid -->
         <section aria-labelledby="ov-kpi-heading">
-          <h2 id="ov-kpi-heading" class="visually-hidden">
-            Key Telemetry Metrics · ${getRangeDisplayTitle(this.range)}
-          </h2>
+          <h2 id="ov-kpi-heading" class="visually-hidden">Key Telemetry Metrics · ${getRangeDisplayTitle(this.range)}</h2>
           <div class="kpi-grid tabular-nums">
             <div class="kpi-card">
               <div class="kpi-label">Total Tokens · ${getRangeDisplayTitle(this.range)}</div>
               <div class="kpi-val">${formatCompactNumber(vm.tokens.total, 2)}</div>
-              <div class="kpi-sub">
-                In ${formatCompactNumber(vm.tokens.input)} · Cache
-                ${formatCompactNumber(vm.tokens.cacheRead)} · Out
-                ${formatCompactNumber(vm.tokens.output)}
-              </div>
+              <div class="kpi-sub">In ${formatCompactNumber(vm.tokens.input)} · Cache ${formatCompactNumber(vm.tokens.cacheRead)} · Out ${formatCompactNumber(vm.tokens.output)}</div>
               ${this.renderDeltaBadge(vm.deltas?.tokens, vm.deltas?.comparisonLabel)}
             </div>
             <div class="kpi-card">
@@ -1286,16 +762,14 @@ export class AuraOverviewViewElement extends LitElement {
                   id="btn-cost-pricing-info"
                   class="kpi-info-btn"
                   aria-label="Commercial Model Pricing"
-                  aria-expanded=${this.pricingTipExpanded ? 'true' : 'false'}
+                  aria-expanded="false"
                   interestfor="ov-pricing-tip"
                   popovertarget="ov-pricing-tip"
                   popovertargetaction="show"
                 >
                   <aura-icon name="info" size="14"></aura-icon>
                 </button>
-                <div id="ov-pricing-tip" popover="hint" role="tooltip" class="pricing-popover">
-                  ${this.renderPricingPopover(vm)}
-                </div>
+                <div id="ov-pricing-tip" popover="hint" role="tooltip" class="pricing-popover"></div>
               </div>
               <div class="kpi-val">$${vm.totalCost.toFixed(2)}</div>
               <div class="kpi-sub">Per-model input, cache & output rates</div>
@@ -1328,10 +802,7 @@ export class AuraOverviewViewElement extends LitElement {
             <div class="kpi-card">
               <div class="kpi-label">Requests & Turns</div>
               <div class="kpi-val">${formatFullNumber(vm.requests)}</div>
-              <div class="kpi-sub">
-                ${formatFullNumber(vm.turns)} user turns · Think
-                ${formatCompactNumber(vm.tokens.thinking)}
-              </div>
+              <div class="kpi-sub">${formatFullNumber(vm.turns)} user turns · Think ${formatCompactNumber(vm.tokens.thinking)}</div>
               ${this.renderDeltaBadge(vm.deltas?.requests, vm.deltas?.comparisonLabel)}
             </div>
           </div>
@@ -1353,22 +824,15 @@ export class AuraOverviewViewElement extends LitElement {
             }}
           ></aura-timeline-chart>
 
-          <aura-speed-trend-chart
-            .series=${vm.speedSeries}
-            heading="Model Speed Trends (TPS)"
-          ></aura-speed-trend-chart>
+          <aura-speed-trend-chart .series=${vm.speedSeries} heading="Model Speed Trends (TPS)"></aura-speed-trend-chart>
 
-          <aura-latency-scatter-chart
-            .samples=${vm.scatterSamples}
-          ></aura-latency-scatter-chart>
+          <aura-latency-scatter-chart .samples=${vm.scatterSamples}></aura-latency-scatter-chart>
 
-          <!-- Model Consumption & Token Mix / Tool Ecosystem Rings -->
           <div class="two-col">
             <aura-model-donut-card
               .models=${vm.models}
               heading="Model Consumption"
-              @model-select=${(e: CustomEvent<{ modelId: string }>) =>
-                this.filterRequests({ modelId: e.detail.modelId })}
+              @model-select=${(e: CustomEvent<{ modelId: string }>) => this.filterRequests({ modelId: e.detail.modelId })}
             ></aura-model-donut-card>
 
             <aura-mix-ecosystem-card
@@ -1384,15 +848,13 @@ export class AuraOverviewViewElement extends LitElement {
             ></aura-mix-ecosystem-card>
           </div>
 
-          <!-- Account Consumption & Workspace / Project Distribution Rings -->
           <div class="two-col deferred-section">
             <aura-account-donut-card
               .accounts=${vm.accounts}
               .accountScope=${this.accountScope}
               .viewMode=${this.accountViewMode}
               heading="Account Consumption"
-              @account-select=${(e: CustomEvent<{ account: string }>) =>
-                this.filterRequests({ account: e.detail.account })}
+              @account-select=${(e: CustomEvent<{ account: string }>) => this.filterRequests({ account: e.detail.account })}
               @account-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) => {
                 this.accountScope = e.detail.scope;
                 this.persistState(false);
@@ -1413,14 +875,12 @@ export class AuraOverviewViewElement extends LitElement {
               .showAllProjects=${this.showAllProjects}
               .canOpenDirectory=${this.client?.getRuntimeInfo().mode === 'live'}
               heading="Workspace & Project Distribution"
-              @project-select=${(e: CustomEvent<{ projectKey: string }>) =>
-                this.filterRequests({ projectKey: e.detail.projectKey })}
+              @project-select=${(e: CustomEvent<{ projectKey: string }>) => this.filterRequests({ projectKey: e.detail.projectKey })}
               @project-scope-change=${(e: CustomEvent<{ scope: OverviewScopeMode }>) => {
                 this.projectScope = e.detail.scope;
                 this.persistState(false);
               }}
-              @open-project-dir=${(e: CustomEvent<{ fullPath: string }>) =>
-                void this.openProjectDir(e.detail.fullPath)}
+              @open-project-dir=${(e: CustomEvent<{ fullPath: string }>) => void this.openProjectDir(e.detail.fullPath)}
               @toggle-show-all=${() => {
                 this.showAllProjects = !this.showAllProjects;
                 this.persistState(false);
@@ -1441,9 +901,7 @@ export class AuraOverviewViewElement extends LitElement {
                         <h2 id="ov-subagents-heading" class="card-title">Subagent Execution</h2>
                         <div class="card-desc">Delegated autonomous agent runs & token share</div>
                       </div>
-                      ${subSum
-                        ? html`<span class="pricing-badge">${formatFullNumber(subSum.totalRuns)} ${subSum.totalRuns === 1 ? 'run' : 'runs'}</span>`
-                        : null}
+                      ${subSum ? html`<span class="pricing-badge">${formatFullNumber(subSum.totalRuns)} ${subSum.totalRuns === 1 ? 'run' : 'runs'}</span>` : null}
                     </div>
                     ${subSum && combined > 0
                       ? html`
@@ -1469,10 +927,7 @@ export class AuraOverviewViewElement extends LitElement {
                       ${vm.subagents.map((s) => {
                         const rawPrompt = s.inputTok + s.cacheRead;
                         const cacheRate = rawPrompt > 0 ? Math.round((s.cacheRead / rawPrompt) * 100) : 0;
-                        const sharePct =
-                          subSum && subSum.subagentTokens > 0
-                            ? ((s.totalTokens / subSum.subagentTokens) * 100).toFixed(1)
-                            : '';
+                        const sharePct = subSum && subSum.subagentTokens > 0 ? ((s.totalTokens / subSum.subagentTokens) * 100).toFixed(1) : '';
                         return html`
                           <div class="legend-row">
                             <div class="legend-main">

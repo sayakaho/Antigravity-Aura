@@ -1,5 +1,10 @@
 import { css, html, LitElement } from 'lit';
-import { SUPPORTS_POPOVER, supportsTopLayerExit } from './tooltip';
+import {
+  closePopoverSurface,
+  openPopoverSurface,
+  supportsTopLayerExit,
+  waitExitTransition
+} from './popover-core';
 
 export interface ChartTooltipCoords {
   x: number;
@@ -13,11 +18,6 @@ export interface ChartTooltipAnchorRect {
   bottom?: number;
 }
 
-/**
- * Computes viewport-safe `(x, y)` coordinates anchored beside a chart data element
- * (preferring right of the bar/point/slice, flipping left when near the right edge)
- * so the tooltip stays completely stationary while moving within the same data item.
- */
 export function computeChartTooltipAnchorPosition(opts: {
   anchorLeft: number;
   anchorRight: number;
@@ -48,19 +48,11 @@ export function computeChartTooltipAnchorPosition(opts: {
     x = Math.max(pad, Math.min(maxLeft, opts.anchorLeft - gap - opts.tipWidth));
   }
 
-  const y = Math.max(pad, Math.min(maxTop, opts.anchorTop));
-  return { x: Math.round(x), y: Math.round(y) };
+  return { x: Math.round(x), y: Math.round(Math.max(pad, Math.min(maxTop, opts.anchorTop))) };
 }
 
-/**
- * Reusable top-layer floating tooltip for Web Console charts.
- * Anchors to the hovered data element (bar, column, point, or donut slice)
- * rather than chasing the mouse pointer.
- */
 export class AuraChartTooltipElement extends LitElement {
-  static properties = {
-    open: { type: Boolean, reflect: true }
-  };
+  static properties = { open: { type: Boolean, reflect: true } };
 
   static styles = css`
     :host {
@@ -74,18 +66,12 @@ export class AuraChartTooltipElement extends LitElement {
       min-width: 176px;
       max-width: min(296px, calc(100vw - 24px));
       border-radius: 14px;
-      background: color-mix(
-        in srgb,
-        var(--md-sys-color-surface-container-highest, #2b2930) 94%,
-        transparent
-      );
+      background: color-mix(in srgb, var(--md-sys-color-surface-container-highest, #2b2930) 94%, transparent);
       backdrop-filter: blur(10px);
       -webkit-backdrop-filter: blur(10px);
       color: var(--md-sys-color-on-surface, #f5eff7);
       border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant, #938f99) 42%, transparent);
-      box-shadow:
-        0 10px 28px rgba(0, 0, 0, 0.2),
-        0 2px 6px rgba(0, 0, 0, 0.12);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.2), 0 2px 6px rgba(0, 0, 0, 0.12);
       font-family: var(--aura-sans, sans-serif);
       font-size: 0.71875rem;
       line-height: 1.45;
@@ -95,16 +81,15 @@ export class AuraChartTooltipElement extends LitElement {
       will-change: transform, opacity;
       display: none;
       opacity: 0;
-      transition-property: opacity, display, overlay;
-      transition-duration: 120ms;
-      transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
-      transition-behavior: allow-discrete;
+      transition: opacity 120ms cubic-bezier(0.2, 0, 0, 1),
+        display 120ms allow-discrete,
+        overlay 120ms allow-discrete;
     }
     .panel[data-positioned] {
-      transition-property: opacity, transform, display, overlay;
-      transition-duration: 120ms, 140ms, 120ms, 120ms;
-      transition-timing-function: cubic-bezier(0.2, 0, 0, 1);
-      transition-behavior: allow-discrete;
+      transition: opacity 120ms cubic-bezier(0.2, 0, 0, 1),
+        transform 140ms cubic-bezier(0.2, 0, 0, 1),
+        display 120ms allow-discrete,
+        overlay 120ms allow-discrete;
     }
     .panel::backdrop {
       background: transparent;
@@ -168,9 +153,7 @@ export class AuraChartTooltipElement extends LitElement {
   private closeGen = 0;
 
   private readonly onWindowScrollOrResize = () => {
-    if (this.open || this.pendingOpen) {
-      void this.hide(true);
-    }
+    if (this.open || this.pendingOpen) void this.hide(true);
   };
 
   constructor() {
@@ -184,7 +167,6 @@ export class AuraChartTooltipElement extends LitElement {
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
     }
-    this.pendingOpen = false;
     window.removeEventListener('scroll', this.onWindowScrollOrResize, true);
     window.removeEventListener('resize', this.onWindowScrollOrResize);
     this.cleanupPanel();
@@ -196,27 +178,14 @@ export class AuraChartTooltipElement extends LitElement {
 
   private hasSlottedContent(): boolean {
     const slot = this.renderRoot.querySelector('slot') as HTMLSlotElement | null;
-    if (!slot) return false;
-    return slot
-      .assignedNodes({ flatten: true })
-      .some((node) => node.nodeType === Node.ELEMENT_NODE);
+    return Boolean(slot?.assignedNodes({ flatten: true }).some((n) => n.nodeType === Node.ELEMENT_NODE));
   }
 
   private cleanupPanel(): void {
     this.pendingOpen = false;
     const panel = this.panel;
-    panel?.removeAttribute('data-closing');
-    panel?.removeAttribute('data-open');
     panel?.removeAttribute('data-positioned');
-    if (SUPPORTS_POPOVER && panel) {
-      try {
-        if (panel.matches(':popover-open')) {
-          panel.hidePopover();
-        }
-      } catch {
-        // Ignore if already closed
-      }
-    }
+    closePopoverSurface(panel);
     this.open = false;
   }
 
@@ -225,40 +194,21 @@ export class AuraChartTooltipElement extends LitElement {
     if (!panel) return;
     panel.removeAttribute('data-closing');
     this.pendingOpen = false;
-
     if (!this.open) {
       this.open = true;
-      if (!SUPPORTS_POPOVER) {
-        panel.setAttribute('data-open', '');
-      } else {
-        try {
-          if (!panel.matches(':popover-open')) {
-            panel.showPopover();
-          }
-        } catch {
-          panel.setAttribute('data-open', '');
-        }
-      }
+      openPopoverSurface(panel);
       window.addEventListener('scroll', this.onWindowScrollOrResize, true);
       window.addEventListener('resize', this.onWindowScrollOrResize);
     }
-
     this.applyPosition();
     requestAnimationFrame(() => {
-      if (this.open) {
-        panel.setAttribute('data-positioned', '');
-      }
+      if (this.open) panel.setAttribute('data-positioned', '');
     });
   }
 
-  /**
-   * Anchors the tooltip beside the hovered data element (`left`, `right`, `top`).
-   * Calling this when the same item remains hovered keeps the tooltip completely stationary.
-   */
   showNearAnchor(anchor: ChartTooltipAnchorRect): void {
     this.anchor = anchor;
     this.closeGen++;
-
     if (!this.open) {
       if (!this.hasSlottedContent()) {
         this.pendingOpen = true;
@@ -267,8 +217,12 @@ export class AuraChartTooltipElement extends LitElement {
       this.openAndPosition();
       return;
     }
-
-    this.schedulePositionUpdate();
+    if (!this.rafId) {
+      this.rafId = requestAnimationFrame(() => {
+        this.rafId = 0;
+        this.applyPosition();
+      });
+    }
   }
 
   async hide(immediate = false): Promise<void> {
@@ -282,49 +236,28 @@ export class AuraChartTooltipElement extends LitElement {
       this.cleanupPanel();
       return;
     }
-
     const gen = ++this.closeGen;
     if (!immediate && !supportsTopLayerExit()) {
-      panel.setAttribute('data-closing', '');
-      const animations = panel.getAnimations({ subtree: true });
-      if (animations.length > 0) {
-        await Promise.race([
-          Promise.allSettled(animations.map((a) => a.finished)),
-          new Promise((r) => setTimeout(r, 180))
-        ]);
-      }
+      await waitExitTransition(panel, 180);
       if (gen !== this.closeGen) return;
     }
-
     window.removeEventListener('scroll', this.onWindowScrollOrResize, true);
     window.removeEventListener('resize', this.onWindowScrollOrResize);
     this.cleanupPanel();
   }
 
-  private schedulePositionUpdate(): void {
-    if (this.rafId) return;
-    this.rafId = requestAnimationFrame(() => {
-      this.rafId = 0;
-      this.applyPosition();
-    });
-  }
-
   private applyPosition(): void {
     const panel = this.panel;
     if (!panel || !this.open) return;
-
-    const tipWidth = panel.offsetWidth || 190;
-    const tipHeight = panel.offsetHeight || 110;
     const { x, y } = computeChartTooltipAnchorPosition({
       anchorLeft: this.anchor.left,
       anchorRight: this.anchor.right,
       anchorTop: this.anchor.top,
-      tipWidth,
-      tipHeight,
+      tipWidth: panel.offsetWidth || 190,
+      tipHeight: panel.offsetHeight || 110,
       viewportWidth: window.innerWidth,
       viewportHeight: window.innerHeight
     });
-
     panel.style.transform = `translate3d(${x}px, ${y}px, 0)`;
   }
 
@@ -335,11 +268,8 @@ export class AuraChartTooltipElement extends LitElement {
       return;
     }
     if (this.open) {
-      if (!hasContent) {
-        void this.hide(true);
-      } else {
-        this.applyPosition();
-      }
+      if (!hasContent) void this.hide(true);
+      else this.applyPosition();
     }
   }
 
