@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import { forEachJsonlLine } from '../harness/adapters/claude-code';
 import { sanitizeCoreServerEnv } from './cli-bridge';
+import { DEFAULT_CORE_WEB_PORT } from './paths';
 import { SessionBridgeService, summarizeToolArg } from './session-bridge';
 
 export type NormalizedClaudePermissionMode =
@@ -119,55 +119,95 @@ function normalizePermissionMode(raw?: string): NormalizedClaudePermissionMode |
   );
 }
 
+const SESSION_DEFAULTS_TAIL_BYTES = 64 * 1024;
+
 /**
  * Reads the last non-synthetic assistant model and user permissionMode from a Claude Code JSONL transcript
- * so resumed runs inherit the target session's settings unless explicitly overridden.
+ * by scanning backwards in 64KB chunks from EOF so resumed runs inherit session settings without loading huge files.
  */
 export function extractClaudeSessionDefaults(backingPath?: string): {
   model?: string;
   permissionMode?: NormalizedClaudePermissionMode;
 } {
   if (!backingPath) return {};
-  let raw: string;
+
+  let fd: number | null = null;
   try {
-    if (!fs.existsSync(backingPath)) return {};
-    raw = fs.readFileSync(backingPath, 'utf8');
+    const st = fs.statSync(backingPath);
+    if (!st.isFile() || st.size <= 0) return {};
+
+    let model: string | undefined;
+    let permissionMode: NormalizedClaudePermissionMode | undefined;
+
+    const scanLinesReverse = (text: string): void => {
+      const lines = text.split(/\r?\n/);
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (model && permissionMode) return;
+        const line = lines[i].trim();
+        if (!line) continue;
+        if (!line.includes('"user"') && !line.includes('"assistant"')) continue;
+        let rec: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(line) as unknown;
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+          rec = parsed as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+
+        if (!permissionMode && rec.type === 'user' && typeof rec.permissionMode === 'string') {
+          const parsedMode = parseKnownPermissionMode(rec.permissionMode);
+          if (parsedMode) permissionMode = parsedMode;
+        } else if (!model && rec.type === 'assistant' && rec.isApiErrorMessage !== true) {
+          const msg = rec.message as Record<string, unknown> | undefined;
+          const rawModel = typeof msg?.model === 'string' ? msg.model.trim() : '';
+          if (rawModel && rawModel !== '<synthetic>') {
+            model = rawModel;
+          }
+        }
+      }
+    };
+
+    if (st.size <= SESSION_DEFAULTS_TAIL_BYTES) {
+      scanLinesReverse(fs.readFileSync(backingPath, 'utf8'));
+      return { model, permissionMode };
+    }
+
+    fd = fs.openSync(backingPath, 'r');
+    let end = st.size;
+    while (end > 0 && (!model || !permissionMode)) {
+      const start = Math.max(0, end - SESSION_DEFAULTS_TAIL_BYTES);
+      const len = end - start;
+      const buf = Buffer.allocUnsafe(len);
+      const bytesRead = fs.readSync(fd, buf, 0, len, start);
+      if (bytesRead <= 0) break;
+
+      const chunk = buf.toString('utf8', 0, bytesRead);
+      if (start > 0) {
+        const firstNl = chunk.indexOf('\n');
+        if (firstNl >= 0) {
+          scanLinesReverse(chunk.slice(firstNl + 1));
+          const nextEnd = start + Buffer.byteLength(chunk.slice(0, firstNl), 'utf8');
+          end = nextEnd < end ? nextEnd : start;
+        } else {
+          end = start;
+        }
+      } else {
+        scanLinesReverse(chunk);
+        break;
+      }
+    }
+
+    return { model, permissionMode };
   } catch {
     return {};
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
   }
-
-  let model: string | undefined;
-  let permissionMode: NormalizedClaudePermissionMode | undefined;
-
-  forEachJsonlLine(raw, (line) => {
-    if (!line.includes('"user"') && !line.includes('"assistant"')) return;
-    let rec: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(line) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-      rec = parsed as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (rec.type === 'user' && typeof rec.permissionMode === 'string') {
-      const parsedMode = parseKnownPermissionMode(rec.permissionMode);
-      if (parsedMode) {
-        permissionMode = parsedMode;
-      }
-      return;
-    }
-
-    if (rec.type === 'assistant' && rec.isApiErrorMessage !== true) {
-      const msg = rec.message as Record<string, unknown> | undefined;
-      const rawModel = typeof msg?.model === 'string' ? msg.model.trim() : '';
-      if (rawModel && rawModel !== '<synthetic>') {
-        model = rawModel;
-      }
-    }
-  });
-
-  return { model, permissionMode };
 }
 
 function clampWaitSec(waitSec: number | undefined, fallback: number): number {
@@ -232,7 +272,7 @@ export class SessionMessengerService {
     this.statSyncFn = options.statSyncFn ?? ((p) => fs.statSync(p));
     this.existsSyncFn = options.existsSyncFn ?? ((p) => fs.existsSync(p));
     this.baseEnv = options.env ?? process.env;
-    this.defaultWebPort = options.defaultWebPort ?? 51980;
+    this.defaultWebPort = options.defaultWebPort ?? DEFAULT_CORE_WEB_PORT;
     this.maxBridgeDepth = options.maxBridgeDepth ?? DEFAULT_MAX_BRIDGE_DEPTH;
     this.activeSessionGraceMs = options.activeSessionGraceMs ?? DEFAULT_ACTIVE_GRACE_MS;
     this.maxTaskHistory = options.maxTaskHistory ?? DEFAULT_MAX_TASK_HISTORY;
@@ -559,9 +599,10 @@ export class SessionMessengerService {
             if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
               record.assistantTexts.push(b.text.trim());
             } else if (b.type === 'tool_use' && typeof b.name === 'string' && b.name.trim()) {
+              const arg = summarizeToolArg(b.input);
               record.snapshot.toolsUsed.push({
                 name: b.name.trim(),
-                ...(summarizeToolArg(b.input) ? { arg: summarizeToolArg(b.input) } : {})
+                ...(arg ? { arg } : {})
               });
             }
           }

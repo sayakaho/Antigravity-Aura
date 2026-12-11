@@ -11,6 +11,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolvePortFilePath } from './cdp-client';
+import { writeFileAtomicSync } from './paths';
 
 export type HostHealStatus = 'ready' | 'relaunched' | 'cooldown' | 'skipped' | 'error';
 
@@ -103,24 +104,32 @@ export function parseMacHostProcessLine(line: string): HostProcessInfo | null {
   };
 }
 
-/**
- * Inspects running processes on macOS to locate the main Antigravity host process.
- */
-export function inspectMacHostProcess(): HostProcessInfo | null {
-  if (process.platform !== 'darwin') return null;
+function inspectPosixHostProcess(
+  expectedPlatform: 'darwin' | 'linux',
+  parser: (line: string) => HostProcessInfo | null,
+  label: string
+): HostProcessInfo | null {
+  if (process.platform !== expectedPlatform) return null;
   try {
     const out = execFileSync('ps', ['-axo', 'pid=,args='], {
       encoding: 'utf8',
       timeout: 3000
     });
     for (const line of out.split(/\r?\n/)) {
-      const info = parseMacHostProcessLine(line);
+      const info = parser(line);
       if (info) return info;
     }
   } catch (err) {
-    console.warn('[Aura Host Healer] Failed to inspect host process list:', err);
+    console.warn(`[Aura Host Healer] Failed to inspect ${label} host process list:`, err);
   }
   return null;
+}
+
+/**
+ * Inspects running processes on macOS to locate the main Antigravity host process.
+ */
+export function inspectMacHostProcess(): HostProcessInfo | null {
+  return inspectPosixHostProcess('darwin', parseMacHostProcessLine, 'macOS');
 }
 
 /**
@@ -168,20 +177,7 @@ export function parseLinuxHostProcessLine(line: string): HostProcessInfo | null 
  * Inspects running processes on Linux to locate the main Antigravity host process.
  */
 export function inspectLinuxHostProcess(): HostProcessInfo | null {
-  if (process.platform !== 'linux') return null;
-  try {
-    const out = execFileSync('ps', ['-axo', 'pid=,args='], {
-      encoding: 'utf8',
-      timeout: 3000
-    });
-    for (const line of out.split(/\r?\n/)) {
-      const info = parseLinuxHostProcessLine(line);
-      if (info) return info;
-    }
-  } catch (err) {
-    console.warn('[Aura Host Healer] Failed to inspect Linux host process list:', err);
-  }
-  return null;
+  return inspectPosixHostProcess('linux', parseLinuxHostProcessLine, 'Linux');
 }
 
 /**
@@ -277,47 +273,17 @@ function readRelaunchLock(lockPath: string): RelaunchLockRecord | null {
 }
 
 function writeRelaunchLock(lockPath: string, record: RelaunchLockRecord): void {
-  const dir = path.dirname(lockPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  const tmpPath = `${lockPath}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(record, null, 2), 'utf8');
-  fs.renameSync(tmpPath, lockPath);
+  writeFileAtomicSync(lockPath, JSON.stringify(record, null, 2));
 }
 
-/**
- * Spawns a detached POSIX shell script that gracefully terminates the current
- * Antigravity host PID, waits for its single-instance lock to exit cleanly,
- * and relaunches the `.app` with `--remote-debugging-port=0` using a clean env.
- */
 function spawnDetachedPosixRelaunch(
   host: HostProcessInfo,
   launchLines: string[],
   logPath?: string
 ): void {
-  const unsetList = [
-    'ELECTRON_RUN_AS_NODE',
-    'NODE_PATH',
-    'NODE_OPTIONS',
-    'ANTIGRAVITY_SIDECAR_WEB_PORT',
-    'ANTIGRAVITY_SIDECAR_UI_TOKEN',
-    'ANTIGRAVITY_LS_ADDRESS',
-    'ANTIGRAVITY_CSRF_TOKEN',
-    'ANTIGRAVITY_AGENTAPI_EXE',
-    'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
-    'ANTIGRAVITY_PROJECT_ID',
-    'ANTIGRAVITY_SOURCE_METADATA',
-    'ANTIGRAVITY_LS_VERSION',
-    'ANTIGRAVITY_APP_DATA_DIR',
-    'ANTIGRAVITY_NODE_PATH',
-    'JETSKI_APP_DATA_DIR'
-  ].join(' ');
-
   const script = [
     'log_file="$3"',
     'log() { [ -n "$log_file" ] && printf "%s %s\\n" "$(date "+%Y-%m-%dT%H:%M:%S")" "$1" >> "$log_file" 2>/dev/null || true; }',
-    `unset ${unsetList} 2>/dev/null || true`,
     'log "Starting relaunch for PID=$1 app=$2"',
     'sleep 0.2',
     'kill -TERM "$1" 2>/dev/null || true',

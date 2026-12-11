@@ -1,8 +1,8 @@
 import path from 'node:path';
 import {
   buildSessionOverviewSeries,
+  CACHE_HEALTH_MAX_POINTS,
   classifyCacheHealthTiers,
-  summarizeCacheHealth,
   type CacheHealthTier
 } from '../shared/cache-health';
 import {
@@ -12,7 +12,14 @@ import {
 import { escapeHtml, formatCompactNumber } from '../shared/format';
 import { computeStepCostUsd, ModelPricingRegistry } from '../shared/pricing';
 import { computeStepTps } from '../shared/tps';
-import type { AuraConfig, ContextBreakdownData, ContextCategoryKey, LiveMetricsPayload } from '../types';
+import type {
+  AuraConfig,
+  CacheHealthSummary,
+  ContextBreakdownData,
+  ContextCategoryKey,
+  LiveMetricsPayload
+} from '../types';
+import { UUID_RE } from './paths';
 import {
   extractCompactionStepTokens,
   extractContextBreakdown,
@@ -558,6 +565,75 @@ function buildPostCompactionContext(opts: {
   };
 }
 
+const TIER_SEVERITY: Record<CacheHealthTier, number> = {
+  neutral: 0,
+  healthy: 1,
+  degraded: 2,
+  break: 3
+};
+
+function buildCacheHealthSummary(
+  series: ReturnType<typeof buildSessionOverviewSeries>,
+  tiers: CacheHealthTier[]
+): CacheHealthSummary | undefined {
+  if (series.length === 0) return undefined;
+  const breakCount = series.reduce((cnt, s) => cnt + (s.isCacheBreak ? 1 : 0), 0);
+  const hits = series.map((s) => s.cacheHitRate ?? 0);
+
+  let outHits = hits;
+  let outTiers = tiers;
+  if (series.length > CACHE_HEALTH_MAX_POINTS) {
+    const bucketSize = series.length / CACHE_HEALTH_MAX_POINTS;
+    outHits = [];
+    outTiers = [];
+    for (let b = 0; b < CACHE_HEALTH_MAX_POINTS; b++) {
+      const from = Math.floor(b * bucketSize);
+      const to = Math.max(from + 1, Math.floor((b + 1) * bucketSize));
+      let sum = 0;
+      let worst: CacheHealthTier = 'neutral';
+      for (let i = from; i < to; i++) {
+        sum += hits[i];
+        if (TIER_SEVERITY[tiers[i]] > TIER_SEVERITY[worst]) worst = tiers[i];
+      }
+      outHits.push(sum / (to - from));
+      outTiers.push(worst);
+    }
+  }
+
+  return {
+    hits: outHits.map((h) => Math.round(h * 10) / 10),
+    tiers: outTiers,
+    turnCount: series.length,
+    breakCount
+  };
+}
+
+function cacheEmptyMetricsPayload(
+  dbPath: string,
+  cascadeId: string,
+  sig: string,
+  language: AuraConfig['language'],
+  activeModel: string,
+  parsedRows: ParsedMetricRow[] = [],
+  lastRowIdx = -1
+): LiveMetricsPayload {
+  const payload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
+  setMetricsCache(dbPath, {
+    sig,
+    language,
+    activeModel,
+    modelName: '',
+    modelEnum: '',
+    rawModelId: '',
+    dbCtxLimit: 0,
+    contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
+    parsedRows,
+    lastRowIdx,
+    payload
+  });
+  return payload;
+}
+
 export function parseConversationMetrics(
   cascadeId: string,
   conversationsDir: string,
@@ -565,7 +641,7 @@ export function parseConversationMetrics(
   options?: ParseConversationMetricsOptions
 ): LiveMetricsPayload | null {
   if (!hasSqlite()) return null;
-  if (!cascadeId || !/^[0-9a-f-]{36}$/i.test(cascadeId)) return null;
+  if (!cascadeId || !UUID_RE.test(cascadeId)) return null;
 
   const dbPath = path.join(conversationsDir, `${cascadeId}.db`);
   const sig = getDbSignature(dbPath);
@@ -607,21 +683,7 @@ export function parseConversationMetrics(
       .get() as { cnt?: number; maxIdx?: number } | undefined;
     const totalGenCount = Number(metaRow?.cnt ?? 0);
     if (totalGenCount === 0) {
-      const emptyPayload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
-      setMetricsCache(dbPath, {
-        sig,
-        language,
-        activeModel,
-        modelName: '',
-        modelEnum: '',
-        rawModelId: '',
-        dbCtxLimit: 0,
-        contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
-        parsedRows: [],
-        lastRowIdx: -1,
-        payload: emptyPayload
-      });
-      return emptyPayload;
+      return cacheEmptyMetricsPayload(dbPath, cascadeId, sig, language, activeModel);
     }
 
     let parsedRows: ParsedMetricRow[] | null = null;
@@ -649,21 +711,7 @@ export function parseConversationMetrics(
     if (!parsedRows) {
       const rows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all();
       if (!rows || rows.length === 0) {
-        const emptyPayload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
-        setMetricsCache(dbPath, {
-          sig,
-          language,
-          activeModel,
-          modelName: '',
-          modelEnum: '',
-          rawModelId: '',
-          dbCtxLimit: 0,
-          contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
-          parsedRows: [],
-          lastRowIdx: -1,
-          payload: emptyPayload
-        });
-        return emptyPayload;
+        return cacheEmptyMetricsPayload(dbPath, cascadeId, sig, language, activeModel);
       }
       parsedRows = rows.map((r) => ({ ...extractGenMetadataStep(r.data), idx: Number(r.idx) }));
       latestRowData = rows[rows.length - 1]?.data;
@@ -731,21 +779,15 @@ export function parseConversationMetrics(
     }
 
     if (validSteps.length === 0) {
-      const emptyPayload: LiveMetricsPayload = { cascadeId, hasData: false, sig };
-      setMetricsCache(dbPath, {
+      return cacheEmptyMetricsPayload(
+        dbPath,
+        cascadeId,
         sig,
         language,
         activeModel,
-        modelName: '',
-        modelEnum: '',
-        rawModelId: '',
-        dbCtxLimit: 0,
-        contextLimitTokens: FALLBACK_CONTEXT_LIMIT_TOKENS,
         parsedRows,
-        lastRowIdx: parsedRows[parsedRows.length - 1]?.idx ?? -1,
-        payload: emptyPayload
-      });
-      return emptyPayload;
+        parsedRows[parsedRows.length - 1]?.idx ?? -1
+      );
     }
 
     const last = validSteps[validSteps.length - 1];
@@ -818,7 +860,7 @@ export function parseConversationMetrics(
     }));
     const overviewSeries = buildSessionOverviewSeries(stepMetricSeries).filter((s) => !s.isActionTurn);
     const overviewTiers = classifyCacheHealthTiers(overviewSeries);
-    const cacheHealth = summarizeCacheHealth(stepMetricSeries) ?? undefined;
+    const cacheHealth = buildCacheHealthSummary(overviewSeries, overviewTiers);
     const latestIsBreak = cacheHealth?.tiers[cacheHealth.tiers.length - 1] === 'break';
 
     const barSliceStart = Math.max(0, overviewSeries.length - MAX_TOOLTIP_BAR_SLOTS);

@@ -37,25 +37,30 @@ export function findLanguageServerPid(execCmd: ExecCmdFn = execSync as any): num
   return null;
 }
 
+const RESTART_MIN_WAIT_MS = 200;
+const RESTART_POLL_STEP_MS = 120;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * Triggers a graceful exit of the Language Server.
- * Electron's main process monitors the child process and automatically restarts it
- * after a ~2000ms cooldown, loading the freshly switched Keychain credentials.
+ * Triggers a graceful exit of the Language Server and polls until the new
+ * Language Server process is ready (bounded by waitRestartMs).
  */
 export async function restartLanguageServer(options?: RestartLanguageServerOptions): Promise<boolean> {
-  const waitRestartMs = options?.waitRestartMs ?? 2500;
+  const waitRestartMs = Math.max(0, options?.waitRestartMs ?? 2500);
   const lsAddress = options?.lsAddress || process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = options?.csrfToken || process.env.ANTIGRAVITY_CSRF_TOKEN;
   const fetchImpl = options?.fetchFn || fetch;
 
+  let prevPid: number | null =
+    waitRestartMs > RESTART_MIN_WAIT_MS ? findLanguageServerPid(options?.execCmd) : null;
   let stopped = false;
 
-  // 1. Try graceful Exit RPC first
   if (lsAddress && csrfToken) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
     try {
       const url = `http://${lsAddress}/exa.language_server_pb.LanguageServerService/Exit`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 1500);
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: {
@@ -66,17 +71,19 @@ export async function restartLanguageServer(options?: RestartLanguageServerOptio
         body: '{}',
         signal: controller.signal
       });
-      clearTimeout(timer);
       if (res.ok || res.status === 200) {
         stopped = true;
       }
-    } catch {}
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
-  // 2. Fallback to process SIGTERM if RPC was not handled
   if (!stopped) {
-    const pid = findLanguageServerPid(options?.execCmd);
+    const pid = prevPid ?? findLanguageServerPid(options?.execCmd);
     if (pid) {
+      prevPid = pid;
       try {
         process.kill(pid, 'SIGTERM');
         stopped = true;
@@ -86,11 +93,21 @@ export async function restartLanguageServer(options?: RestartLanguageServerOptio
     }
   }
 
-  if (stopped) {
-    // Wait for Electron's crash monitor cooldown (2000ms) to re-spawn the new Language Server
-    await new Promise((resolve) => setTimeout(resolve, waitRestartMs));
-    return true;
+  if (!stopped) return false;
+  if (waitRestartMs === 0) return true;
+
+  const deadline = Date.now() + waitRestartMs;
+  await sleep(Math.min(RESTART_MIN_WAIT_MS, waitRestartMs));
+
+  while (Date.now() < deadline) {
+    const currentPid = findLanguageServerPid(options?.execCmd);
+    if (currentPid !== null && currentPid !== prevPid) {
+      return true;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleep(Math.min(RESTART_POLL_STEP_MS, remaining));
   }
 
-  return false;
+  return true;
 }

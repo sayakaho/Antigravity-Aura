@@ -11,7 +11,12 @@ import {
 import type { HarnessAdapter, HarnessSessionEntry } from '../harness/types';
 import { resolveSummaryProjectInfo } from '../shared/project';
 import { parseEpochSecFromIso } from './analytics/session-loader';
-import { ANTIGRAVITY_CLI_DATA_DIR, ANTIGRAVITY_DATA_DIR, CLAUDE_CODE_DATA_DIR } from './paths';
+import {
+  ANTIGRAVITY_CLI_DATA_DIR,
+  ANTIGRAVITY_DATA_DIR,
+  CLAUDE_CODE_DATA_DIR,
+  getFileMtimeSig
+} from './paths';
 
 export type BridgeHarnessFamily = 'antigravity' | 'claude_code';
 export type BridgeHarnessFilter = 'all' | 'antigravity' | 'claude-code' | 'claude_code' | 'app' | 'cli';
@@ -211,35 +216,28 @@ function extractClaudeUserText(content: unknown): string {
   return parts.join('\n').trim();
 }
 
-function parseClaudeSessionTurns(filePath: string): BridgeTurn[] {
-  if (!filePath || !fs.existsSync(filePath)) return [];
-  let rawText = '';
-  try {
-    rawText = fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return [];
+function ensureCurrentTurn(turns: BridgeTurn[], ts?: string): BridgeTurn {
+  if (turns.length === 0) {
+    const initial: BridgeTurn = {
+      turn: 1,
+      ts,
+      userText: '',
+      assistantText: '',
+      tools: [],
+      toolResults: []
+    };
+    turns.push(initial);
+    return initial;
   }
+  return turns[turns.length - 1];
+}
+
+function parseClaudeSessionTurnsFromText(rawText: string): BridgeTurn[] {
   if (!rawText.trim()) return [];
 
   const turns: BridgeTurn[] = [];
   const seenAssistantMsgKeys = new Map<string, number>();
   const seenToolIds = new Set<string>();
-
-  const ensureCurrentTurn = (ts?: string): BridgeTurn => {
-    if (turns.length === 0) {
-      const initial: BridgeTurn = {
-        turn: 1,
-        ts,
-        userText: '',
-        assistantText: '',
-        tools: [],
-        toolResults: []
-      };
-      turns.push(initial);
-      return initial;
-    }
-    return turns[turns.length - 1];
-  };
 
   forEachJsonlLine(rawText, (line) => {
     if (SKIP_NON_CONVERSATION_LINE_RE.test(line)) return;
@@ -267,7 +265,7 @@ function parseClaudeSessionTurns(filePath: string): BridgeTurn[] {
           });
         }
       } else if (Array.isArray(msg?.content)) {
-        const targetTurn = ensureCurrentTurn(ts);
+        const targetTurn = ensureCurrentTurn(turns, ts);
         for (const item of msg.content) {
           if (!item || typeof item !== 'object') continue;
           const blk = item as Record<string, unknown>;
@@ -294,9 +292,9 @@ function parseClaudeSessionTurns(filePath: string): BridgeTurn[] {
 
       let targetTurn: BridgeTurn;
       if (msgKey && seenAssistantMsgKeys.has(msgKey)) {
-        targetTurn = turns[seenAssistantMsgKeys.get(msgKey)!] || ensureCurrentTurn(ts);
+        targetTurn = turns[seenAssistantMsgKeys.get(msgKey)!] || ensureCurrentTurn(turns, ts);
       } else {
-        targetTurn = ensureCurrentTurn(ts);
+        targetTurn = ensureCurrentTurn(turns, ts);
         if (msgKey) {
           seenAssistantMsgKeys.set(msgKey, turns.length - 1);
         }
@@ -352,32 +350,10 @@ function resolveAntigravityTranscriptPath(baseDir: string, conversationId: strin
   return null;
 }
 
-function parseAntigravityTranscriptTurns(transcriptPath: string): BridgeTurn[] {
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return [];
-  let rawText = '';
-  try {
-    rawText = fs.readFileSync(transcriptPath, 'utf8');
-  } catch {
-    return [];
-  }
+function parseAntigravityTranscriptTurnsFromText(rawText: string): BridgeTurn[] {
   if (!rawText.trim()) return [];
 
   const turns: BridgeTurn[] = [];
-  const ensureCurrentTurn = (ts?: string): BridgeTurn => {
-    if (turns.length === 0) {
-      const initial: BridgeTurn = {
-        turn: 1,
-        ts,
-        userText: '',
-        assistantText: '',
-        tools: [],
-        toolResults: []
-      };
-      turns.push(initial);
-      return initial;
-    }
-    return turns[turns.length - 1];
-  };
 
   forEachJsonlLine(rawText, (line) => {
     let rec: Record<string, unknown>;
@@ -407,7 +383,7 @@ function parseAntigravityTranscriptTurns(transcriptPath: string): BridgeTurn[] {
     }
 
     if (type === 'PLANNER_RESPONSE') {
-      const targetTurn = ensureCurrentTurn(ts);
+      const targetTurn = ensureCurrentTurn(turns, ts);
       if (typeof rec.model === 'string' && rec.model.trim() && !targetTurn.model) {
         targetTurn.model = rec.model.trim();
       }
@@ -435,7 +411,7 @@ function parseAntigravityTranscriptTurns(transcriptPath: string): BridgeTurn[] {
     if (type === 'GENERIC') {
       const clean = normalizeTextValue(rawContent);
       if (clean) {
-        const targetTurn = ensureCurrentTurn(ts);
+        const targetTurn = ensureCurrentTurn(turns, ts);
         targetTurn.toolResults.push(clean);
       }
     }
@@ -480,8 +456,11 @@ export function createDefaultBridgeAdapters(): HarnessAdapter[] {
 /**
  * Cross-harness session discovery, full-text search, and on-the-fly Compact JSONL projection.
  */
+const MAX_TURNS_CACHE_SIZE = 32;
+
 export class SessionBridgeService {
   private readonly adapters: HarnessAdapter[];
+  private readonly turnsCache = new Map<string, { sig: string; turns: BridgeTurn[] }>();
 
   constructor(options: SessionBridgeOptions = {}) {
     this.adapters = options.adapters ?? createDefaultBridgeAdapters();
@@ -590,39 +569,105 @@ export class SessionBridgeService {
     };
   }
 
-  private loadTurnsForEntry(
+  private getCachedTurns(sourcePath: string, sig: string): BridgeTurn[] | null {
+    const cached = this.turnsCache.get(sourcePath);
+    if (!cached || cached.sig !== sig) return null;
+    this.turnsCache.delete(sourcePath);
+    this.turnsCache.set(sourcePath, cached);
+    return cached.turns;
+  }
+
+  private setCachedTurns(sourcePath: string, sig: string, turns: BridgeTurn[]): void {
+    if (this.turnsCache.has(sourcePath)) this.turnsCache.delete(sourcePath);
+    this.turnsCache.set(sourcePath, { sig, turns });
+    if (this.turnsCache.size > MAX_TURNS_CACHE_SIZE) {
+      const oldest = this.turnsCache.keys().next().value;
+      if (oldest) this.turnsCache.delete(oldest);
+    }
+  }
+
+  private resolveTranscriptFile(
     entry: HarnessSessionEntry,
     adapter: HarnessAdapter
-  ): { turns: BridgeTurn[]; transcriptAvailable: boolean; sourcePath?: string } {
+  ): { filePath: string; isClaude: boolean } | null {
     if (isClaudeSource(entry.source)) {
-      const sourcePath = entry.backingPath || '';
-      const turns = parseClaudeSessionTurns(sourcePath);
-      return {
-        turns,
-        transcriptAvailable: turns.length > 0,
-        sourcePath: sourcePath || undefined
-      };
+      return entry.backingPath ? { filePath: entry.backingPath, isClaude: true } : null;
     }
-
     const baseDir =
       adapter instanceof AntigravityHarnessAdapter
         ? adapter.getBaseDir()
         : entry.backingPath
           ? path.dirname(path.dirname(entry.backingPath))
           : '';
-    if (baseDir) {
-      const transcriptPath = resolveAntigravityTranscriptPath(baseDir, entry.conversationId);
-      if (transcriptPath) {
-        const turns = parseAntigravityTranscriptTurns(transcriptPath);
+    if (!baseDir) return null;
+    const transcriptPath = resolveAntigravityTranscriptPath(baseDir, entry.conversationId);
+    return transcriptPath ? { filePath: transcriptPath, isClaude: false } : null;
+  }
+
+  private loadParsedTranscriptFile(
+    filePath: string,
+    isClaude: boolean,
+    preScreenTokens?: string[]
+  ): BridgeTurn[] | null {
+    const sig = getFileMtimeSig(filePath);
+    if (sig === '0:0') return null;
+
+    const cached = this.getCachedTurns(filePath, sig);
+    if (cached) return cached;
+
+    let rawText = '';
+    try {
+      rawText = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      return null;
+    }
+
+    if (preScreenTokens && preScreenTokens.length > 0) {
+      const rawLower = rawText.toLowerCase();
+      if (!preScreenTokens.every((tok) => rawLower.includes(tok))) {
+        return null;
+      }
+    }
+
+    const turns = isClaude
+      ? parseClaudeSessionTurnsFromText(rawText)
+      : parseAntigravityTranscriptTurnsFromText(rawText);
+    this.setCachedTurns(filePath, sig, turns);
+    return turns;
+  }
+
+  private loadTurnsForEntry(
+    entry: HarnessSessionEntry,
+    adapter: HarnessAdapter,
+    opts?: { preScreenTokens?: string[]; skipDbFallback?: boolean }
+  ): { turns: BridgeTurn[]; transcriptAvailable: boolean; sourcePath?: string } {
+    const transcript = this.resolveTranscriptFile(entry, adapter);
+    if (transcript) {
+      const turns = this.loadParsedTranscriptFile(
+        transcript.filePath,
+        transcript.isClaude,
+        opts?.preScreenTokens
+      );
+      if (turns) {
         return {
           turns,
           transcriptAvailable: turns.length > 0,
-          sourcePath: transcriptPath
+          sourcePath: transcript.filePath
+        };
+      }
+      if (transcript.isClaude || opts?.skipDbFallback) {
+        return {
+          turns: [],
+          transcriptAvailable: false,
+          sourcePath: transcript.filePath
         };
       }
     }
 
-    // Fall back to step/tool metadata from conversations/<id>.db when transcript logs are absent
+    if (opts?.skipDbFallback) {
+      return { turns: [], transcriptAvailable: false, sourcePath: entry.backingPath };
+    }
+
     const payload = adapter.loadSessionPayload(entry.conversationId, entry.summary);
     if (!payload || payload.steps.length === 0) {
       return { turns: [], transcriptAvailable: false, sourcePath: entry.backingPath };
@@ -674,7 +719,6 @@ export class SessionBridgeService {
     });
 
     const hits: BridgeSearchHit[] = [];
-    // Cap deep transcript scan to the most recent 80 sessions so search stays sub-second
     for (const { entry, adapter, item } of candidates.slice(0, 80)) {
       let score = 0;
       const titleLower = item.title.toLowerCase();
@@ -684,7 +728,10 @@ export class SessionBridgeService {
       if (projLower.includes(queryLower)) score += 3;
 
       const hitTurns: BridgeSearchHit['hitTurns'] = [];
-      const { turns, transcriptAvailable } = this.loadTurnsForEntry(entry, adapter);
+      const { turns, transcriptAvailable } = this.loadTurnsForEntry(entry, adapter, {
+        preScreenTokens: tokens,
+        skipDbFallback: true
+      });
       if (transcriptAvailable) {
         for (const t of turns) {
           const userLow = t.userText.toLowerCase();
@@ -775,14 +822,25 @@ export class SessionBridgeService {
       };
     }
 
-    if (detail === 'compact') {
-      const startIdx = Math.max(0, turns.length - COMPACT_MAX_TURNS);
-      if (startIdx > 0) {
-        metaObj.omitted_earlier_turns = startIdx;
+    if (detail === 'compact' || detail === 'turns') {
+      let selectedTurns: BridgeTurn[];
+      let textLimit: number;
+      if (detail === 'compact') {
+        const startIdx = Math.max(0, turns.length - COMPACT_MAX_TURNS);
+        if (startIdx > 0) {
+          metaObj.omitted_earlier_turns = startIdx;
+        }
+        selectedTurns = turns.slice(startIdx);
+        textLimit = COMPACT_TEXT_LIMIT;
+      } else {
+        const endT = Math.min(turns.length, Math.max(1, opts.endTurn ?? turns.length));
+        const startT = Math.max(1, Math.min(endT, opts.startTurn ?? Math.max(1, endT - 4)));
+        selectedTurns = turns.filter((t) => t.turn >= startT && t.turn <= endT);
+        textLimit = TURNS_TEXT_LIMIT;
       }
-      for (const t of turns.slice(startIdx)) {
+      for (const t of selectedTurns) {
         if (t.userText) {
-          const u = truncateWithFlag(t.userText, COMPACT_TEXT_LIMIT);
+          const u = truncateWithFlag(t.userText, textLimit);
           lines.push({
             turn: t.turn,
             ...(t.ts ? { ts: t.ts } : {}),
@@ -792,38 +850,7 @@ export class SessionBridgeService {
           });
         }
         if (t.assistantText || t.tools.length > 0 || t.toolResults.length > 0) {
-          const a = truncateWithFlag(t.assistantText, COMPACT_TEXT_LIMIT);
-          const truncatedFields: string[] = [];
-          if (a.truncated) truncatedFields.push('text');
-          if (t.toolResults.length > 0) truncatedFields.push('tool_results');
-          lines.push({
-            turn: t.turn,
-            ...(t.ts ? { ts: t.ts } : {}),
-            role: 'assistant',
-            ...(t.model ? { model: t.model } : {}),
-            ...(t.tools.length > 0 ? { tools: t.tools } : {}),
-            ...(a.value ? { text: a.value } : {}),
-            ...(truncatedFields.length > 0 ? { truncated_fields: truncatedFields } : {})
-          });
-        }
-      }
-    } else if (detail === 'turns') {
-      const endT = Math.min(turns.length, Math.max(1, opts.endTurn ?? turns.length));
-      const startT = Math.max(1, Math.min(endT, opts.startTurn ?? Math.max(1, endT - 4)));
-      for (const t of turns) {
-        if (t.turn < startT || t.turn > endT) continue;
-        if (t.userText) {
-          const u = truncateWithFlag(t.userText, TURNS_TEXT_LIMIT);
-          lines.push({
-            turn: t.turn,
-            ...(t.ts ? { ts: t.ts } : {}),
-            role: 'user',
-            text: u.value,
-            ...(u.truncated ? { truncated_fields: ['text'] } : {})
-          });
-        }
-        if (t.assistantText || t.tools.length > 0 || t.toolResults.length > 0) {
-          const a = truncateWithFlag(t.assistantText, TURNS_TEXT_LIMIT);
+          const a = truncateWithFlag(t.assistantText, textLimit);
           const truncatedFields: string[] = [];
           if (a.truncated) truncatedFields.push('text');
           if (t.toolResults.length > 0) truncatedFields.push('tool_results');

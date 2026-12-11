@@ -1,19 +1,10 @@
 import readline from 'node:readline';
 import { AuraMcpServer } from './mcp-server';
+import { getAppVersion } from './paths';
 import { SessionBridgeService } from './session-bridge';
 
-declare const __AURA_VERSION__: string | undefined;
-
-const version = (() => {
-  try {
-    return typeof __AURA_VERSION__ === 'string' && __AURA_VERSION__ ? __AURA_VERSION__ : '0.5.2';
-  } catch {
-    return '0.5.2';
-  }
-})();
-
 const bridge = new SessionBridgeService();
-const mcpServer = new AuraMcpServer({ bridge, version });
+const mcpServer = new AuraMcpServer({ bridge, version: getAppVersion() });
 
 const rl = readline.createInterface({
   input: process.stdin,

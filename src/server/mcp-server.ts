@@ -1,3 +1,4 @@
+import { getAppVersion } from './paths';
 import type { SessionBridgeService } from './session-bridge';
 import { SessionMessengerService, type HarnessTaskSnapshot } from './session-messenger';
 
@@ -274,7 +275,7 @@ export class AuraMcpServer {
   constructor(options: AuraMcpServerOptions) {
     this.bridge = options.bridge;
     this.messenger = options.messenger ?? new SessionMessengerService({ bridge: this.bridge });
-    this.version = options.version || '0.5.2';
+    this.version = options.version || getAppVersion();
   }
 
   public async handleMessage(raw: unknown): Promise<JsonRpcResponse | null> {

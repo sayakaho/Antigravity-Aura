@@ -1,15 +1,17 @@
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ModelPricingRegistry } from '../shared/pricing';
-import type { AuraConfig, LiveMetricsPayload, TitlebarQuickActionsConfig } from '../types';
-import type { AccountSwitchTarget } from '../types';
+import type {
+  AccountSwitchTarget,
+  AuraConfig,
+  LiveMetricsPayload,
+  TitlebarQuickActionsConfig
+} from '../types';
 import { syncAccountsWithFreshQuota } from './account-quota';
 import type { AccountVault } from './account-vault';
 import type { GlobalAnalyticsEngine } from './analytics-engine';
-import { restartLanguageServer } from './language-server';
 import {
   getBundleSnapshot,
   rebuildBundleIfNeeded,
@@ -17,7 +19,13 @@ import {
   resolveTypographyVars
 } from './config-bundle';
 import { parseConversationMetrics as staticParseConversationMetrics } from './metrics-capsule';
-import { CONVERSATIONS_DIR, getFileMtimeSig, HERE } from './paths';
+import {
+  CONVERSATIONS_DIR,
+  getFileMtimeSig,
+  HERE,
+  resolveAntigravityAppSupportDir,
+  UUID_RE
+} from './paths';
 import { getDbSignature, hasSqlite } from './sqlite-proto';
 
 let loadedMetricsModSig = '';
@@ -75,16 +83,7 @@ export function resolvePortFilePath(): string {
   ) {
     return process.env.AGY_BROWSER_ACTIVE_PORT_FILE;
   }
-  const home = os.homedir();
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'Antigravity', 'DevToolsActivePort');
-  }
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'Antigravity', 'DevToolsActivePort');
-  }
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return path.join(xdgConfig, 'Antigravity', 'DevToolsActivePort');
+  return path.join(resolveAntigravityAppSupportDir(), 'DevToolsActivePort');
 }
 
 function readPort(): number {
@@ -233,9 +232,21 @@ export class CdpManager {
     return this.latestMetrics;
   }
 
+  private broadcastTargets(
+    fn: (entry: AttachedTargetEntry, id: string) => Promise<void>,
+    targetId?: string
+  ): Promise<PromiseSettledResult<void>[]> {
+    const tasks: Array<Promise<void>> = [];
+    for (const [id, entry] of this.attachedTargets.entries()) {
+      if (targetId && id !== targetId) continue;
+      tasks.push(fn(entry, id));
+    }
+    return Promise.allSettled(tasks);
+  }
+
   public async queryHostFonts(): Promise<string[]> {
     const collected: string[] = [];
-    for (const [, entry] of this.attachedTargets.entries()) {
+    await this.broadcastTargets(async (entry) => {
       try {
         const res = await entry.send('Runtime.evaluate', {
           expression: `(async () => {
@@ -253,7 +264,7 @@ export class CdpManager {
           }
         }
       } catch {}
-    }
+    });
     return collected;
   }
 
@@ -297,7 +308,7 @@ export class CdpManager {
       }
     })()`;
 
-    for (const [, entry] of this.attachedTargets.entries()) {
+    await this.broadcastTargets(async (entry) => {
       try {
         await entry.send('Runtime.evaluate', { expression: hotCode, returnByValue: true });
         if (bundleChanged) {
@@ -308,7 +319,7 @@ export class CdpManager {
           await entry.syncMetricsForSession(true);
         }
       } catch {}
-    }
+    });
   }
 
   public async sync(force = false): Promise<boolean> {
@@ -316,7 +327,7 @@ export class CdpManager {
     this.isSyncing = true;
     let bundleChanged = false;
     try {
-      const metricsChanged = await ensureLatestMetricsParser();
+      const metricsChanged = force ? await ensureLatestMetricsParser() : false;
       bundleChanged = rebuildBundleIfNeeded(force);
       const snap = getBundleSnapshot();
       const port = readPort();
@@ -336,34 +347,38 @@ export class CdpManager {
       );
 
       const activeTargetIds = new Set<string>();
-      const attachPromises: Array<Promise<boolean>> = [];
+      const syncTasks: Array<Promise<unknown>> = [];
 
       for (const page of pages) {
         activeTargetIds.add(page.id);
         const existing = this.attachedTargets.get(page.id);
         if (!existing) {
-          attachPromises.push(this.attachTarget(page));
+          syncTasks.push(this.attachTarget(page));
         } else {
-          if (bundleChanged) {
-            await existing.send('Page.addScriptToEvaluateOnNewDocument', {
-              source: snap.injectScript
-            });
-            await existing.inject();
-            existing.lastInjectCheckMs = Date.now();
-            await existing.syncMetricsForSession(true);
-          } else {
-            const now = Date.now();
-            if (now - existing.lastInjectCheckMs >= 10_000) {
-              existing.lastInjectCheckMs = now;
-              await existing.checkAndInject();
-            }
-          }
-          await existing.syncMetricsForSession(metricsChanged);
+          syncTasks.push(
+            (async () => {
+              if (bundleChanged) {
+                await existing.send('Page.addScriptToEvaluateOnNewDocument', {
+                  source: snap.injectScript
+                });
+                await existing.inject();
+                existing.lastInjectCheckMs = Date.now();
+                await existing.syncMetricsForSession(true);
+              } else {
+                const now = Date.now();
+                if (now - existing.lastInjectCheckMs >= 10_000) {
+                  existing.lastInjectCheckMs = now;
+                  await existing.checkAndInject();
+                }
+              }
+              await existing.syncMetricsForSession(metricsChanged);
+            })()
+          );
         }
       }
 
-      if (attachPromises.length > 0) {
-        await Promise.allSettled(attachPromises);
+      if (syncTasks.length > 0) {
+        await Promise.allSettled(syncTasks);
       }
 
       for (const [id, entry] of this.attachedTargets.entries()) {
@@ -384,9 +399,8 @@ export class CdpManager {
   }
 
   public async reloadAll(opts?: { reloadSidecarFrames?: boolean }): Promise<void> {
-    await ensureLatestMetricsParser();
     const bundleChangedInSync = await this.sync(true);
-    for (const [, entry] of this.attachedTargets.entries()) {
+    await this.broadcastTargets(async (entry) => {
       if (!bundleChangedInSync) {
         await entry.inject();
         await entry.syncMetricsForSession(true);
@@ -409,15 +423,14 @@ export class CdpManager {
           });
         } catch {}
       }
-    }
+    });
   }
 
   public async reloadHostWindow(targetId?: string): Promise<boolean> {
     await this.sync(true);
     const snap = getBundleSnapshot();
     let reloadedAny = false;
-    for (const [id, entry] of this.attachedTargets.entries()) {
-      if (targetId && id !== targetId) continue;
+    await this.broadcastTargets(async (entry, id) => {
       try {
         await entry.send('Page.addScriptToEvaluateOnNewDocument', {
           source: snap.injectScript
@@ -427,7 +440,7 @@ export class CdpManager {
       } catch (err) {
         console.warn(`[Sidecar Engine] Failed to reload window target ${id}:`, err);
       }
-    }
+    }, targetId);
     return reloadedAny;
   }
 
@@ -438,12 +451,12 @@ export class CdpManager {
         window.__ag_sync_titlebar_prefs(${JSON.stringify(prefs)});
       }
     })()`;
-    for (const [, entry] of this.attachedTargets.entries()) {
+    await this.broadcastTargets(async (entry) => {
       try {
         await entry.send('Page.addScriptToEvaluateOnNewDocument', { source: snap.injectScript });
         await entry.send('Runtime.evaluate', { expression: code, returnByValue: true });
       } catch {}
-    }
+    });
   }
 
   public async syncAccounts(
@@ -462,12 +475,11 @@ export class CdpManager {
           window.__ag_render_accounts(${JSON.stringify(data)});
         }
       })()`;
-      for (const [id, entry] of this.attachedTargets.entries()) {
-        if (targetId && id !== targetId) continue;
+      await this.broadcastTargets(async (entry) => {
         try {
           await entry.send('Runtime.evaluate', { expression: code, returnByValue: true });
         } catch {}
-      }
+      }, targetId);
     } catch (err) {
       console.warn('[CdpManager] Failed to sync accounts:', err);
     }
@@ -630,7 +642,7 @@ export class CdpManager {
             const val = evalRes?.result?.result?.value ?? evalRes?.result?.value;
             if (val && typeof val === 'object') {
               const cid = String((val as any).cid || '').trim();
-              if (/^[0-9a-f-]{36}$/i.test(cid)) {
+              if (UUID_RE.test(cid)) {
                 if (cid !== activeCascadeId) {
                   activeCascadeId = cid;
                   this.lastGlobalActiveCascadeId = cid;
@@ -771,7 +783,7 @@ export class CdpManager {
                 msg.params?.name === '__ag_on_session_change')
             ) {
               const nextId = String(msg.params.payload || '').trim();
-              if (/^[0-9a-f-]{36}$/i.test(nextId)) {
+              if (UUID_RE.test(nextId)) {
                 const changed = activeCascadeId !== nextId;
                 activeCascadeId = nextId;
                 this.lastGlobalActiveCascadeId = nextId;
@@ -819,28 +831,12 @@ export class CdpManager {
                         console.warn('[CdpManager] Failed to handle account switch request:', switchErr);
                         void notifySwitchResult({ ok: false, error: errMsg, reloaded: false });
                       });
-                  } else if (this.accountVault) {
-                    try {
-                      this.accountVault.switchAccount(actionPayload.email, targetScope);
-                      const shouldReload = targetScope !== 'cli';
-                      if (!shouldReload) {
-                        void notifySwitchResult({ ok: true, reloaded: false });
-                      } else {
-                        setTimeout(async () => {
-                          try {
-                            await restartLanguageServer();
-                            await this.reloadHostWindow();
-                          } catch (switchErr) {
-                            console.warn('[CdpManager] Failed to restart LS or reload host window:', switchErr);
-                          }
-                        }, 50);
-                      }
-                    } catch (switchErr) {
-                      const errMsg =
-                        switchErr instanceof Error ? switchErr.message : String(switchErr);
-                      console.warn('[CdpManager] Failed to handle fallback account switch:', switchErr);
-                      void notifySwitchResult({ ok: false, error: errMsg, reloaded: false });
-                    }
+                  } else {
+                    void notifySwitchResult({
+                      ok: false,
+                      error: 'Account switch handler not configured',
+                      reloaded: false
+                    });
                   }
                 } else if (actionPayload.action === 'sync_profile' && actionPayload.profile) {
                   if (this.accountVault) {
@@ -875,10 +871,9 @@ export class CdpManager {
                 }
                 const tab = typeof parsed.tab === 'string' && parsed.tab ? parsed.tab : undefined;
                 const rawCid = typeof parsed.conversationId === 'string' ? parsed.conversationId.trim() : '';
-                const resolvedCid =
-                  /^[0-9a-f-]{36}$/i.test(rawCid)
-                    ? rawCid
-                    : activeCascadeId || this.lastGlobalActiveCascadeId || undefined;
+                const resolvedCid = UUID_RE.test(rawCid)
+                  ? rawCid
+                  : activeCascadeId || this.lastGlobalActiveCascadeId || undefined;
                 if (this.onOpenWebConsole) {
                   void Promise.resolve(
                     this.onOpenWebConsole({ tab, conversationId: resolvedCid })

@@ -5,41 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import { ensureCliStatuslineBridge, sanitizeCoreServerEnv } from './cli-bridge';
+import { isCoreWebServerAlive, resolveCoreServerEntryPath, resolveCoreWebPort } from './paths';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = process.env.PLUGIN_ROOT || path.resolve(HERE, '..');
-
-function resolveWebPort(): number {
-  const parsed = Number(process.env.AURA_WEB_PORT || 51980);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 51980;
-}
-
-function resolveServerEntryPath(): string | null {
-  const candidates = [
-    path.join(PLUGIN_ROOT, 'sidecars', 'dashboard', 'web-server', 'cli.mjs'),
-    path.resolve(PLUGIN_ROOT, '../../server/cli.mjs'),
-    path.resolve(PLUGIN_ROOT, '../../../dist/server/cli.mjs')
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
-      return candidate;
-    }
-  }
-  return null;
-}
-
-async function isCoreServerAlive(port: number): Promise<boolean> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 250);
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/api/status`, { signal: ctrl.signal });
-    return res.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 async function readHookInputSafe(): Promise<{ transcriptPath?: string }> {
   const chunks: Buffer[] = [];
@@ -65,7 +34,7 @@ async function readHookInputSafe(): Promise<{ transcriptPath?: string }> {
 }
 
 async function main(): Promise<void> {
-  const webPort = resolveWebPort();
+  const webPort = resolveCoreWebPort();
   const hookInput = await readHookInputSafe();
 
   const isCliContext =
@@ -80,9 +49,11 @@ async function main(): Promise<void> {
     } catch {}
   }
 
-  const alive = await isCoreServerAlive(webPort);
+  const alive = await isCoreWebServerAlive(webPort, 250);
   if (!alive) {
-    const entryPath = resolveServerEntryPath();
+    const entryPath =
+      resolveCoreServerEntryPath(path.join(PLUGIN_ROOT, 'sidecars', 'dashboard')) ??
+      resolveCoreServerEntryPath(path.resolve(PLUGIN_ROOT, '..'));
     if (entryPath) {
       try {
         const { cacheDir } = resolveAuraStorageDirs(

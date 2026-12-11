@@ -15,6 +15,7 @@ import {
   resolveAntigravityAppStoragePath,
   resolveAntigravityCliLogPath
 } from './account-tracker';
+import { writeFileAtomicSync } from './paths';
 
 export const KEYCHAIN_ACCOUNT_BY_SOURCE: Record<AccountClientSource, string> = {
   app: 'antigravity',
@@ -99,6 +100,8 @@ export function parseKeychainPayload(raw: string): { email: string; payload: str
 }
 
 export class AccountVault {
+  private static readonly KEYCHAIN_CACHE_TTL_MS = 10_000;
+
   private readonly storageDir: string;
   private readonly vaultPath: string;
   private readonly appStoragePath: string;
@@ -108,6 +111,10 @@ export class AccountVault {
   private readonly platform: NodeJS.Platform;
   private readonly switchingSupported: boolean;
   private readonly execKeychain: (args: string[]) => string;
+  private readonly keychainCache = new Map<
+    string,
+    { value: { email: string; payload: string } | null; expiresAt: number }
+  >();
 
   constructor(options?: AccountVaultOptions) {
     this.storageDir =
@@ -226,37 +233,35 @@ export class AccountVault {
     return { version: 1, accounts: {} };
   }
 
-  private writeFileAtomic(filePath: string, content: string, mode?: number): void {
-    const dir = path.dirname(filePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-    try {
-      fs.writeFileSync(
-        tmpPath,
-        content,
-        mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' }
-      );
-      fs.renameSync(tmpPath, filePath);
-    } catch (err) {
-      try {
-        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-      } catch {}
-      throw err;
-    }
-  }
-
   private saveVault(data: AccountVaultData): void {
     try {
-      this.writeFileAtomic(this.vaultPath, JSON.stringify(data, null, 2), 0o600);
+      writeFileAtomicSync(this.vaultPath, JSON.stringify(data, null, 2), 0o600);
     } catch (err) {
       console.error('[AccountVault] Failed to save accounts_vault.json:', err);
       throw err;
     }
   }
 
-  private readKeychainSlot(keychainAccount: string): { email: string; payload: string } | null {
+  private invalidateKeychainCache(keychainAccount?: string): void {
+    if (keychainAccount) {
+      this.keychainCache.delete(keychainAccount);
+    } else {
+      this.keychainCache.clear();
+    }
+  }
+
+  private readKeychainSlot(
+    keychainAccount: string,
+    bypassCache = false
+  ): { email: string; payload: string } | null {
+    const now = Date.now();
+    if (!bypassCache) {
+      const cached = this.keychainCache.get(keychainAccount);
+      if (cached && cached.expiresAt > now) {
+        return cached.value;
+      }
+    }
+    let result: { email: string; payload: string } | null = null;
     try {
       const output = this.execKeychain([
         'find-generic-password',
@@ -266,10 +271,15 @@ export class AccountVault {
         keychainAccount,
         '-w'
       ]);
-      return parseKeychainPayload(output);
+      result = parseKeychainPayload(output);
     } catch {
-      return null;
+      result = null;
     }
+    this.keychainCache.set(keychainAccount, {
+      value: result,
+      expiresAt: now + AccountVault.KEYCHAIN_CACHE_TTL_MS
+    });
+    return result;
   }
 
   private writeKeychainSlot(keychainAccount: string, payload: string): void {
@@ -283,6 +293,7 @@ export class AccountVault {
       '-w',
       payload
     ]);
+    this.invalidateKeychainCache(keychainAccount);
   }
 
   private findSavedAccountKey(vault: AccountVaultData, email: string): string | null {
@@ -332,12 +343,13 @@ export class AccountVault {
   private captureCredentialIntoVault(
     vault: AccountVaultData,
     cred: { email: string; payload: string } | null,
-    now: number
+    now: number,
+    forceUpdate = false
   ): boolean {
     if (!cred || !cred.email || !cred.payload) return false;
     const key = this.findSavedAccountKey(vault, cred.email) || cred.email;
     const existing = vault.accounts[key];
-    if (!existing || existing.keychainPayload !== cred.payload) {
+    if (forceUpdate || !existing || existing.keychainPayload !== cred.payload) {
       vault.accounts[key] = {
         email: cred.email,
         displayName: existing?.displayName || deriveDisplayName(cred.email),
@@ -362,28 +374,14 @@ export class AccountVault {
     email: string;
   } {
     this.assertSwitchingSupported();
+    this.invalidateKeychainCache(KEYCHAIN_ACCOUNT_BY_SOURCE[source]);
     const current = this.getCurrentKeychainAccount(source);
     if (!current || !current.email || !current.payload) {
       throw new Error(`No active Antigravity credentials found in ${source} Keychain to save.`);
     }
 
     const vault = this.loadVault();
-    const now = Math.floor(Date.now() / 1000);
-    const key = this.findSavedAccountKey(vault, current.email) || current.email;
-    const existing = vault.accounts[key];
-
-    vault.accounts[key] = {
-      email: current.email,
-      displayName: existing?.displayName || deriveDisplayName(current.email),
-      avatarUrl: existing?.avatarUrl,
-      isPro: existing?.isPro,
-      planName: existing?.planName,
-      userTierName: existing?.userTierName,
-      savedAt: existing ? existing.savedAt : now,
-      lastUsedAt: now,
-      keychainPayload: current.payload
-    };
-
+    this.captureCredentialIntoVault(vault, current, Math.floor(Date.now() / 1000), true);
     this.saveVault(vault);
     return { success: true, email: current.email };
   }
@@ -394,8 +392,8 @@ export class AccountVault {
   public listAccounts(): AccountVaultListResult {
     const appCurrent = this.getCurrentKeychainAccount('app');
     const cliCurrent = this.getCurrentKeychainAccount('cli');
-    const appCurrentEmail = appCurrent?.email || readAccountFromStorageFile(this.appStoragePath) || null;
-    const cliCurrentEmail = cliCurrent?.email || readAccountFromCliLogFile(this.cliLogPath) || null;
+    const appCurrentEmail = appCurrent?.email ?? null;
+    const cliCurrentEmail = cliCurrent?.email ?? null;
     const currentEmail =
       this.runtimeSource === 'cli'
         ? cliCurrentEmail || appCurrentEmail
@@ -567,7 +565,7 @@ export class AccountVault {
           const raw = fs.readFileSync(this.appStoragePath, 'utf8');
           const data = JSON.parse(raw);
           data['agy.onboarding.lastLoginUsername'] = email;
-          this.writeFileAtomic(this.appStoragePath, JSON.stringify(data, null, 2));
+          writeFileAtomicSync(this.appStoragePath, JSON.stringify(data, null, 2));
         }
       } catch (err) {
         console.warn('[AccountVault] Failed to update app_storage.json (non-fatal):', err);
@@ -601,10 +599,9 @@ export class AccountVault {
     const requestedTargets: AccountClientSource[] =
       target === 'both' ? ['app', 'cli'] : [target];
 
-    // Snapshot any refreshed Keychain payload on the outgoing account before overwriting.
     for (const src of requestedTargets) {
       if (src === 'cli' && !this.allowCliKeychainRead) continue;
-      const currentCred = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE[src]);
+      const currentCred = this.readKeychainSlot(KEYCHAIN_ACCOUNT_BY_SOURCE[src], true);
       if (currentCred) {
         this.captureCredentialIntoVault(vault, currentCred, now);
       }

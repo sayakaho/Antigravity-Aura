@@ -25,7 +25,8 @@ import {
   getFileMtimeSig,
   readCssWithImportsSafe,
   readJsonSafe,
-  readTextSafe
+  readTextSafe,
+  writeFileAtomicSync
 } from './paths';
 import { hasSqlite } from './sqlite-proto';
 
@@ -194,12 +195,26 @@ function readLogoAsDataUri(filePath: string): string {
   }
 }
 
+const pluginLogoCache = new Map<
+  string,
+  { sig: string; watchedPaths: string[]; logos: Record<string, string> }
+>();
+
 export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<string, string> {
+  const cached = pluginLogoCache.get(homeDir);
+  if (cached) {
+    const nextSig = cached.watchedPaths.map(getFileMtimeSig).join('|');
+    if (nextSig === cached.sig) {
+      return { ...cached.logos };
+    }
+  }
+
   const logos: Record<string, string> = {};
   const roots = [
     path.join(homeDir, '.gemini', 'config', 'plugins'),
     path.join(homeDir, '.gemini', 'antigravity', 'builtin', 'plugins')
   ];
+  const watchedPaths: string[] = [...roots];
 
   const fallbackRelPaths = [
     'assets/logo.svg',
@@ -221,6 +236,7 @@ export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<stri
     for (const entry of entries) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       const pluginDir = path.join(root, entry.name);
+      watchedPaths.push(pluginDir);
       const manifestCandidates = [
         path.join(pluginDir, 'plugin.json'),
         path.join(pluginDir, '.claude-plugin', 'plugin.json')
@@ -229,6 +245,7 @@ export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<stri
       let declaredLogo = '';
       for (const mPath of manifestCandidates) {
         if (!fs.existsSync(mPath)) continue;
+        watchedPaths.push(mPath);
         const manifest = readJsonSafe<Record<string, unknown>>(mPath, {});
         if (typeof manifest.name === 'string' && manifest.name.trim()) {
           declaredName = manifest.name.trim();
@@ -256,6 +273,7 @@ export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<stri
         dataUri = readLogoAsDataUri(candidate);
         if (dataUri) {
           matchedFile = candidate;
+          watchedPaths.push(candidate);
           break;
         }
       }
@@ -273,7 +291,12 @@ export function collectInstalledPluginLogos(homeDir = os.homedir()): Record<stri
     }
   }
 
-  return logos;
+  pluginLogoCache.set(homeDir, {
+    sig: watchedPaths.map(getFileMtimeSig).join('|'),
+    watchedPaths,
+    logos
+  });
+  return { ...logos };
 }
 
 export function rebuildBundleIfNeeded(force = false): boolean {
@@ -282,13 +305,7 @@ export function rebuildBundleIfNeeded(force = false): boolean {
   const hasDiskCore = fs.existsSync(diskThemePath) && fs.existsSync(diskRuntimePath);
   const coreSig =
     hasDiskCore || !EMBEDDED_ASSETS
-      ? [
-          diskThemePath,
-          path.join(CORE_DIR, 'i18n.json'),
-          diskRuntimePath
-        ]
-          .map(getFileMtimeSig)
-          .join('|')
+      ? [diskThemePath, diskRuntimePath].map(getFileMtimeSig).join('|')
       : `embedded:${getAppVersion()}`;
   const userFiles = [
     path.join(AURA_CONFIG_DIR, 'config.json'),
@@ -406,10 +423,7 @@ export function saveConfigPatch(rawPatch: unknown): {
   const nextConfig = applyConfigPatch(prevConfig, rawPatch);
   const languageChanged = prevConfig.language !== nextConfig.language;
 
-  fs.mkdirSync(path.dirname(userCfgPath), { recursive: true });
-  const tmpPath = `${userCfgPath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(nextConfig, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmpPath, userCfgPath);
+  writeFileAtomicSync(userCfgPath, JSON.stringify(nextConfig, null, 2) + '\n');
 
   const bundleChanged = rebuildBundleIfNeeded(true);
   return { nextConfig: activeConfig, bundleChanged, languageChanged };

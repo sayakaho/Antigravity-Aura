@@ -38,8 +38,13 @@ import {
   getFileMtimeSig,
   HERE,
   initDataDirectory,
+  isCoreWebServerAlive,
   readTextSafe,
-  RUNTIME_CLIENT_SOURCE
+  resolveCoreServerEntryPath,
+  resolveCoreWebPort,
+  RUNTIME_CLIENT_SOURCE,
+  UUID_RE,
+  writeFileAtomicSync
 } from './paths';
 import {
   materializeWebOfflineBundle,
@@ -142,22 +147,25 @@ const analyticsEngine = new GlobalAnalyticsEngine(
 );
 analyticsEngine.startWatching();
 
-let accountSwitchLock: Promise<unknown> = Promise.resolve();
-let configUpdateLock: Promise<unknown> = Promise.resolve();
-
-async function withConfigUpdateLock<T>(task: () => Promise<T> | T): Promise<T> {
-  const prevLock = configUpdateLock;
-  let releaseLock!: () => void;
-  configUpdateLock = new Promise<void>((resolve) => {
-    releaseLock = resolve;
-  });
-  await prevLock;
-  try {
-    return await task();
-  } finally {
-    releaseLock();
-  }
+function createAsyncMutex(): <T>(task: () => Promise<T> | T) => Promise<T> {
+  let chain: Promise<unknown> = Promise.resolve();
+  return async <T>(task: () => Promise<T> | T): Promise<T> => {
+    const prev = chain;
+    let release!: () => void;
+    chain = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
 }
+
+const withConfigUpdateLock = createAsyncMutex();
+const withAccountSwitchLock = createAsyncMutex();
 
 async function executeAccountSwitch(
   email: string,
@@ -170,14 +178,7 @@ async function executeAccountSwitch(
   failedTargets?: Array<{ target: 'app' | 'cli'; error: string }>;
   reloaded: boolean;
 }> {
-  const prevLock = accountSwitchLock;
-  let releaseLock!: () => void;
-  accountSwitchLock = new Promise<void>((resolve) => {
-    releaseLock = resolve;
-  });
-
-  await prevLock;
-  try {
+  return withAccountSwitchLock(async () => {
     const target: AccountSwitchTarget = opts?.target || RUNTIME_CLIENT_SOURCE;
     const result = accountVault.switchAccount(email, target);
     const nowSec = Math.floor(Date.now() / 1000);
@@ -215,9 +216,7 @@ async function executeAccountSwitch(
     }
 
     return { ...result, reloaded: shouldReload };
-  } finally {
-    releaseLock();
-  }
+  });
 }
 
 const sidecarBridgeService = new SessionBridgeService({
@@ -238,9 +237,9 @@ cdpManager = new CdpManager({
   },
   onOpenWebConsole: async (opts) => {
     const readyOrigin = await ensureStandaloneWebServerReady();
-    const baseOrigin = (readyOrigin || `http://127.0.0.1:${resolveFixedWebPort()}`).replace(/\/$/, '');
+    const baseOrigin = (readyOrigin || `http://127.0.0.1:${resolveCoreWebPort()}`).replace(/\/$/, '');
     const cid =
-      typeof opts?.conversationId === 'string' && /^[0-9a-f-]{36}$/i.test(opts.conversationId)
+      typeof opts?.conversationId === 'string' && UUID_RE.test(opts.conversationId)
         ? opts.conversationId
         : '';
     const tab =
@@ -360,10 +359,20 @@ cdpManager = new CdpManager({
 });
 const app = new SidecarApp();
 
+const panelAssetCache = new Map<string, { sig: string; content: string }>();
+let cachedLogoAsset: { sig: string; data: Uint8Array } | null = null;
+
 function readPanelAsset(filename: string, embeddedFallback?: string): string {
   const diskPath = path.join(HERE, filename);
-  if (fs.existsSync(diskPath)) {
-    return readTextSafe(diskPath, embeddedFallback ?? '');
+  const sig = getFileMtimeSig(diskPath);
+  if (sig !== '0:0') {
+    const cached = panelAssetCache.get(diskPath);
+    if (cached && cached.sig === sig) {
+      return cached.content;
+    }
+    const content = readTextSafe(diskPath, embeddedFallback ?? '');
+    panelAssetCache.set(diskPath, { sig, content });
+    return content;
   }
   return embeddedFallback ?? '';
 }
@@ -394,10 +403,14 @@ app.api(
   '/logo.webp',
   () => {
     const logoPath = path.join(ASSETS_DIR, 'logo.webp');
-    if (!fs.existsSync(logoPath)) {
+    const sig = getFileMtimeSig(logoPath);
+    if (sig === '0:0') {
       return new Response(new Uint8Array(), { contentType: 'image/webp', status: 404 });
     }
-    return new Response(fs.readFileSync(logoPath), {
+    if (!cachedLogoAsset || cachedLogoAsset.sig !== sig) {
+      cachedLogoAsset = { sig, data: fs.readFileSync(logoPath) };
+    }
+    return new Response(cachedLogoAsset.data, {
       contentType: 'image/webp'
     });
   },
@@ -678,71 +691,35 @@ app.api('/api/open-directory', async (data: unknown) => {
   }
 });
 
-function resolveFixedWebPort(): number {
-  const parsed = Number(process.env.AURA_WEB_PORT || 51980);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 51980;
-}
-
-async function isWebServerAlive(baseUrl: string): Promise<boolean> {
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 500);
-    const res = await fetch(`${baseUrl}/api/status`, { signal: ctrl.signal });
-    clearTimeout(timer);
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 let pendingWebEnsure: Promise<string | null> | null = null;
 
 async function ensureStandaloneWebServerReady(): Promise<string | null> {
   if (pendingWebEnsure) return pendingWebEnsure;
 
   pendingWebEnsure = (async () => {
-    const webPort = resolveFixedWebPort();
+    const webPort = resolveCoreWebPort();
     const baseUrl = `http://127.0.0.1:${webPort}`;
-    if (await isWebServerAlive(baseUrl)) {
+    if (await isCoreWebServerAlive(webPort)) {
       return baseUrl;
     }
 
-    const candidates: Array<{ runtime: string; entryPath: string; args: string[] }> = [
-      {
-        runtime: process.execPath,
-        entryPath: path.join(HERE, 'web-server', 'cli.mjs'),
-        args: [path.join(HERE, 'web-server', 'cli.mjs'), `--port=${webPort}`]
-      },
-      {
-        runtime: process.execPath,
-        entryPath: path.resolve(HERE, '../../../server/cli.mjs'),
-        args: [path.resolve(HERE, '../../../server/cli.mjs'), `--port=${webPort}`]
-      },
-      {
-        runtime: process.execPath,
-        entryPath: path.resolve(HERE, '../../dist/server/cli.mjs'),
-        args: [path.resolve(HERE, '../../dist/server/cli.mjs'), `--port=${webPort}`]
-      },
-      {
-        runtime: 'bun',
-        entryPath: path.join(HERE, 'web-standalone.ts'),
-        args: ['run', path.join(HERE, 'web-standalone.ts'), `--port=${webPort}`]
-      }
-    ];
-
-    const entry = candidates.find((c) => fs.existsSync(c.entryPath));
+    const coreEntryPath = resolveCoreServerEntryPath(HERE);
+    const devStandalonePath = path.join(HERE, 'web-standalone.ts');
+    const entry = coreEntryPath
+      ? { runtime: process.execPath, args: [coreEntryPath, `--port=${webPort}`] }
+      : fs.existsSync(devStandalonePath)
+        ? { runtime: 'bun', args: ['run', devStandalonePath, `--port=${webPort}`] }
+        : null;
     if (!entry) {
       return null;
     }
 
     try {
-      const childEnv = sanitizeCoreServerEnv(process.env, webPort);
-
       const child = spawn(entry.runtime, entry.args, {
         detached: true,
         stdio: 'ignore',
         shell: false,
-        env: childEnv
+        env: sanitizeCoreServerEnv(process.env, webPort)
       });
       child.unref();
     } catch {
@@ -750,8 +727,9 @@ async function ensureStandaloneWebServerReady(): Promise<string | null> {
     }
 
     for (let i = 0; i < 25; i++) {
-      await new Promise((r) => setTimeout(r, 120));
-      if (await isWebServerAlive(baseUrl)) {
+      const delayMs = i === 0 ? 40 : i === 1 ? 80 : 120;
+      await new Promise((r) => setTimeout(r, delayMs));
+      if (await isCoreWebServerAlive(webPort)) {
         return baseUrl;
       }
     }
@@ -768,8 +746,8 @@ registerWebAndRequestRoutes(app, {
   accountTracker,
   cacheDir: AURA_CACHE_DIR,
   ResponseCtor: Response,
-  getPort: () => resolveFixedWebPort(),
-  getWebBaseUrl: () => `http://127.0.0.1:${resolveFixedWebPort()}`,
+  getPort: () => resolveCoreWebPort(),
+  getWebBaseUrl: () => `http://127.0.0.1:${resolveCoreWebPort()}`,
   ensureWebServerReady: ensureStandaloneWebServerReady,
   serveStaticWeb: false
 });
@@ -790,14 +768,13 @@ let hotReloadInFlight: Promise<void> | null = null;
 function writeSidecarPidFile(): void {
   if (!isRealSidecarRuntime) return;
   try {
-    fs.mkdirSync(AURA_CACHE_DIR, { recursive: true });
     const record = {
       pid: process.pid,
       sidecarDir: HERE,
       mainMtimeSig: getFileMtimeSig(path.join(HERE, 'main.mjs')),
       startedAt: Date.now()
     };
-    fs.writeFileSync(SIDECAR_PID_FILE, JSON.stringify(record) + '\n', 'utf8');
+    writeFileAtomicSync(SIDECAR_PID_FILE, JSON.stringify(record) + '\n');
   } catch (err) {
     console.warn('[Sidecar Engine] Failed to write sidecar.pid:', err);
   }
@@ -877,7 +854,7 @@ async function syncQuotaWithCoreServer(forcePush = false): Promise<void> {
   if (quotaSyncInFlight) return quotaSyncInFlight;
 
   quotaSyncInFlight = (async () => {
-    const baseUrl = `http://127.0.0.1:${resolveFixedWebPort()}`;
+    const baseUrl = `http://127.0.0.1:${resolveCoreWebPort()}`;
     const localSummary = quotaTracker.getLatestQuotaSummary();
     const localStatus = quotaTracker.getLatestUserStatus();
     const localEmail = localStatus?.userStatus?.email?.trim();
@@ -1025,7 +1002,7 @@ await app.run();
 console.log('[Sidecar Engine] Web UI running, initiating CDP sync...');
 if (isRealSidecarRuntime && !stopped) {
   try {
-    ensureCliStatuslineBridge({ webPort: resolveFixedWebPort() });
+    ensureCliStatuslineBridge({ webPort: resolveCoreWebPort() });
   } catch {}
   void ensureStandaloneWebServerReady().then((readyOrigin) => {
     if (readyOrigin && !stopped) {

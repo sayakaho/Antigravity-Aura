@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveAuraStorageDirs } from '../shared/storage-paths';
 import type { AccountClientSource, AccountTimelineEntry } from '../types';
+import { resolveAntigravityAppSupportDir, writeFileAtomicSync } from './paths';
 
 export const UNTRACKED_HISTORICAL_ACCOUNT = 'Untracked (Historical)';
 
@@ -20,16 +21,7 @@ export function resolveAntigravityAppStoragePath(): string {
   ) {
     return process.env.ANTIGRAVITY_APP_STORAGE_PATH;
   }
-  const home = os.homedir();
-  if (process.platform === 'darwin') {
-    return path.join(home, 'Library', 'Application Support', 'Antigravity', 'app_storage.json');
-  }
-  if (process.platform === 'win32') {
-    const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
-    return path.join(appData, 'Antigravity', 'app_storage.json');
-  }
-  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(home, '.config');
-  return path.join(xdgConfig, 'Antigravity', 'app_storage.json');
+  return path.join(resolveAntigravityAppSupportDir(), 'app_storage.json');
 }
 
 export function resolveAntigravityCliLogPath(): string {
@@ -258,13 +250,9 @@ export class AccountTracker {
 
   private saveTimeline(source: AccountClientSource): void {
     try {
-      if (!fs.existsSync(this.storageDir)) {
-        fs.mkdirSync(this.storageDir, { recursive: true });
-      }
-      fs.writeFileSync(
+      writeFileAtomicSync(
         this.timelinePaths[source],
-        JSON.stringify(this.timelines[source], null, 2),
-        'utf8'
+        JSON.stringify(this.timelines[source], null, 2)
       );
     } catch (err) {
       console.error(`[AccountTracker] Failed to save ${source} account timeline:`, err);
@@ -322,38 +310,18 @@ export class AccountTracker {
     source: AccountClientSource = this.defaultSource
   ): void {
     const timeline = this.timelines[source];
-    if (timeline.length === 0) {
-      timeline.push({
-        account,
-        start: nowSec,
-        end: null,
-        ...(source !== 'app' ? { source } : {})
-      });
-      this.saveTimeline(source);
-      return;
-    }
-
     const last = timeline[timeline.length - 1];
-    if (last.end === null) {
-      if (last.account.toLowerCase() !== account.toLowerCase()) {
-        last.end = Math.max(last.start, nowSec);
-        timeline.push({
-          account,
-          start: nowSec,
-          end: null,
-          ...(source !== 'app' ? { source } : {})
-        });
-        this.saveTimeline(source);
-      }
-    } else {
-      timeline.push({
-        account,
-        start: nowSec,
-        end: null,
-        ...(source !== 'app' ? { source } : {})
-      });
-      this.saveTimeline(source);
+    if (last?.end === null) {
+      if (last.account.toLowerCase() === account.toLowerCase()) return;
+      last.end = Math.max(last.start, nowSec);
     }
+    timeline.push({
+      account,
+      start: nowSec,
+      end: null,
+      ...(source !== 'app' ? { source } : {})
+    });
+    this.saveTimeline(source);
   }
 
   public matchAccountForTimestamp(
@@ -453,33 +421,7 @@ export class AccountTracker {
   }
 
   public checkStorageChange(source: AccountClientSource = this.defaultSource): void {
-    if (source === 'cli') {
-      const cliAccount = this.resolveDetectedAccount('cli');
-      const currentCli = this.currentAccounts.cli;
-      if (cliAccount && (!currentCli || cliAccount.toLowerCase() !== currentCli.toLowerCase())) {
-        this.recordAccountSwitch(cliAccount, Math.floor(Date.now() / 1000), 'cli');
-      }
-      return;
-    }
-
-    const storageAccount = readAccountFromStorageFile(this.appStoragePath);
-    if (this.resolveAuthoritativeAccount) {
-      let authAccount: string | null = null;
-      try {
-        authAccount = this.resolveAuthoritativeAccount('app')?.trim() || null;
-      } catch {}
-      if (authAccount) {
-        const currentApp = this.currentAccounts.app;
-        if (!currentApp || authAccount.toLowerCase() !== currentApp.toLowerCase()) {
-          this.recordAccountSwitch(authAccount, Math.floor(Date.now() / 1000), 'app');
-        }
-        return;
-      }
-    }
-    const currentApp = this.currentAccounts.app;
-    if (storageAccount && (!currentApp || storageAccount.toLowerCase() !== currentApp.toLowerCase())) {
-      this.recordAccountSwitch(storageAccount, Math.floor(Date.now() / 1000), 'app');
-    }
+    this.reconcileActiveAccount(undefined, source);
   }
 
   public close(): void {

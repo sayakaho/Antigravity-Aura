@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveAuraStorageDirs } from '../shared/storage-paths';
-import { ANTIGRAVITY_CLI_DATA_DIR, AURA_CONFIG_DIR } from './paths';
+import { ANTIGRAVITY_CLI_DATA_DIR, AURA_CONFIG_DIR, writeFileAtomicSync } from './paths';
 
 export const BRIDGE_SCRIPT_FILENAME = 'cli-statusline-bridge.mjs';
 export const BRIDGE_MARKER = 'cli-statusline-bridge.mjs';
@@ -223,29 +223,12 @@ process.exit(upstreamCode);
 }
 
 function writeFileIfChangedAtomic(filePath: string, content: string, mode?: number): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
   try {
     if (fs.existsSync(filePath) && fs.readFileSync(filePath, 'utf8') === content) {
       return;
     }
   } catch {}
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  try {
-    fs.writeFileSync(
-      tmpPath,
-      content,
-      mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' }
-    );
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
-    } catch {}
-    throw err;
-  }
+  writeFileAtomicSync(filePath, content, mode);
 }
 
 function formatShellQuoted(value: string): string {
@@ -354,11 +337,10 @@ export function ensureCliStatuslineBridge(
     ? extractUpstreamFromBridgeCommand(currentCmd)
     : currentCmd || null;
 
-  const execNode = process.platform === 'win32' ? 'node' : 'node';
   const scriptArg = formatShellQuoted(bridgeScriptPath);
   const nextCommand = upstreamCmd
-    ? `${execNode} ${scriptArg} --port=${webPort} --upstream=${Buffer.from(upstreamCmd, 'utf8').toString('base64')}`
-    : `${execNode} ${scriptArg} --port=${webPort} --silent`;
+    ? `node ${scriptArg} --port=${webPort} --upstream=${Buffer.from(upstreamCmd, 'utf8').toString('base64')}`
+    : `node ${scriptArg} --port=${webPort} --silent`;
 
   if (
     isAlreadyBridge &&
