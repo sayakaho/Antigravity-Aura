@@ -23,6 +23,7 @@ const ROOT_DIR = path.resolve(import.meta.dir, '..');
 const SRC_DIR = path.join(ROOT_DIR, 'src');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const SERVER_DIST_DIR = path.join(DIST_DIR, 'server');
+const AGENT_DIST_DIR = path.join(DIST_DIR, 'agent');
 const WEB_DIST_DIR = path.join(SERVER_DIST_DIR, 'web');
 
 function ensureDir(dirPath: string): void {
@@ -98,6 +99,7 @@ function readBuildMetadata(): PluginBuildMetadata {
 export interface BuildTargetSelection {
   web: boolean;
   server: boolean;
+  agent: boolean;
   plugins: HarnessPluginTarget[];
   webPort: number;
   embedServer: boolean;
@@ -131,6 +133,7 @@ export function parseBuildArgs(argv: string[]): {
       selection: {
         web: true,
         server: true,
+        agent: true,
         plugins: [...HARNESS_PLUGIN_TARGETS],
         webPort,
         embedServer
@@ -140,6 +143,7 @@ export function parseBuildArgs(argv: string[]): {
 
   let buildWeb = false;
   let buildServer = false;
+  let buildAgent = false;
   const pluginMap = new Map<string, HarnessPluginTarget>();
 
   for (const token of rawTargets) {
@@ -149,6 +153,8 @@ export function parseBuildArgs(argv: string[]): {
       } else if (part === 'server') {
         buildServer = true;
         buildWeb = true;
+      } else if (part === 'agent') {
+        buildAgent = true;
       } else if (part === 'plugins') {
         buildWeb = true;
         buildServer = true;
@@ -179,6 +185,7 @@ export function parseBuildArgs(argv: string[]): {
     selection: {
       web: buildWeb,
       server: buildServer,
+      agent: buildAgent,
       plugins: Array.from(pluginMap.values()),
       webPort,
       embedServer
@@ -261,6 +268,48 @@ async function buildServerTarget(
 
   const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
   copyFileSafe(wasmSrcPath, path.join(SERVER_DIST_DIR, 'sql-wasm.wasm'));
+}
+
+async function buildAgentTarget(
+  meta: PluginBuildMetadata,
+  shouldMinify: boolean
+): Promise<void> {
+  cleanDirContents(AGENT_DIST_DIR);
+
+  const agentRes = await build({
+    entrypoints: [path.join(SRC_DIR, 'agent', 'index.ts')],
+    outdir: AGENT_DIST_DIR,
+    naming: 'cli.mjs',
+    minify: shouldMinify,
+    sourcemap: 'none',
+    target: 'node',
+    format: 'esm',
+    external: ['node:sqlite'],
+    define: {
+      __AURA_VERSION__: JSON.stringify(meta.version)
+    }
+  });
+  if (!agentRes.success) {
+    throw new Error(`Standalone agent build failed:\n${agentRes.logs.map(String).join('\n')}`);
+  }
+
+  const agentPkg = {
+    name: 'aura-agent',
+    version: meta.version,
+    description: 'Standalone Aura telemetry collector & Cloudflare Cloud sync agent',
+    type: 'module',
+    bin: {
+      'aura-agent': './cli.mjs'
+    }
+  };
+  fs.writeFileSync(
+    path.join(AGENT_DIST_DIR, 'package.json'),
+    JSON.stringify(agentPkg, null, 2) + '\n',
+    'utf8'
+  );
+
+  const wasmSrcPath = path.join(ROOT_DIR, 'node_modules', 'sql.js', 'dist', 'sql-wasm.wasm');
+  copyFileSafe(wasmSrcPath, path.join(AGENT_DIST_DIR, 'sql-wasm.wasm'));
 }
 
 async function buildAntigravitySidecarRuntime(
@@ -447,6 +496,7 @@ export async function runBuild(
   selection: BuildTargetSelection = {
     web: true,
     server: true,
+    agent: true,
     plugins: [...HARNESS_PLUGIN_TARGETS],
     webPort: 51980,
     embedServer: false
@@ -459,6 +509,7 @@ export async function runBuild(
 
   const targetSummary = [
     selection.server ? 'server' : null,
+    selection.agent ? 'agent' : null,
     selection.web ? 'web' : null,
     ...selection.plugins.map((p) => `plugin:${p.id}`)
   ]
@@ -472,6 +523,10 @@ export async function runBuild(
   // Build server before web because buildServerTarget cleans dist/server/ while web outputs into dist/server/web/
   if (selection.server) {
     await buildServerTarget(meta, shouldMinify);
+  }
+
+  if (selection.agent) {
+    await buildAgentTarget(meta, shouldMinify);
   }
 
   if (selection.web) {
